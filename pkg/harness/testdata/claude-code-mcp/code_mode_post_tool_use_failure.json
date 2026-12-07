@@ -1,0 +1,23 @@
+{
+  "session_id": "3cf1a0a5-3881-42f5-9abd-417e2bc0af74",
+  "transcript_path": "/home/user/.claude/projects/-home-user-work/3cf1a0a5-3881-42f5-9abd-417e2bc0af74.jsonl",
+  "cwd": "/home/user/work",
+  "prompt_id": "7ea49d64-61e3-411b-8880-fabcdedb06dc",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "mcp__probe__fail",
+  "tool_input": {
+    "id": "f1"
+  },
+  "tool_use_id": "toolu_cc_bf6ebe76adf14936b8475f674d3035e2",
+  "error": "fail error for {\"id\": \"f1\"}",
+  "is_interrupt": false,
+  "duration_ms": 3,
+  "mcp_server": {
+    "name": "probe",
+    "source": "dynamic"
+  }
+}
