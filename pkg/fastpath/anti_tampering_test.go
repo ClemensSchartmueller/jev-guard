@@ -332,47 +332,32 @@ func TestCheckAntiTampering_ApplyPatchHeaders(t *testing.T) {
 	}
 }
 
-// Reading a command is bounded by a cumulative work budget, checked before text is copied or
-// read again, so hostile nesting stops quickly with the limit ASK instead of running for minutes.
+// The guards report when a command exceeds their deterministic shell-reading limits.
 func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
 	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	t.Cleanup(SetAntiTamperingDeadlineForTesting(time.Time{}))
 	nestedShells := "x"
 	for range 12 {
 		nestedShells = `bash -c "` + strings.ReplaceAll(strings.ReplaceAll(nestedShells, `\`, `\\`), `"`, `\"`) + `"`
 	}
-	for _, tc := range []struct {
-		name    string
-		command string
-		limit   bool // the limit ASK is required, not just allowed
-	}{
-		{"eval repeat", strings.Repeat("eval ", 2000), true},
-		{"eval repeat long", strings.Repeat("eval ", 200_000), true},
-		{"bash -c repeat", strings.Repeat("bash -c bash -c ", 20_000), true},
-		{"shell scan repeat", strings.Repeat("sh ", 300_000), true},
-		{"interpreter scan repeat", strings.Repeat("python ", 200_000), true},
-		{"cmd repeat", strings.Repeat("cmd /c ", 100_000), true},
-		{"powershell repeat", strings.Repeat("pwsh ", 100_000), true},
-		{"nested bash -c", nestedShells, true},
-		{"wide bash -c", strings.Repeat(`bash -c "eval eval x"; `, 5000), false},
+	for name, command := range map[string]string{
+		"eval repeat":             strings.Repeat("eval ", 2000),
+		"eval repeat long":        strings.Repeat("eval ", 200_000),
+		"bash -c repeat":          strings.Repeat("bash -c bash -c ", 20_000),
+		"shell scan repeat":       strings.Repeat("sh ", 300_000),
+		"interpreter scan repeat": strings.Repeat("python ", 200_000),
+		"cmd repeat":              strings.Repeat("cmd /c ", 100_000),
+		"powershell repeat":       strings.Repeat("pwsh ", 100_000),
+		"nested bash -c":          nestedShells,
+		"wide bash -c":            strings.Repeat(`bash -c "eval eval x"; `, 5000),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start := time.Now()
-			res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command})
-			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("took %v", elapsed)
+		t.Run(name, func(t *testing.T) {
+			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: t.TempDir()}
+			if res := CheckAntiTampering(call); res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit {
+				t.Errorf("anti-tampering = %+v; want ASK from %s", res, SourceAntiTamperingLimit)
 			}
-			if IsTamperingDenial(res) || (res != nil && res.Source != SourceAntiTamperingLimit) || (tc.limit && res == nil) {
-				t.Errorf("result = %+v; want the limit ASK (required=%t)", res, tc.limit)
-			}
-
-			// The transcript guard shares the reader, and keeps its own limit source.
-			start = time.Now()
-			res = CheckTranscriptTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command})
-			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("transcript guard took %v", elapsed)
-			}
-			if (res != nil && res.Source != sourceTranscriptGuardLimit) || (tc.limit && res == nil) {
-				t.Errorf("transcript guard result = %+v; want %s (required=%t)", res, sourceTranscriptGuardLimit, tc.limit)
+			if res := CheckTranscriptTampering(call); res == nil || res.Decision != harness.DecisionAsk || res.Source != sourceTranscriptGuardLimit {
+				t.Errorf("transcript guard = %+v; want ASK from %s", res, sourceTranscriptGuardLimit)
 			}
 		})
 	}
