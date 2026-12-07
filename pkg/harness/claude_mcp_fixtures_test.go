@@ -1,8 +1,10 @@
 package harness
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +52,33 @@ func TestClaudeMCPFixtures_MCPCalls(t *testing.T) {
 				t.Errorf("session %q / cwd %q not taken from the payload", call.SessionID, call.Cwd)
 			}
 		})
+	}
+}
+
+// An MCP error result (isError: true) reaches hooks as PostToolUseFailure, with the
+// server's error text in "error" and no tool_response. A PostToolUse-only matcher
+// or handler never sees it.
+func TestClaudeMCPFixtures_PostToolUseFailure(t *testing.T) {
+	call := parseClaudeMCPFixture(t, "code_mode_post_tool_use_failure.json")
+	if call.ToolName != "mcp__probe__fail" || !IsMCPTool(call.ToolName) {
+		t.Errorf("tool name = %q, want mcp__probe__fail", call.ToolName)
+	}
+	if call.HookEvent != "PostToolUseFailure" {
+		t.Errorf("hook event = %q, want PostToolUseFailure", call.HookEvent)
+	}
+	raw, err := os.ReadFile(filepath.Join(claudeMCPFixtures, "code_mode_post_tool_use_failure.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg, _ := payload["error"].(string); !strings.Contains(msg, "fail error") {
+		t.Errorf("error = %q, want the server's error text", msg)
+	}
+	if _, ok := payload["tool_response"]; ok {
+		t.Errorf("PostToolUseFailure unexpectedly has tool_response")
 	}
 }
 
