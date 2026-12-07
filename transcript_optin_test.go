@@ -90,6 +90,7 @@ func TestTranscriptGuardDoesNotRunWhenOff(t *testing.T) {
 	}
 	// With the fast path off nothing else walks a path, so the full reviewed shape passes straight through.
 	t.Run("256 KiB path with the fast path off", func(t *testing.T) {
+		t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
 		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo " + strings.Repeat("a/", 128<<10) + "z", Cwd: work}
 		trace := traceGateEvaluation(call, withFastpath(config.DefaultConfig(), false), true)
 		if trace.Final != nil || !trace.WouldSendToJudge {

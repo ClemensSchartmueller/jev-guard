@@ -59,25 +59,12 @@ func TestHookRoundSevenDirectorySaturation(t *testing.T) {
 	}
 }
 
-func TestHookRoundSevenAlternativesTiming(t *testing.T) {
+func TestHookRoundSevenAlternativesExhaustWorkBudget(t *testing.T) {
+	t.Cleanup(SetAntiTamperingDeadlineForTesting(time.Time{}))
 	cmd := strings.Repeat("cd a&&cd b&&", 24000) + "true"
-	start := time.Now()
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: cmd, Cwd: t.TempDir()}
-	verdict := make(chan *harness.EvaluationResult, 1)
-	go func() { verdict <- CheckAntiTampering(call) }()
-	var got *harness.EvaluationResult
-	select {
-	case got = <-verdict:
-	case <-time.After(2 * time.Second):
-		t.Fatal("B1 produced no verdict within 2s")
-	}
-	elapsed := time.Since(start)
-	t.Logf("B1: %d bytes in %s", len(cmd), elapsed)
-	if got == nil || got.Decision != harness.DecisionAsk {
-		t.Fatalf("expected ASK: %+v", got)
-	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("B1 exceeded 2s: %s", elapsed)
+	if got := CheckAntiTampering(call); got == nil || got.Decision != harness.DecisionAsk || got.Source != SourceAntiTamperingLimit {
+		t.Fatalf("expected ASK from %s, got %+v", SourceAntiTamperingLimit, got)
 	}
 }
 
