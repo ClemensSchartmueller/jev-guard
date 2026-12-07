@@ -57,13 +57,7 @@ func TestDoctorDetectsHooks(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("x"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	hooks := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"` + strings.ReplaceAll(exe, `\`, `\\`) + `\""}]}]}}`
-	if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte(hooks), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeClaudeHooks(t, dir, execHook(exe))
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), dir, home, true)
 	if !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") {
 		t.Fatalf("claude hook not detected:\n%s", out)
@@ -126,14 +120,31 @@ func TestDoctorNetworkUnreachableFails(t *testing.T) {
 	}
 }
 
+// writeClaudeSettings writes Claude Code PreToolUse handlers as shell commands.
 func writeClaudeSettings(t *testing.T, dir string, commands ...string) {
 	t.Helper()
-	var hooks []string
+	var hooks []map[string]interface{}
 	for _, c := range commands {
-		b, _ := json.Marshal(c)
-		hooks = append(hooks, `{"type":"command","command":`+string(b)+`}`)
+		hooks = append(hooks, map[string]interface{}{"type": "command", "command": c})
 	}
-	data := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[` + strings.Join(hooks, ",") + `]}]}}`
+	writeClaudeHooks(t, dir, hooks...)
+}
+
+// execHook is an exec-form handler that starts exe with no arguments.
+func execHook(exe string) map[string]interface{} {
+	return map[string]interface{}{"type": "command", "command": exe, "args": []interface{}{}}
+}
+
+// writeClaudeHooks writes Claude Code PreToolUse handlers.
+func writeClaudeHooks(t *testing.T, dir string, hooks ...map[string]interface{}) {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]interface{}{"hooks": map[string]interface{}{
+		"PreToolUse": []interface{}{map[string]interface{}{"matcher": "Bash", "hooks": hooks}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := string(encoded)
 	if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +156,9 @@ func writeClaudeSettings(t *testing.T, dir string, commands ...string) {
 func fakeGuardExe(t *testing.T) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "jev-guard")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
 	if err := os.WriteFile(exe, []byte("x"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +175,7 @@ func TestDoctorIgnoresUnrelatedHook(t *testing.T) {
 
 	// An unrelated hook listed before the jev-guard hook must be skipped.
 	exe := fakeGuardExe(t)
-	writeClaudeSettings(t, cwd, "prettier-check", `"`+exe+`"`)
+	writeClaudeHooks(t, cwd, map[string]interface{}{"type": "command", "command": "prettier-check"}, execHook(exe))
 	out, _ = doctorRun(t, &Runner{}, doctorConfig(t), cwd, t.TempDir(), true)
 	if !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") || !strings.Contains(out, exe) || strings.Contains(out, "prettier-check") {
 		t.Fatalf("expected jev-guard hook after unrelated hook:\n%s", out)
@@ -171,7 +185,7 @@ func TestDoctorIgnoresUnrelatedHook(t *testing.T) {
 func TestDoctorDetectsUserScopeHooks(t *testing.T) {
 	home := t.TempDir()
 	exe := fakeGuardExe(t)
-	writeClaudeSettings(t, home, `"`+exe+`"`)
+	writeClaudeHooks(t, home, execHook(exe))
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), home, true)
 	if code != 0 || !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in user scope") {
 		t.Fatalf("user-scope hook not detected, exit %d:\n%s", code, out)
@@ -289,7 +303,8 @@ func TestDoctorResolvesHomeRelativeHook(t *testing.T) {
 	writeClaudeSettings(t, cwd, `"$HOME/.jevguard/bin/jev-guard"`)
 	withDoctorPlatform(t, "linux", false, nil)
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
-	if code != 0 || !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") {
+	// It still starts, but only through a shell, so doctor suggests exec form.
+	if code != 0 || !strings.Contains(out, "[WARN] Hooks (claude): PreToolUse registered in project scope") || !strings.Contains(out, "as a shell command") {
 		t.Fatalf("$HOME hook command not resolved, exit %d:\n%s", code, out)
 	}
 }

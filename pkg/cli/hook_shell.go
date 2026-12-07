@@ -18,6 +18,8 @@ const (
 	shellGitBash    hookShell = "Git Bash"
 	shellCmd        hookShell = "cmd.exe"
 	shellPowerShell hookShell = "PowerShell"
+	// shellNone is an exec-form hook: the harness starts the binary directly.
+	shellNone hookShell = "no shell"
 )
 
 // Seams for tests, so the Windows readings can be checked on any platform.
@@ -32,20 +34,26 @@ type hookEntry struct {
 	command        string
 	shell          string // Claude Code's per-hook "shell" field
 	commandWindows string // Codex's Windows-only command override
+	execForm       bool   // exec form: command is the executable, started without a shell
 }
 
 // hookShellFor returns the shell the harness runs the hook in, and the command
 // string it runs. ok is false when that shell is missing, such as a Claude Code
 // hook that asks for Git Bash where none is installed.
 //
+//   - An exec-form hook runs in no shell: command is the executable itself.
 //   - Claude Code runs hooks in sh on macOS and Linux. On Windows it uses Git Bash,
 //     or PowerShell when Git Bash isn't installed, unless the hook's "shell" field
 //     picks one.
-//   - Codex and Antigravity don't document the Windows shell. Both spawn hooks the
-//     conventional Windows way, through cmd.exe. Codex runs commandWindows there
-//     when it is set.
+//   - Codex runs hooks in its session shell, which on Windows is PowerShell
+//     (cmd.exe only when no PowerShell is installed). It runs commandWindows
+//     there when it is set.
+//   - Antigravity documents cmd /c on Windows.
 func hookShellFor(agent string, entry hookEntry) (sh hookShell, command string, ok bool) {
 	command = entry.command
+	if entry.execForm {
+		return shellNone, command, true
+	}
 	if doctorGOOS != "windows" {
 		if agent == "claude" && entry.shell == "powershell" {
 			return shellPowerShell, command, true
@@ -69,6 +77,7 @@ func hookShellFor(agent string, entry hookEntry) (sh hookShell, command string, 
 		if entry.commandWindows != "" {
 			command = entry.commandWindows
 		}
+		return shellPowerShell, command, true
 	}
 	return shellCmd, command, true
 }
@@ -98,6 +107,8 @@ func findGitBash() bool {
 // explains a known reason for "".
 func hookExecutableFor(command string, sh hookShell, home string) (exe, hint string) {
 	switch sh {
+	case shellNone:
+		return command, ""
 	case shellCmd:
 		return cmdExecutable(command), ""
 	case shellPowerShell:
@@ -315,7 +326,7 @@ func resolveHookExecutable(exe string, sh hookShell) (string, bool) {
 	if resolved, ok := resolveExecutable(exe); ok {
 		return resolved, true
 	}
-	if sh != shellPOSIX && exe != "" && filepath.Ext(exe) == "" && filepath.IsAbs(exe) {
+	if sh != shellPOSIX && sh != shellNone && exe != "" && filepath.Ext(exe) == "" && filepath.IsAbs(exe) {
 		return resolveExecutable(exe + ".exe")
 	}
 	return "", false
