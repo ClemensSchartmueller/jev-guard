@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -48,13 +50,32 @@ func TestHookLaunch(t *testing.T) {
 	}
 	run("init", "--agent", "all", "--scope", "project")
 
+	wantEvents := map[string][]string{
+		"claude":      {"PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"},
+		"codex":       {"PreToolUse", "Stop", "UserPromptSubmit"},
+		"antigravity": {"PreToolUse"},
+	}
 	for _, agent := range initAgents {
 		path := initSettingsPath(agent, "project", project, home)
-		handlers := managedHandlers(t, path, agent)
-		if len(handlers) == 0 {
-			t.Fatalf("%s: init wrote no jev-guard handlers in %s", agent, path)
+		handlers := generatedHandlers(t, path, agent)
+		var events []string
+		for event, list := range handlers {
+			events = append(events, event)
+			if len(list) != 1 {
+				t.Fatalf("%s %s: init wrote %d handlers, want 1", agent, event, len(list))
+			}
 		}
-		for event, handler := range handlers {
+		sort.Strings(events)
+		if !reflect.DeepEqual(events, wantEvents[agent]) {
+			t.Fatalf("%s: init wrote hooks for %v, want %v", agent, events, wantEvents[agent])
+		}
+		for event, list := range handlers {
+			handler := list[0]
+			// A generated handler that init itself can't recognise would be
+			// duplicated by the next init and missed by doctor.
+			if _, _, ok := readManagedHook(handler, agent); !ok {
+				t.Fatalf("%s %s: generated handler %v is not recognised as jev-guard", agent, event, handler)
+			}
 			for _, launch := range harnessLaunches(t, agent, handler) {
 				t.Run(agent+"/"+event+"/"+launch.name, func(t *testing.T) {
 					cmd := launch.cmd
@@ -74,9 +95,15 @@ func TestHookLaunch(t *testing.T) {
 	}
 
 	// doctor must find every hook, with and without Git Bash reachable.
-	pathVariants := map[string]string{"with Git Bash": os.Getenv("PATH")}
+	pathVariants := map[string]string{"git on PATH": os.Getenv("PATH")}
 	if runtime.GOOS == "windows" {
-		pathVariants["without Git Bash"] = withoutGit(os.Getenv("PATH"))
+		if !pathHasGit(os.Getenv("PATH")) {
+			t.Fatal("expected git (and so Git Bash) on the Windows runner's PATH")
+		}
+		pathVariants["git removed from PATH"] = withoutGit(os.Getenv("PATH"))
+		if pathHasGit(pathVariants["git removed from PATH"]) {
+			t.Fatal("git is still on PATH")
+		}
 	}
 	for name, path := range pathVariants {
 		t.Run("doctor "+name, func(t *testing.T) {
@@ -106,6 +133,17 @@ func isolatedEnv(home, path string) []string {
 	return env
 }
 
+// pathHasGit reports whether a PATH lists a directory with git.exe, which is
+// how Claude Code and doctor find Git Bash.
+func pathHasGit(path string) bool {
+	for _, dir := range filepath.SplitList(path) {
+		if _, err := os.Stat(filepath.Join(dir, "git.exe")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // withoutGit drops PATH entries that hold git, so Claude Code (and doctor)
 // can't find Git Bash.
 func withoutGit(path string) string {
@@ -122,9 +160,9 @@ func withoutGit(path string) string {
 	return strings.Join(kept, string(os.PathListSeparator))
 }
 
-// managedHandlers returns the jev-guard handler of each hook event in a
-// settings file, keyed by event.
-func managedHandlers(t *testing.T, path, agent string) map[string]map[string]interface{} {
+// generatedHandlers returns every hook handler in a settings file written by
+// a fresh init, keyed by event.
+func generatedHandlers(t *testing.T, path, agent string) map[string][]map[string]interface{} {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -139,17 +177,18 @@ func managedHandlers(t *testing.T, path, agent string) map[string]map[string]int
 		key = "jev-guard"
 	}
 	section, _ := root[key].(map[string]interface{})
-	found := map[string]map[string]interface{}{}
+	found := map[string][]map[string]interface{}{}
 	for event, value := range section {
-		entries, _ := value.([]interface{})
+		entries, ok := value.([]interface{})
+		if !ok {
+			continue // Antigravity's "enabled" flag.
+		}
 		for _, entry := range entries {
 			group, _ := entry.(map[string]interface{})
 			handlers, _ := group["hooks"].([]interface{})
 			for _, h := range handlers {
 				handler, _ := h.(map[string]interface{})
-				if _, _, ok := readManagedHook(handler); ok {
-					found[event] = handler
-				}
+				found[event] = append(found[event], handler)
 			}
 		}
 	}
@@ -166,7 +205,7 @@ type hookLaunch struct {
 // pick on this platform.
 func harnessLaunches(t *testing.T, agent string, handler map[string]interface{}) []hookLaunch {
 	t.Helper()
-	args, execForm, _ := readManagedHook(handler)
+	args, execForm, _ := readManagedHook(handler, agent)
 	command := handler["command"].(string)
 	if execForm {
 		return []hookLaunch{{"exec", exec.Command(command, args...)}}
@@ -186,6 +225,11 @@ func harnessLaunches(t *testing.T, agent string, handler map[string]interface{})
 		}
 		if len(launches) == 0 {
 			t.Fatal("no PowerShell found")
+		}
+		// Without PowerShell, Codex falls back to cmd.exe. init writes a form
+		// cmd.exe runs too unless the path needs PowerShell's call operator.
+		if !strings.HasPrefix(command, "&") {
+			launches = append(launches, hookLaunch{"cmd", exec.Command("cmd", "/c", command)})
 		}
 		return launches
 	case "antigravity":

@@ -250,7 +250,12 @@ func TestInitCommandRejectsInvalidOptions(t *testing.T) {
 
 func TestQuoteHookExecutableForOS(t *testing.T) {
 	noShort := func(string) string { return "" }
-	short := func(string) string { return `C:\Users\ALICES~1\JEVGUA~1\bin\JEV-GU~1.EXE` }
+	short := func(dir string) string {
+		if dir == `C:\Users\Alice Smith\.jevguard\bin` {
+			return `C:\Users\ALICES~1\JEVGUA~1\bin`
+		}
+		return ""
+	}
 	spaced := `C:\Users\Alice Smith\.jevguard\bin\jev-guard.exe`
 	cases := []struct {
 		name, agent, exe, goos string
@@ -260,10 +265,11 @@ func TestQuoteHookExecutableForOS(t *testing.T) {
 		{"POSIX single quotes", "codex", `/tmp/a' b$HOME;$(touch bad)/jev-guard`, "linux", noShort, `'/tmp/a'"'"' b$HOME;$(touch bad)/jev-guard'`},
 		{"plain Windows path unquoted for Codex", "codex", `C:\Users\alice\.jevguard\bin\jev-guard.exe`, "windows", noShort, `C:\Users\alice\.jevguard\bin\jev-guard.exe`},
 		{"plain Windows path unquoted for Antigravity", "antigravity", `C:\jg\jev-guard.exe`, "windows", noShort, `C:\jg\jev-guard.exe`},
-		{"Codex uses the PowerShell call operator", "codex", spaced, "windows", short, `& '` + spaced + `'`},
+		{"Codex prefers the short directory", "codex", spaced, "windows", short, `C:\Users\ALICES~1\JEVGUA~1\bin\jev-guard.exe`},
+		{"Codex uses the PowerShell call operator", "codex", spaced, "windows", noShort, `& '` + spaced + `'`},
 		{"Codex doubles single quotes", "codex", `C:\O'Brien\jev-guard.exe`, "windows", noShort, `& 'C:\O''Brien\jev-guard.exe'`},
 		{"Codex keeps $ and % literal", "codex", `C:\a$b%c%\jev-guard.exe`, "windows", noShort, `& 'C:\a$b%c%\jev-guard.exe'`},
-		{"Antigravity prefers the short path", "antigravity", spaced, "windows", short, `C:\Users\ALICES~1\JEVGUA~1\bin\JEV-GU~1.EXE`},
+		{"Antigravity prefers the short directory", "antigravity", spaced, "windows", short, `C:\Users\ALICES~1\JEVGUA~1\bin\jev-guard.exe`},
 		{"Antigravity falls back to double quotes", "antigravity", spaced, "windows", noShort, `"` + spaced + `"`},
 	}
 	for _, c := range cases {
@@ -498,7 +504,11 @@ func firstHandler(group interface{}) map[string]interface{} {
 // starts, whichever form it is written in.
 func handlerRuns(t *testing.T, handler map[string]interface{}) (string, []string) {
 	t.Helper()
-	args, execForm, ok := readManagedHook(handler)
+	agent := "codex" // shell form
+	if _, ok := handler["args"]; ok {
+		agent = "claude"
+	}
+	args, execForm, ok := readManagedHook(handler, agent)
 	if !ok {
 		t.Fatalf("not a jev-guard handler: %v", handler)
 	}

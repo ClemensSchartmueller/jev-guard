@@ -148,7 +148,7 @@ Codex intent does not depend on `antigravity_transcript_intent`. Codex loads pro
 
 `ingest` and `end-turn` print nothing to stdout, because Codex would inject that text into the model's context. Every `ASK`, `force_ask`, and `DENY` exits with code 2 and the reason on stderr, because `jev-guard` never emits `permissionDecision: "ask"`.
 
-On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShell), and in cmd.exe only when no PowerShell is installed. Codex has no exec form, so `init` writes a command string that PowerShell runs. A path with only letters, digits and `.`, `_`, `-`, `~` is written unquoted, which also works in cmd.exe. Any other path is written as `& 'C:\path with spaces\jev-guard.exe'`, because PowerShell prints a quoted path instead of running it unless it follows the call operator `&`. `init` also removes a jev-guard `commandWindows` left by an earlier setup, since Codex would run it instead.
+On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShell), and in cmd.exe only when no PowerShell is installed. Codex has no exec form, so `init` writes a command string that PowerShell runs. A path with only letters, digits and `.`, `_`, `-`, `~` is written unquoted, which also works in cmd.exe. Otherwise `init` uses the 8.3 short form of the binary's directory when the volume has one. Any other path is written as `& 'C:\path with spaces\jev-guard.exe'`, because PowerShell prints a quoted path instead of running it unless it follows the call operator `&`. `init` also removes a jev-guard `commandWindows` left by an earlier setup, since Codex would run it instead.
 
 `init` does not install a `PostToolUse` hook for Codex, so tool-output taint does not cover Codex. Codex's hosted web search also bypasses hooks.
 
@@ -175,7 +175,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
 
 If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`.
 
-On Windows, Antigravity documents running hook commands with `cmd /c`, but not how it quotes the command there. So `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else its 8.3 short form (such as `C:\Users\JANEDO~1\...`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, which works only if Antigravity passes the command to cmd.exe unchanged.
+On Windows, Antigravity documents running hook commands with `cmd /c`, but not how it quotes the command there. So `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, which works only if Antigravity passes the command to cmd.exe unchanged; `jev-guard doctor` warns about that case.
 
 Antigravity only needs `PreToolUse`. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
 

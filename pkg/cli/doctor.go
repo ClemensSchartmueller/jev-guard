@@ -187,7 +187,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		var checked []string
 		for _, s := range scopes {
 			checked = append(checked, s.path)
-			entry, status := findPreToolUseHook(s.path, agent)
+			entry, status := findHookEntry(s.path, agent, "PreToolUse", "gate")
 			switch status {
 			case "invalid":
 				found = true
@@ -197,31 +197,18 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				sh, command, ok := hookShellFor(agent, entry)
-				if !ok {
-					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) to run in %s, which was not found", agent, s.name, s.path, sh)
-					continue
-				}
-				exe, hint := hookExecutableFor(command, sh, home)
-				if resolved, ok := resolveHookExecutable(exe, sh); ok && hookExecForm[agent] && !entry.execForm {
-					report(doctorWarn, "Hooks (%s): PreToolUse registered in %s scope (%s) as a shell command, which depends on the shell; run `jev-guard init --agent %s --scope %s` to start %s directly", agent, s.name, s.path, agent, s.name, resolved)
-				} else if ok {
-					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
-				} else if hint != "" {
-					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but %s would not run %q: %s", agent, s.name, s.path, sh, command, hint)
-				} else {
-					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but command %q not found or not executable", agent, s.name, s.path, exe)
-				}
+				level, detail := checkHookLaunch(agent, entry, home)
+				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
 			}
 		}
 		if registered {
-			reportIntentSource(report, cfg, agent, checked)
+			reportIntentSource(report, cfg, agent, checked, home)
 		}
 		if !found {
 			report(doctorWarn, "Hooks (%s): no jev-guard PreToolUse entry in %s; run `jev-guard init --agent %s`", agent, strings.Join(checked, " or "), agent)
 		}
 		if agent == "claude" {
-			reportPostToolUse(report, cfg, checked)
+			reportPostToolUse(report, cfg, checked, home)
 		}
 	}
 
@@ -234,17 +221,19 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 // reportPostToolUse checks the Claude Code PostToolUse hook that taints a
 // session after untrusted tool output. A missing hook only warns: the gate
 // still works, it just never sees a taint.
-func reportPostToolUse(report func(level, format string, a ...interface{}), cfg *config.Config, paths []string) {
+func reportPostToolUse(report func(level, format string, a ...interface{}), cfg *config.Config, paths []string, home string) {
 	mode := cfg.EffectiveTaintMode()
 	if mode == config.TaintModeOff {
 		report(doctorOK, "Taint (claude): off (taint_mode or context awareness disabled)")
 		return
 	}
-	for _, path := range paths {
-		if _, status := findHookCommand(path, "claude", "PostToolUse"); status == "found" {
-			report(doctorOK, "Taint (claude): PostToolUse registered in %s; taint_mode %s", path, mode)
+	if path, entry, ok := findManagedHook(paths, "claude", "PostToolUse", "gate"); ok {
+		if level, detail := checkHookLaunch("claude", entry, home); level != doctorOK {
+			report(level, "Taint (claude): PostToolUse registered in %s; %s", path, detail)
 			return
 		}
+		report(doctorOK, "Taint (claude): PostToolUse registered in %s; taint_mode %s", path, mode)
+		return
 	}
 	report(doctorWarn, "Taint (claude): no jev-guard PostToolUse entry in %s, so untrusted tool output never taints the session (taint_mode %s); run `jev-guard init --agent claude`", strings.Join(paths, " or "), mode)
 }
@@ -252,7 +241,7 @@ func reportPostToolUse(report func(level, format string, a ...interface{}), cfg 
 // reportIntentSource says where an agent with a registered gate gets prompt intent.
 // Claude Code and Codex need the UserPromptSubmit and Stop hooks, which may live in
 // either scope; a missing hook only warns because the gate still works without intent.
-func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string) {
+func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home string) {
 	if !cfg.IsContextAwarenessEnabled() {
 		return
 	}
@@ -260,44 +249,58 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 		return // It has no prompt hooks; its intent is the opt-in reported once for all agents.
 	}
 	var missing []string
-	if !anyManagedHook(paths, "UserPromptSubmit", "ingest") {
-		missing = append(missing, "UserPromptSubmit")
-	}
-	if !anyManagedHook(paths, "Stop", "end-turn") {
-		missing = append(missing, "Stop")
+	problem := false
+	for _, hook := range []struct{ event, role string }{{"UserPromptSubmit", "ingest"}, {"Stop", "end-turn"}} {
+		path, entry, ok := findManagedHook(paths, agent, hook.event, hook.role)
+		if !ok {
+			missing = append(missing, hook.event)
+			continue
+		}
+		if level, detail := checkHookLaunch(agent, entry, home); level != doctorOK {
+			report(level, "Intent (%s): %s registered in %s; %s", agent, hook.event, path, detail)
+			problem = true
+		}
 	}
 	if len(missing) > 0 {
 		report(doctorWarn, "Intent (%s): no jev-guard %s hook in %s, so prompt intent is not tracked correctly; run `jev-guard init --agent %s`", agent, strings.Join(missing, " or "), strings.Join(paths, " or "), agent)
 		return
 	}
-	report(doctorOK, "Intent (%s): UserPromptSubmit and Stop registered", agent)
+	if !problem {
+		report(doctorOK, "Intent (%s): UserPromptSubmit and Stop registered", agent)
+	}
 }
 
-// anyManagedHook reports whether any settings file registers a jev-guard hook
-// with role (such as "ingest") for a hook event.
-func anyManagedHook(paths []string, event, role string) bool {
+// findManagedHook returns the first settings file, in order, that registers a
+// jev-guard hook with role for event, and that hook.
+func findManagedHook(paths []string, agent, event, role string) (string, hookEntry, bool) {
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		var root struct {
-			Hooks map[string][]struct {
-				Hooks []map[string]interface{} `json:"hooks"`
-			} `json:"hooks"`
-		}
-		if json.Unmarshal(data, &root) != nil {
-			continue
-		}
-		for _, entry := range root.Hooks[event] {
-			for _, hook := range entry.Hooks {
-				if args, _, ok := readManagedHook(hook); ok && hookRole(args) == role {
-					return true
-				}
-			}
+		if entry, status := findHookEntry(path, agent, event, role); status == "found" {
+			return path, entry, true
 		}
 	}
-	return false
+	return "", hookEntry{}, false
+}
+
+// checkHookLaunch reports whether a registered jev-guard hook will start, as
+// a doctor level and a description that names the binary or the problem.
+func checkHookLaunch(agent string, entry hookEntry, home string) (level, detail string) {
+	sh, command, ok := hookShellFor(agent, entry)
+	if !ok {
+		return doctorFail, fmt.Sprintf("it runs in %s, which was not found", sh)
+	}
+	exe, hint := hookExecutableFor(command, sh, home)
+	resolved, ok := resolveHookExecutable(exe, sh)
+	switch {
+	case !ok && hint != "":
+		return doctorFail, fmt.Sprintf("%s would not run %q: %s", sh, command, hint)
+	case !ok:
+		return doctorFail, fmt.Sprintf("command %q not found or not executable", exe)
+	case hookExecForm[agent] && !entry.execForm:
+		return doctorWarn, fmt.Sprintf("command %s runs as a shell command, which depends on the shell; run `jev-guard init --agent %s` to start it directly", resolved, agent)
+	case agent == "antigravity" && sh == shellCmd && strings.HasPrefix(strings.TrimSpace(command), `"`):
+		return doctorWarn, fmt.Sprintf("command %s is quoted, and it is unverified that Antigravity passes a quoted path to cmd.exe intact; install jev-guard in a path without spaces", resolved)
+	}
+	return doctorOK, "command " + resolved
 }
 
 func maskKey(key string) string {
@@ -365,20 +368,10 @@ func nearestExistingDir(dir string) string {
 	}
 }
 
-// findPreToolUseHook returns the jev-guard PreToolUse hook and a status of
-// "found", "missing" (no file), "invalid" (bad JSON), "disabled" or "none" (no jev-guard entry).
-func findPreToolUseHook(path, agent string) (hookEntry, string) {
-	return findHookEntry(path, agent, "PreToolUse")
-}
-
-// findHookCommand returns the command of findHookEntry.
-func findHookCommand(path, agent, event string) (string, string) {
-	entry, status := findHookEntry(path, agent, event)
-	return entry.command, status
-}
-
-// findHookEntry is findPreToolUseHook for any hook event.
-func findHookEntry(path, agent, event string) (hookEntry, string) {
+// findHookEntry returns the first jev-guard hook with role (see hookRole) for
+// event in a settings file, and a status of "found", "missing" (no file),
+// "invalid" (bad JSON), "disabled" or "none" (no such jev-guard hook).
+func findHookEntry(path, agent, event, role string) (hookEntry, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return hookEntry{}, "missing"
@@ -407,16 +400,23 @@ func findHookEntry(path, agent, event string) (hookEntry, string) {
 			if !ok {
 				continue
 			}
-			if args, execForm, ok := readManagedHook(obj); ok && hookRole(args) != "ingest" {
-				entry := hookEntry{execForm: execForm}
-				entry.command, _ = obj["command"].(string)
-				entry.shell, _ = obj["shell"].(string)
-				entry.commandWindows, _ = obj["commandWindows"].(string)
-				if entry.commandWindows == "" {
-					entry.commandWindows, _ = obj["command_windows"].(string)
-				}
-				return entry, "found"
+			args, execForm, ok := readManagedHook(obj, agent)
+			if !ok || hookRole(args) != role {
+				continue
 			}
+			found := hookEntry{execForm: execForm}
+			found.command, _ = obj["command"].(string)
+			if !execForm {
+				found.shell, _ = obj["shell"].(string)
+			}
+			if agent == "codex" {
+				for _, key := range codexWindowsCommandKeys {
+					if found.commandWindows, _ = obj[key].(string); found.commandWindows != "" {
+						break
+					}
+				}
+			}
+			return found, "found"
 		}
 	}
 	return hookEntry{}, "none"

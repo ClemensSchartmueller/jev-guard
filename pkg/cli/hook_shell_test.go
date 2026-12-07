@@ -112,7 +112,9 @@ func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 			map[string]interface{}{"command": `jev-guard-missing/jev-guard`, "commandWindows": `& "$env:JG_DIR/jev-guard"`}, doctorOK, ""},
 		// Antigravity runs hooks in cmd.exe.
 		{"antigravity cmd expands %VAR%", "antigravity", false,
-			map[string]interface{}{"command": `"%JG_DIR%/jev-guard" --antigravity-hook`}, doctorOK, ""},
+			map[string]interface{}{"command": `"%JG_DIR%/jev-guard" --antigravity-hook`}, doctorWarn, "unverified"},
+		{"antigravity plain path", "antigravity", false,
+			map[string]interface{}{"command": exe + ` --antigravity-hook`}, doctorOK, ""},
 		{"antigravity cmd leaves $HOME literal", "antigravity", false,
 			map[string]interface{}{"command": `"$HOME/bin/jev-guard" --antigravity-hook`}, doctorFail, ""},
 	}
