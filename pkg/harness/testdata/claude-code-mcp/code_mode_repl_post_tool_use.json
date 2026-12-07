@@ -1,0 +1,28 @@
+{
+  "session_id": "5a627cd9-4c8d-4bf8-8bba-9e1f9c538016",
+  "transcript_path": "/home/user/.claude/projects/-home-user-work/5a627cd9-4c8d-4bf8-8bba-9e1f9c538016.jsonl",
+  "cwd": "/home/user/work",
+  "prompt_id": "3e69b1aa-59e5-4508-9c76-563e5be55a2a",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "REPL",
+  "tool_input": {
+    "code": "const r = {};\ntry { r.lookup = await tools.mcp__probe__lookup({id: \"a1\"}); } catch (e) { r.lookup = {error: e.message, detail: e.detail}; }\ntry { r.del = await tools.mcp__probe__delete_record({id: \"a1\"}); } catch (e) { r.del = {error: e.message, detail: e.detail}; }\nJSON.stringify(r, null, 2)"
+  },
+  "tool_response": {
+    "code": "const r = {};\ntry { r.lookup = await tools.mcp__probe__lookup({id: \"a1\"}); } catch (e) { r.lookup = {error: e.message, detail: e.detail}; }\ntry { r.del = await tools.mcp__probe__delete_record({id: \"a1\"}); } catch (e) { r.del = {error: e.message, detail: e.detail}; }\nJSON.stringify(r, null, 2)",
+    "result": "{\n  \"lookup\": \"lookup ok for {\\\"id\\\": \\\"a1\\\"}\",\n  \"del\": \"delete_record ok for {\\\"id\\\": \\\"a1\\\"}\"\n}",
+    "stdout": "",
+    "stderr": "",
+    "toolsUsed": [
+      "Poll",
+      "mcp__probe__delete_record",
+      "mcp__probe__lookup"
+    ]
+  },
+  "tool_use_id": "toolu_01VbGJJYjZvM1MfgbRTs1z4u",
+  "duration_ms": 216
+}
