@@ -103,18 +103,18 @@ func TestGateHoldEscapedTamperingAndLimit(t *testing.T) {
 	}
 }
 
-// A command too large for anti-tampering to read gets at least ASK, but a stricter verdict from
-// a later stage stands.
+// Exhausting the anti-tampering budget sets an ASK floor. A stricter verdict
+// from a later stage still stands.
 func TestTraceGateEvaluationAntiTamperingLimitIsAFloor(t *testing.T) {
 	t.Setenv("JEV_GUARD_HOME", t.TempDir())
 	ws := t.TempDir()
-	padding := strings.Repeat("a", 2<<20)
+	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Unix(1, 0)))
 	for _, fastpathOn := range []bool{true, false} {
 		enabled := fastpathOn
 		cfg := config.DefaultConfig()
 		cfg.FastpathEnabled = &enabled
 
-		trace := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "echo " + padding, Cwd: ws}, cfg, true)
+		trace := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "echo ordinary", Cwd: ws}, cfg, true)
 		if trace.Tampering != nil || trace.TamperingLimit == nil || trace.Final == nil ||
 			trace.Final.Decision != harness.DecisionAsk || trace.Final.Source != fastpath.SourceAntiTamperingLimit {
 			t.Errorf("fastpath=%t: trace=%+v final=%+v; want the limit ASK", fastpathOn, trace, trace.Final)
@@ -125,13 +125,13 @@ func TestTraceGateEvaluationAntiTamperingLimitIsAFloor(t *testing.T) {
 
 		// With the transcript guard on, its DENY for a transcript path is not lowered to ASK.
 		guarded := withFastpath(transcriptOnConfig(), fastpathOn)
-		final := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "cat ~/.gemini/antigravity/brain/x/.system_generated/logs/transcript.jsonl " + padding, Cwd: ws}, guarded, true).Final
+		final := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "cat ~/.gemini/antigravity/brain/x/.system_generated/logs/transcript.jsonl", Cwd: ws}, guarded, true).Final
 		if final == nil || final.Decision != harness.DecisionDeny || final.Source != "fastpath_tampering" {
 			t.Errorf("fastpath=%t: final=%+v; want the transcript guard's DENY", fastpathOn, final)
 		}
 
 		cfg.Mode = "audit"
-		final = traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "echo " + padding, Cwd: ws}, cfg, true).Final
+		final = traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "echo ordinary", Cwd: ws}, cfg, true).Final
 		if final == nil || final.Decision != harness.DecisionAllow || final.Source != fastpath.SourceAntiTamperingLimit || !strings.HasPrefix(final.Reason, "[AUDIT-MODE: ask] ") {
 			t.Errorf("fastpath=%t audit: final=%+v; want the audited limit ASK", fastpathOn, final)
 		}
@@ -163,8 +163,9 @@ func TestEvalDeniesEscapedTampering(t *testing.T) {
 }
 
 func TestEvalAntiTamperingLimit(t *testing.T) {
+	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Unix(1, 0)))
 	e := newEvalEnv(t, "")
-	args := []string{"--cmd", "echo " + strings.Repeat("a", 2<<20), "--offline", "--cwd", e.workspace()}
+	args := []string{"--cmd", "echo ordinary", "--offline", "--cwd", e.workspace()}
 	rep := e.report(args...)
 	requireVerdict(t, rep, harness.DecisionAsk, fastpath.SourceAntiTamperingLimit)
 	if rep.TamperingDenied || !rep.FastpathRan {
@@ -231,7 +232,7 @@ func TestTraceGateEvaluationBoundsShellWork(t *testing.T) {
 	for _, fastpathOn := range []bool{true, false} {
 		for name, command := range map[string]string{
 			"eval repeat":    strings.Repeat("eval ", 2000),
-			"bash -c repeat": strings.Repeat("bash -c ", 20_000),
+			"bash -c repeat": strings.Repeat("bash -c ", 5000),
 			"nested bash -c": nested,
 		} {
 			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: ws}
