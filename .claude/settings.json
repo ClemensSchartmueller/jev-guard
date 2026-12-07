@@ -4,7 +4,7 @@
       {
         "hooks": [
           {
-            "command": "'/home/agent/.jevguard/bin/jev-guard'",
+            "command": "jev-guard",
             "type": "command"
           }
         ],
@@ -15,7 +15,7 @@
       {
         "hooks": [
           {
-            "command": "'/home/agent/.jevguard/bin/jev-guard'",
+            "command": "jev-guard",
             "type": "command"
           }
         ],
@@ -26,7 +26,7 @@
       {
         "hooks": [
           {
-            "command": "'/home/agent/.jevguard/bin/jev-guard' end-turn",
+            "command": "jev-guard end-turn",
             "type": "command"
           }
         ]
@@ -36,7 +36,7 @@
       {
         "hooks": [
           {
-            "command": "'/home/agent/.jevguard/bin/jev-guard' ingest",
+            "command": "jev-guard ingest",
             "type": "command"
           }
         ],
