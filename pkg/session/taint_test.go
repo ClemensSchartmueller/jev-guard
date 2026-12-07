@@ -115,6 +115,12 @@ func TestIngestReplacesTaint(t *testing.T) {
 // must never un-abort the session or lose the abort's write.
 func TestMarkTainted_ConcurrentWithAbortNeverClearsAbort(t *testing.T) {
 	setupTestJevguardDir(t)
+	// Exercise real lock contention without making the outcome depend on scheduling.
+	now := time.Now()
+	oldNow := lockNow
+	lockNow = func() time.Time { return now }
+	t.Cleanup(func() { lockNow = oldNow })
+
 	for round := 0; round < 20; round++ {
 		id := fmt.Sprintf("race-%d", round)
 		if err := SaveSession(&SessionState{SessionID: id, Prompt: "fetch it"}); err != nil {

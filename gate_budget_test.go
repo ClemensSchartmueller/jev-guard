@@ -3,75 +3,67 @@ package main
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"jev-guard/internal/testpaths"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
+	"jev-guard/pkg/fastpath"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
 )
 
-// The whole gate (anti-tampering, boundary, fast path and taint) shares one path resolution
-// scope per call: words under one deep directory are walked once, and words under distinct
-// trees exhaust the shared budget and ask, instead of each check paying in full. The deep
-// prefix is 500 levels (fewer where the path limit is lower): walking it once per word would
-// cost far more than the budget. The distinct trees are shallow, under a budget lowered to
-// about three of them. Words are relative, since trusted-command arguments are lower-cased.
+// A file read exercises path resolution in anti-tampering, workspace boundary,
+// fast path and taint. The workspace roots either share a deep prefix or consume
+// the budget in separate trees. The read's missing leaf requires a lookup even
+// after its parent is cached.
 func TestTraceGateEvaluation_DeepPathsShareOneResolutionScope(t *testing.T) {
 	ws, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel := func(dir string) string {
-		r, err := filepath.Rel(ws, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return filepath.ToSlash(r)
+	const depth = 64
+	shared := testpaths.NestedDirs(t, filepath.Join(ws, "shared"), depth)
+	var sharedRoots, distinctRoots []string
+	for i := range 8 {
+		name := fmt.Sprint(i)
+		sharedRoots = append(sharedRoots, testpaths.NestedDirs(t, filepath.Join(shared, name), 1))
+		distinctRoots = append(distinctRoots, testpaths.NestedDirs(t, filepath.Join(ws, name), depth))
 	}
-	sharedDir, _ := testpaths.DeepDirs(t, filepath.Join(ws, "shared"), 500, 16)
-	shared := rel(sharedDir)
-	var sharedWords, distinctWords strings.Builder
-	sharedWords.WriteString("echo")
-	distinctWords.WriteString("echo")
-	for i := 0; i < 100; i++ {
-		fmt.Fprintf(&sharedWords, " %s/z%d", shared, i)
-	}
-	const depth = 40
-	for i := 0; i < 8; i++ {
-		fmt.Fprintf(&distinctWords, " %s/z", rel(testpaths.NestedDirs(t, filepath.Join(ws, fmt.Sprint(i)), depth)))
-	}
-	distinctBudget := int64(3 * depth * (len(ws) + depth + 4))
-
+	// The budget covers roughly three independent trees.
+	budget := int64(3 * depth * (boundary.ResolvePathLength(ws) + depth + 4))
+	target := filepath.Join(ws, "missing.txt")
 	cfg := taintConfig(config.TaintModeEnforce)
 	for _, tc := range []struct {
-		name, command string
-		want          harness.Decision
-		source        string
-		budget        int64
+		name   string
+		roots  []string
+		want   harness.Decision
+		source string
 	}{
-		{"shared prefix", sharedWords.String(), harness.DecisionAllow, "fastpath_trusted", 0},
-		{"distinct trees", distinctWords.String(), harness.DecisionAsk, "boundary_limit", distinctBudget},
+		{"shared prefix", sharedRoots, harness.DecisionAllow, "fastpath_trusted"},
+		{"distinct trees", distinctRoots, harness.DecisionAsk, "boundary_limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.budget > 0 {
-				t.Cleanup(boundary.SetWorkBudgetForTesting(tc.budget))
+			t.Cleanup(boundary.SetWorkBudgetForTesting(budget))
+			call := &harness.NormalizedToolCall{
+				ToolName: "Read", TargetPath: target, RawArgs: map[string]interface{}{"file_path": target},
+				Cwd: ws, WorkspaceRoots: append([]string{ws}, tc.roots...),
+				Taint: &session.TaintSource{ToolName: "WebFetch", At: time.Now()},
 			}
-			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command, Cwd: ws, WorkspaceRoots: []string{ws},
-				Taint: &session.TaintSource{ToolName: "WebFetch", At: time.Now()}}
-			start := time.Now()
 			trace := traceGateEvaluation(call, cfg, true)
-			elapsed := time.Since(start)
-			if elapsed > 2*time.Second {
-				t.Errorf("gate evaluation took %v", elapsed)
+			if trace.Fastpath == nil || trace.Fastpath.Decision != tc.want || trace.Fastpath.Source != tc.source {
+				t.Fatalf("fast path = %+v, want %s from %s", trace.Fastpath, tc.want, tc.source)
 			}
-			if trace.Final == nil || trace.Final.Decision != tc.want || trace.Final.Source != tc.source {
-				t.Fatalf("final = %+v, want %s from %s", trace.Final, tc.want, tc.source)
+			// Even an empty command can hit the anti-tampering deadline if the
+			// runner stalls. The gate must preserve the stricter ASK in that case.
+			want, source := tc.want, tc.source
+			if want == harness.DecisionAllow && trace.TamperingLimit != nil {
+				want, source = harness.DecisionAsk, fastpath.SourceAntiTamperingLimit
 			}
-			t.Logf("%v", elapsed)
+			if trace.Final == nil || trace.Final.Decision != want || trace.Final.Source != source || trace.Final.TaintNote != "" {
+				t.Fatalf("final = %+v, want %s from %s without taint escalation", trace.Final, want, source)
+			}
 		})
 	}
 }

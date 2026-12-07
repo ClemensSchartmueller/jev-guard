@@ -72,6 +72,23 @@ func TestCheckAntiTampering_CommandArguments(t *testing.T) {
 	}
 }
 
+func TestCheckAntiTampering_ExpiredReadDeadlineAsks(t *testing.T) {
+	setAntiTamperingDeadline(t, time.Unix(1, 0))
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo ordinary", Cwd: t.TempDir()}
+	got := CheckAntiTampering(call)
+	if got == nil || got.Decision != harness.DecisionAsk || got.Source != SourceAntiTamperingLimit ||
+		!strings.Contains(got.Reason, "Access to jev-guard configuration or session state could not be verified") {
+		t.Fatalf("want ASK from the anti-tampering reader, got %+v", got)
+	}
+}
+
+func setAntiTamperingDeadline(t *testing.T, deadline time.Time) {
+	t.Helper()
+	old := newAntiTamperingDeadline
+	newAntiTamperingDeadline = func() time.Time { return deadline }
+	t.Cleanup(func() { newAntiTamperingDeadline = old })
+}
+
 func TestCheckAntiTampering_Limits(t *testing.T) {
 	t.Setenv("JEV_GUARD_HOME", t.TempDir())
 	huge := "echo " + strings.Repeat("a", maxGuardCommandBytes)
