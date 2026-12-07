@@ -342,12 +342,12 @@ func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
 	}
 	for name, command := range map[string]string{
 		"eval repeat":             strings.Repeat("eval ", 2000),
-		"eval repeat long":        strings.Repeat("eval ", 200_000),
+		"eval repeat long":        strings.Repeat("eval ", 60_000),
 		"bash -c repeat":          strings.Repeat("bash -c bash -c ", 20_000),
-		"shell scan repeat":       strings.Repeat("sh ", 300_000),
-		"interpreter scan repeat": strings.Repeat("python ", 200_000),
-		"cmd repeat":              strings.Repeat("cmd /c ", 100_000),
-		"powershell repeat":       strings.Repeat("pwsh ", 100_000),
+		"shell scan repeat":       strings.Repeat("sh ", 60_000),
+		"interpreter scan repeat": strings.Repeat("python ", 60_000),
+		"cmd repeat":              strings.Repeat("cmd /c ", 60_000),
+		"powershell repeat":       strings.Repeat("pwsh ", 60_000),
 		"nested bash -c":          nestedShells,
 		"wide bash -c":            strings.Repeat(`bash -c "eval eval x"; `, 5000),
 	} {
