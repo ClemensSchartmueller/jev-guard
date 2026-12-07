@@ -150,11 +150,19 @@ func isManagedArgs(args []string) bool {
 // one managed argument. A command that only passes a jev-guard path to some
 // other program is not managed.
 func readManagedShellCommand(command string) ([]string, bool) {
+	exe, args, ok := parseManagedShellCommand(command)
+	return args, ok && isJevGuardBinary(exe)
+}
+
+// parseManagedShellCommand splits a shell-form hook command as init writes it
+// into the executable path and the managed argument, if any. ok is false when
+// the rest is not a single shell word.
+func parseManagedShellCommand(command string) (exe string, args []string, ok bool) {
 	s := strings.TrimSpace(command)
 	if strings.HasPrefix(s, "&") {
 		s = strings.TrimSpace(s[1:])
 	}
-	args := []string{}
+	args = []string{}
 	for _, arg := range managedHookArgs {
 		if strings.HasSuffix(s, " "+arg) {
 			args = []string{arg}
@@ -162,8 +170,8 @@ func readManagedShellCommand(command string) ([]string, bool) {
 			break
 		}
 	}
-	word, ok := singleShellWord(s)
-	return args, ok && isJevGuardBinary(word)
+	exe, ok = singleShellWord(s)
+	return exe, args, ok
 }
 
 // singleShellWord reads s as exactly one shell word, removing single and

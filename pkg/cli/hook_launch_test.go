@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,42 +14,59 @@ import (
 	"testing"
 )
 
-// TestHookLaunch builds jev-guard into a path with a space, runs init for every
-// agent, and starts each hook handler init wrote the way that agent's harness
-// would. It is the check CI runs on a Windows runner, where a handler that the
-// shell only prints, instead of running, used to pass for a working hook.
+// hookStub stands in for jev-guard when a test starts generated hooks: it
+// prints a marker and the exact arguments it got. Starting the real binary
+// would make it resolve the account profile, which tests must not touch.
+const hookStub = `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() { fmt.Printf("jev-guard stub args=%q\n", os.Args[1:]) }
+`
+
+// buildHookStub compiles hookStub to <dir>/jev-guard(.exe).
+func buildHookStub(t *testing.T, dir string) string {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(hookStub), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "jev-guard")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	build := exec.Command("go", "build", "-o", exe, "main.go")
+	build.Dir = src
+	build.Env = append(os.Environ(), "GO111MODULE=on", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build stub: %v\n%s", err, out)
+	}
+	return exe
+}
+
+// TestHookLaunch installs a stand-in jev-guard in a path with a space, runs
+// init for every agent, and starts each hook handler init wrote the way that
+// agent's harness would. It is the check CI runs on a Windows runner, where a
+// handler that the shell only prints, instead of running, used to pass for a
+// working hook.
 func TestHookLaunch(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds jev-guard")
+		t.Skip("builds a stub binary")
 	}
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	project := filepath.Join(root, "project")
-	exe := filepath.Join(root, "bin dir", "jev-guard")
-	if runtime.GOOS == "windows" {
-		exe += ".exe"
-	}
-	for _, dir := range []string{home, project, filepath.Dir(exe)} {
+	binDir := filepath.Join(root, "bin dir")
+	for _, dir := range []string{home, project, binDir} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	build := exec.Command("go", "build", "-o", exe, "jev-guard")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	exe := buildHookStub(t, binDir)
 	env := isolatedEnv(home, os.Getenv("PATH"))
-	run := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command(exe, args...)
-		cmd.Dir, cmd.Env = project, env
-		out, err := cmd.CombinedOutput()
-		if err != nil && args[0] != "doctor" {
-			t.Fatalf("jev-guard %v: %v\n%s", args, err, out)
-		}
-		return string(out)
-	}
-	run("init", "--agent", "all", "--scope", "project")
 
 	wantEvents := map[string][]string{
 		"claude":      {"PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"},
@@ -57,6 +75,9 @@ func TestHookLaunch(t *testing.T) {
 	}
 	for _, agent := range initAgents {
 		path := initSettingsPath(agent, "project", project, home)
+		if _, err := installAgentHooks(path, agent, exe); err != nil {
+			t.Fatalf("%s: %v", agent, err)
+		}
 		handlers := generatedHandlers(t, path, agent)
 		var events []string
 		for event, list := range handlers {
@@ -73,21 +94,24 @@ func TestHookLaunch(t *testing.T) {
 			handler := list[0]
 			// A generated handler that init itself can't recognise would be
 			// duplicated by the next init and missed by doctor.
-			if _, _, ok := readManagedHook(handler, agent); !ok {
+			args, _, ok := readManagedHook(handler, agent)
+			if !ok {
 				t.Fatalf("%s %s: generated handler %v is not recognised as jev-guard", agent, event, handler)
 			}
+			want := fmt.Sprintf("jev-guard stub args=%q", args)
 			for _, launch := range harnessLaunches(t, agent, handler) {
 				t.Run(agent+"/"+event+"/"+launch.name, func(t *testing.T) {
 					cmd := launch.cmd
 					cmd.Dir, cmd.Env = project, env
-					cmd.Stdin = strings.NewReader("not json")
 					var out bytes.Buffer
 					cmd.Stdout, cmd.Stderr = &out, &out
-					_ = cmd.Run() // Exit codes differ by hook; the output shows jev-guard ran.
-					// Only jev-guard reports on the hook payload. A shell that
-					// prints the path instead of running it says nothing of the kind.
-					if !strings.Contains(strings.ToLower(out.String()), "payload") {
-						t.Fatalf("%s did not start jev-guard; output:\n%s", launch.name, out.String())
+					if err := cmd.Run(); err != nil {
+						t.Fatalf("%s: %v\n%s", launch.name, err, out.String())
+					}
+					// A shell that prints the path instead of running it, or
+					// mangles the arguments, does not produce this line.
+					if strings.TrimSpace(out.String()) != want {
+						t.Fatalf("%s did not start jev-guard with %v; output:\n%s", launch.name, args, out.String())
 					}
 				})
 			}
@@ -107,22 +131,21 @@ func TestHookLaunch(t *testing.T) {
 	}
 	for name, path := range pathVariants {
 		t.Run("doctor "+name, func(t *testing.T) {
-			cmd := exec.Command(exe, "doctor", "--offline")
-			cmd.Dir, cmd.Env = project, isolatedEnv(home, path)
-			out, _ := cmd.CombinedOutput()
+			t.Setenv("PATH", path)
+			out, _ := doctorRun(t, &Runner{}, doctorConfig(t), project, home, true)
 			for _, agent := range initAgents {
-				if !strings.Contains(string(out), "[OK]   Hooks ("+agent+"): PreToolUse registered") {
+				if !strings.Contains(out, "[OK]   Hooks ("+agent+"): PreToolUse registered") {
 					t.Errorf("doctor did not report %s hooks as OK:\n%s", agent, out)
 				}
 			}
-			if strings.Contains(string(out), "[FAIL] Hooks") || strings.Contains(string(out), "[WARN] Hooks") {
+			if strings.Contains(out, "[FAIL] Hooks") || strings.Contains(out, "[WARN] Hooks") {
 				t.Errorf("doctor flagged a hook init wrote:\n%s", out)
 			}
 		})
 	}
 }
 
-// isolatedEnv keeps jev-guard and the shells away from the real user profile.
+// isolatedEnv keeps the shells away from the real user profile.
 func isolatedEnv(home, path string) []string {
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + path}
 	for _, name := range []string{"SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATHEXT"} {

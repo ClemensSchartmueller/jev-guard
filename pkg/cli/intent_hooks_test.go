@@ -24,7 +24,7 @@ func writeHooks(t *testing.T, path, body string) {
 func TestDoctorWarnsWhenCodexLacksIntentHooks(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	path := initSettingsPath("codex", "project", dir, home)
-	if _, err := installAgentHooks(path, "codex", "jev-guard"); err != nil {
+	if _, err := installAgentHooks(path, "codex", fakeGuardExe(t)); err != nil {
 		t.Fatal(err)
 	}
 
