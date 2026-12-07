@@ -156,6 +156,9 @@ func writeClaudeHooks(t *testing.T, dir string, hooks ...map[string]interface{})
 func fakeGuardExe(t *testing.T) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "jev-guard")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
 	if err := os.WriteFile(exe, []byte("x"), 0700); err != nil {
 		t.Fatal(err)
 	}

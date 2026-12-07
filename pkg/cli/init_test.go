@@ -516,5 +516,6 @@ func handlerRuns(t *testing.T, handler map[string]interface{}) (string, []string
 	if execForm {
 		return command, args
 	}
-	return hookExecutable(command, ""), args
+	exe, _, _ := parseManagedShellCommand(command)
+	return exe, args
 }
