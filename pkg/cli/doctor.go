@@ -197,7 +197,13 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				exe := hookExecutable(command, home)
+				// Only POSIX shells expand $HOME and ~. On Windows the hook may run under
+				// cmd or PowerShell, so home-relative forms are not expanded there.
+				expandHome := home
+				if runtime.GOOS == "windows" {
+					expandHome = ""
+				}
+				exe := hookExecutable(command, expandHome)
 				if resolved, ok := resolveExecutable(exe); ok {
 					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
 				} else {
@@ -404,10 +410,12 @@ func findHookCommand(path, agent, event string) (string, string) {
 // hookExecutable extracts the first shell word of a hook command. It handles
 // concatenated single- and double-quoted segments (as written by
 // quoteHookExecutableForOS); backslashes are kept literally so Windows paths survive.
-// Like the shell that runs the hook, it expands $HOME and ${HOME} outside single
-// quotes and a leading unquoted ~ before "/" or the end of the word, so a
-// home-relative command such as "$HOME/.jevguard/bin/jev-guard" resolves. Other
-// variables stay literal. With an empty home nothing is expanded.
+// When home is set, it also expands exactly these POSIX shell forms, so a
+// home-relative command such as "$HOME/.jevguard/bin/jev-guard" resolves: $HOME
+// and ${HOME} outside single quotes, and a leading unquoted ~ before "/" or the
+// end of the word. Other variables and ~user stay literal. It returns "" (not
+// resolvable) for an unterminated quote, which the shell rejects, and for an
+// unquoted $HOME whose value the shell would split or glob.
 func hookExecutable(command, home string) string {
 	command = strings.TrimSpace(command)
 	var b strings.Builder
@@ -423,6 +431,9 @@ func hookExecutable(command, home string) string {
 			}
 		case c == '$' && home != "":
 			if n := homeVarLen(command[i:]); n > 0 {
+				if quote == 0 && strings.ContainsAny(home, " \t\n*?[") {
+					return ""
+				}
 				b.WriteString(home)
 				i += n - 1
 			} else {
@@ -443,6 +454,9 @@ func hookExecutable(command, home string) string {
 		default:
 			b.WriteByte(c)
 		}
+	}
+	if quote != 0 {
+		return ""
 	}
 	return b.String()
 }
