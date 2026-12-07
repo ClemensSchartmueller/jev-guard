@@ -1,35 +1,46 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
+    "PostToolUse": [
       {
-        "matcher": ".*",
         "hooks": [
           {
-            "type": "command",
-            "command": "jev-guard ingest"
+            "command": "'/home/agent/.jevguard/bin/jev-guard'",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": "WebFetch|WebSearch|mcp__.*"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "'/home/agent/.jevguard/bin/jev-guard'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS"
       }
     ],
     "Stop": [
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "jev-guard end-turn"
+            "command": "'/home/agent/.jevguard/bin/jev-guard' end-turn",
+            "type": "command"
           }
         ]
       }
     ],
-    "PreToolUse": [
+    "UserPromptSubmit": [
       {
-        "matcher": "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS",
         "hooks": [
           {
-            "type": "command",
-            "command": "jev-guard"
+            "command": "'/home/agent/.jevguard/bin/jev-guard' ingest",
+            "type": "command"
           }
-        ]
+        ],
+        "matcher": ".*"
       }
     ]
   }
