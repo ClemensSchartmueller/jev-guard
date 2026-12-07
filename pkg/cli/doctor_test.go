@@ -249,12 +249,23 @@ func TestHookExecutableExpandsHome(t *testing.T) {
 		{`$HOME/.jevguard/bin/jev-guard ingest`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
 		{`"${HOME}/bin/jev-guard" end-turn`, "/home/u", `/home/u/bin/jev-guard`},
 		{`~/.jevguard/bin/jev-guard`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
-		// The shell leaves these alone, so doctor must too.
+		// Quoted forms the shell leaves literal.
 		{`'$HOME/bin/jev-guard'`, "/home/u", `$HOME/bin/jev-guard`},
+		{`''~/bin/jev-guard`, "/home/u", `~/bin/jev-guard`},
 		{`"~/bin/jev-guard"`, "/home/u", `~/bin/jev-guard`},
 		{`/opt/~/jev-guard`, "/home/u", `/opt/~/jev-guard`},
+		// Not supported: other variables and ~user stay literal.
 		{`$HOMEDIR/jev-guard`, "/home/u", `$HOMEDIR/jev-guard`},
 		{`~other/jev-guard`, "/home/u", `~other/jev-guard`},
+		// An unquoted $HOME the shell would split or glob is not resolvable.
+		{`$HOME/bin/jev-guard`, "/home/Jane Doe", ``},
+		{`$HOME/bin/jev-guard`, "/home/a*", ``},
+		// Quoted or tilde forms are not split.
+		{`"$HOME/bin/jev-guard"`, "/home/Jane Doe", `/home/Jane Doe/bin/jev-guard`},
+		{`~/bin/jev-guard`, "/home/Jane Doe", `/home/Jane Doe/bin/jev-guard`},
+		// The shell rejects an unterminated quote.
+		{`"$HOME/bin/jev-guard`, "/home/u", ``},
+		{`'/usr/local/bin/jev-guard`, "/home/u", ``},
 		// Without a known home directory nothing is expanded.
 		{`"$HOME/bin/jev-guard"`, "", `$HOME/bin/jev-guard`},
 	}
@@ -277,6 +288,13 @@ func TestDoctorResolvesHomeRelativeHook(t *testing.T) {
 	}
 	writeClaudeSettings(t, cwd, `"$HOME/.jevguard/bin/jev-guard"`)
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+	if runtime.GOOS == "windows" {
+		// cmd and PowerShell do not expand $HOME, so doctor must not either.
+		if code != 1 || !strings.Contains(out, "[FAIL] Hooks (claude)") {
+			t.Fatalf("$HOME hook command must stay unresolved on Windows, exit %d:\n%s", code, out)
+		}
+		return
+	}
 	if code != 0 || !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") {
 		t.Fatalf("$HOME hook command not resolved, exit %d:\n%s", code, out)
 	}
