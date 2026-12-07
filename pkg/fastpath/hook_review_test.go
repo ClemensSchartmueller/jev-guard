@@ -12,7 +12,7 @@ import (
 
 func TestHookReviewNoVerdicts(t *testing.T) {
 	// Keep the work limits while evaluating the large heredocs without a clock.
-	setAntiTamperingDeadline(t, time.Time{})
+	t.Cleanup(SetAntiTamperingDeadlineForTesting(time.Time{}))
 	commands := []string{
 		"git add *", "du -sh *", "tar czf /tmp/a.tgz *", "zip -r a.zip *", "touch *", "chmod +x *", "prettier --write *", "for f in *; do echo $f; done", "echo $((3 * 4))", "shopt -s dotglob; echo $((3 * 4))", `shopt -s dotglob; echo "$((3 * 4))"`, "shopt -s dotglob; ((3 * 4))", "((3 * 4))", "expr 3 \\* 4",
 		"cat > a.py <<'EOF'\narea = width * height\nEOF",
