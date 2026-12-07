@@ -197,7 +197,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				exe := hookExecutable(command)
+				exe := hookExecutable(command, home)
 				if resolved, ok := resolveExecutable(exe); ok {
 					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
 				} else {
@@ -404,13 +404,30 @@ func findHookCommand(path, agent, event string) (string, string) {
 // hookExecutable extracts the first shell word of a hook command. It handles
 // concatenated single- and double-quoted segments (as written by
 // quoteHookExecutableForOS); backslashes are kept literally so Windows paths survive.
-func hookExecutable(command string) string {
+// Like the shell that runs the hook, it expands $HOME and ${HOME} outside single
+// quotes and a leading unquoted ~ before "/" or the end of the word, so a
+// home-relative command such as "$HOME/.jevguard/bin/jev-guard" resolves. Other
+// variables stay literal. With an empty home nothing is expanded.
+func hookExecutable(command, home string) string {
 	command = strings.TrimSpace(command)
 	var b strings.Builder
 	var quote byte
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		switch {
+		case quote == '\'':
+			if c == quote {
+				quote = 0
+			} else {
+				b.WriteByte(c)
+			}
+		case c == '$' && home != "":
+			if n := homeVarLen(command[i:]); n > 0 {
+				b.WriteString(home)
+				i += n - 1
+			} else {
+				b.WriteByte(c)
+			}
 		case quote != 0:
 			if c == quote {
 				quote = 0
@@ -421,11 +438,30 @@ func hookExecutable(command string) string {
 			quote = c
 		case c == ' ' || c == '\t':
 			return b.String()
+		case c == '~' && i == 0 && home != "" && (len(command) == 1 || command[1] == '/' || command[1] == ' ' || command[1] == '\t'):
+			b.WriteString(home)
 		default:
 			b.WriteByte(c)
 		}
 	}
 	return b.String()
+}
+
+// homeVarLen returns the length of a $HOME or ${HOME} reference at the start of
+// s, or 0 when s starts with any other variable, such as $HOMEDIR.
+func homeVarLen(s string) int {
+	if strings.HasPrefix(s, "${HOME}") {
+		return len("${HOME}")
+	}
+	if !strings.HasPrefix(s, "$HOME") {
+		return 0
+	}
+	if rest := s[len("$HOME"):]; rest != "" {
+		if c := rest[0]; c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			return 0
+		}
+	}
+	return len("$HOME")
 }
 
 func resolveExecutable(exe string) (string, bool) {
