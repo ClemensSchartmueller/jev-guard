@@ -73,6 +73,22 @@ jobs:
         run: |
           test "v$(node -p "require('./npm/jev-guard/package.json').version")" = "${GITHUB_REF_NAME}"
 
+      # The release text comes from a reviewed, committed file, so the release
+      # is public with its final wording from the start. A missing file stops
+      # the release here, before anything is published.
+      - name: Read release notes
+        id: notes
+        run: |
+          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          test -s "$notes"
+          title="$(head -n 1 "$notes")"
+          case "$title" in
+            "# ${GITHUB_REF_NAME} "*) ;;
+            *) echo "::error::$notes must start with '# ${GITHUB_REF_NAME} — <title>'"; exit 1 ;;
+          esac
+          echo "path=$notes" >> "$GITHUB_OUTPUT"
+          echo "title=${title#\# }" >> "$GITHUB_OUTPUT"
+
       - name: Download Artifacts
         uses: actions/download-artifact@v7
         with:
@@ -88,9 +104,10 @@ jobs:
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v3
         with:
+          name: ${{ steps.notes.outputs.title }}
+          body_path: ${{ steps.notes.outputs.path }}
           files: |
             dist/*
-          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
