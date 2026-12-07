@@ -45,9 +45,10 @@ type hookEntry struct {
 //   - Claude Code runs hooks in sh on macOS and Linux. On Windows it uses Git Bash,
 //     or PowerShell when Git Bash isn't installed, unless the hook's "shell" field
 //     picks one.
-//   - Codex and Antigravity don't document the Windows shell. Both spawn hooks the
-//     conventional Windows way, through cmd.exe. Codex runs commandWindows there
-//     when it is set.
+//   - Codex runs hooks in its session shell, which on Windows is PowerShell
+//     (cmd.exe only when no PowerShell is installed). It runs commandWindows
+//     there when it is set.
+//   - Antigravity documents cmd /c on Windows.
 func hookShellFor(agent string, entry hookEntry) (sh hookShell, command string, ok bool) {
 	command = entry.command
 	if entry.execForm {
@@ -76,6 +77,7 @@ func hookShellFor(agent string, entry hookEntry) (sh hookShell, command string, 
 		if entry.commandWindows != "" {
 			command = entry.commandWindows
 		}
+		return shellPowerShell, command, true
 	}
 	return shellCmd, command, true
 }

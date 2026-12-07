@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -162,22 +163,53 @@ func containsAgent(agents []string, name string) bool {
 	return false
 }
 
-func quoteHookExecutable(path string) (string, error) {
-	return quoteHookExecutableForOS(path, runtime.GOOS)
+// plainWindowsPath matches a drive path that every Windows shell reads as one
+// word, unquoted: no spaces, quotes, variables or operators. "~" is allowed
+// because 8.3 short names use it, and only a leading "~" means home.
+var plainWindowsPath = regexp.MustCompile(`^[A-Za-z]:\\[A-Za-z0-9._~\\-]+$`)
+
+// quoteHookExecutable writes exe as the first word of a shell-form hook
+// command for agent's shell.
+func quoteHookExecutable(agent, exe string) (string, error) {
+	return quoteHookExecutableForOS(agent, exe, runtime.GOOS, shortPath)
 }
 
-func quoteHookExecutableForOS(path, goos string) (string, error) {
-	if strings.ContainsAny(path, "\r\n\x00") {
+// quoteHookExecutableForOS is quoteHookExecutable for goos, with short
+// returning a path's 8.3 short form ("" when it has none).
+//
+//   - macOS and Linux: POSIX single quotes, read the same by every sh.
+//   - Windows, Codex: Codex runs hooks in PowerShell (cmd.exe only when no
+//     PowerShell is found). A plain path works unquoted in both; any other path
+//     needs PowerShell's call operator and a single-quoted string.
+//   - Windows, Antigravity: it documents cmd /c but not how it quotes the
+//     command there, so a path is written unquoted when it is plain, or as its
+//     short form when that is plain. Otherwise it is double-quoted, which cmd.exe
+//     reads only if the string reaches it unchanged.
+func quoteHookExecutableForOS(agent, exe, goos string, short func(string) string) (string, error) {
+	if strings.ContainsAny(exe, "\r\n\x00") {
 		return "", fmt.Errorf("path contains a control character")
 	}
-	if goos == "windows" {
-		// Hook commands are shell strings; cmd.exe and PowerShell expand these inside quotes.
-		if strings.ContainsAny(path, "%!$`^") || strings.Contains(path, `"`) {
-			return "", fmt.Errorf("Windows path contains a shell expansion character")
-		}
-		return `"` + path + `"`, nil
+	if goos != "windows" {
+		return "'" + strings.ReplaceAll(exe, "'", `'"'"'`) + "'", nil
 	}
-	return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'", nil
+	if plainWindowsPath.MatchString(exe) {
+		return exe, nil
+	}
+	if agent == "codex" {
+		// PowerShell also ends a single-quoted string at typographic quotes.
+		if strings.ContainsAny(exe, "\u2018\u2019\u201a\u201b") {
+			return "", fmt.Errorf("Windows path contains a typographic quote")
+		}
+		return "& '" + strings.ReplaceAll(exe, "'", "''") + "'", nil
+	}
+	if s := short(exe); plainWindowsPath.MatchString(s) {
+		return s, nil
+	}
+	// cmd.exe expands these inside double quotes.
+	if strings.ContainsAny(exe, "%!$`^") || strings.Contains(exe, `"`) {
+		return "", fmt.Errorf("Windows path contains a shell expansion character")
+	}
+	return `"` + exe + `"`, nil
 }
 
 // installAgentHooks registers jev-guard (at exe) in an agent's settings file,
@@ -188,7 +220,7 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		return false, fmt.Errorf("unsafe jev-guard executable path: path contains a control character")
 	}
 	if !hookExecForm[agent] {
-		quoted, err := quoteHookExecutable(exe)
+		quoted, err := quoteHookExecutable(agent, exe)
 		if err != nil {
 			return false, fmt.Errorf("unsafe jev-guard executable path: %v", err)
 		}
@@ -272,7 +304,8 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 			onFailure: "block",
 		},
 		"codex": {
-			matcher: "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
+			matcher:   "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
+			onFailure: "block",
 		},
 		"antigravity": {
 			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",

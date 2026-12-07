@@ -249,25 +249,38 @@ func TestInitCommandRejectsInvalidOptions(t *testing.T) {
 }
 
 func TestQuoteHookExecutableForOS(t *testing.T) {
-	unixPath := `/tmp/a' b$HOME;$(touch bad)/jev-guard`
-	quoted, err := quoteHookExecutableForOS(unixPath, "linux")
-	if err != nil {
-		t.Fatal(err)
+	noShort := func(string) string { return "" }
+	short := func(string) string { return `C:\Users\ALICES~1\JEVGUA~1\bin\JEV-GU~1.EXE` }
+	spaced := `C:\Users\Alice Smith\.jevguard\bin\jev-guard.exe`
+	cases := []struct {
+		name, agent, exe, goos string
+		short                  func(string) string
+		want                   string
+	}{
+		{"POSIX single quotes", "codex", `/tmp/a' b$HOME;$(touch bad)/jev-guard`, "linux", noShort, `'/tmp/a'"'"' b$HOME;$(touch bad)/jev-guard'`},
+		{"plain Windows path unquoted for Codex", "codex", `C:\Users\alice\.jevguard\bin\jev-guard.exe`, "windows", noShort, `C:\Users\alice\.jevguard\bin\jev-guard.exe`},
+		{"plain Windows path unquoted for Antigravity", "antigravity", `C:\jg\jev-guard.exe`, "windows", noShort, `C:\jg\jev-guard.exe`},
+		{"Codex uses the PowerShell call operator", "codex", spaced, "windows", short, `& '` + spaced + `'`},
+		{"Codex doubles single quotes", "codex", `C:\O'Brien\jev-guard.exe`, "windows", noShort, `& 'C:\O''Brien\jev-guard.exe'`},
+		{"Codex keeps $ and % literal", "codex", `C:\a$b%c%\jev-guard.exe`, "windows", noShort, `& 'C:\a$b%c%\jev-guard.exe'`},
+		{"Antigravity prefers the short path", "antigravity", spaced, "windows", short, `C:\Users\ALICES~1\JEVGUA~1\bin\JEV-GU~1.EXE`},
+		{"Antigravity falls back to double quotes", "antigravity", spaced, "windows", noShort, `"` + spaced + `"`},
 	}
-	if quoted != `'/tmp/a'"'"' b$HOME;$(touch bad)/jev-guard'` {
-		t.Fatalf("unsafe Unix quoting: %q", quoted)
+	for _, c := range cases {
+		got, err := quoteHookExecutableForOS(c.agent, c.exe, c.goos, c.short)
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v; want %q", c.name, got, err, c.want)
+		}
 	}
-	windowsPath := `C:\Users\Alice Smith\.jevguard\bin\jev-guard.exe`
-	quoted, err = quoteHookExecutableForOS(windowsPath, "windows")
-	if err != nil {
-		t.Fatal(err)
+	rejected := []struct{ agent, exe string }{
+		{"antigravity", `C:\Users\%USERNAME% x\jev-guard.exe`},
+		{"antigravity", `C:\Users\A!B x\jev-guard.exe`},
+		{"codex", "C:\\Users\\\u2019x\\jev-guard.exe"},
+		{"codex", "C:\\line\nbreak\\jev-guard.exe"},
 	}
-	if quoted != `"C:\Users\Alice Smith\.jevguard\bin\jev-guard.exe"` {
-		t.Fatalf("unexpected Windows quoting: %q", quoted)
-	}
-	for _, path := range []string{`C:\Users\%USERNAME%\jev-guard.exe`, `C:\Users\A!B\jev-guard.exe`, `C:\Users\$name\jev-guard.exe`, "/tmp/line\nbreak"} {
-		if _, err := quoteHookExecutableForOS(path, "windows"); err == nil {
-			t.Fatalf("accepted unsafe path %q", path)
+	for _, c := range rejected {
+		if got, err := quoteHookExecutableForOS(c.agent, c.exe, "windows", noShort); err == nil {
+			t.Errorf("%s: accepted unsafe path %q as %q", c.agent, c.exe, got)
 		}
 	}
 }
@@ -465,9 +478,9 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 			if exe != "jev-guard" || strings.Join(args, " ") != wantArgs || hook["timeout"] != float64(20) {
 				t.Fatalf("hook = %+v, want jev-guard %q with timeout 20", hook, wantArgs)
 			}
-			wantOnFailure := ""
-			if agent == "claude" {
-				wantOnFailure = "block"
+			wantOnFailure := "block"
+			if agent == "antigravity" {
+				wantOnFailure = "" // Antigravity has no fail-closed setting.
 			}
 			if got, _ := hook["onFailure"].(string); got != wantOnFailure {
 				t.Fatalf("onFailure = %q, want %q", got, wantOnFailure)

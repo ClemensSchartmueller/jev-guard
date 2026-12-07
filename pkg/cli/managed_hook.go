@@ -61,6 +61,15 @@ func (h managedHook) writeTo(obj map[string]interface{}) bool {
 		set("command", h.shellCommand())
 		remove("args")
 	}
+	// Codex runs commandWindows instead of command on Windows, so a jev-guard
+	// one from an earlier setup would keep running the old command there.
+	for _, key := range []string{"commandWindows", "command_windows"} {
+		if old, ok := obj[key].(string); ok {
+			if _, managed := readManagedShellCommand(old); managed {
+				remove(key)
+			}
+		}
+	}
 	return changed
 }
 

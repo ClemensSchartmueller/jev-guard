@@ -125,3 +125,26 @@ func TestReadManagedHook(t *testing.T) {
 		})
 	}
 }
+
+// TestInstallCodexHooksDropsManagedCommandWindows checks that an older
+// jev-guard commandWindows, which Codex would run instead of command on
+// Windows, is removed, while a user's own one is kept.
+func TestInstallCodexHooksDropsManagedCommandWindows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	original := `{"hooks":{` +
+		`"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/old/jev-guard","commandWindows":"\"C:\\old\\jev-guard.exe\""}]}],` +
+		`"Stop":[{"hooks":[{"type":"command","command":"/old/jev-guard end-turn","commandWindows":"my-wrapper.cmd end-turn"}]}]}}`
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installAgentHooks(path, "codex", "/new/jev-guard"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "old") || !strings.Contains(string(data), "my-wrapper.cmd") {
+		t.Fatalf("want the managed commandWindows removed and the user's kept:\n%s", data)
+	}
+}

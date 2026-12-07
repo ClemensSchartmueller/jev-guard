@@ -18,7 +18,7 @@ The default `PreToolUse` matchers cover the tools listed in the examples below. 
 Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The gate gives itself 10 seconds and caps each hook payload at 8 MiB. Deadline, input, and recoverable evaluation failures return the harness's hold response.
 
 - Claude Code blocks `PreToolUse` on exit code 2. With the installed `onFailure: "block"` setting, Claude Code 2.1.295 and later also blocks when a command hook fails to start, crashes, or times out. [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#exit-code-output)
-- Codex blocks `PreToolUse` on exit code 2. Its documented default timeout for most command hooks is 600 seconds. The documentation does not specify a blocking guarantee for a crashed or timed-out `PreToolUse` process. [Codex hooks reference](https://developers.openai.com/codex/hooks)
+- Codex blocks `PreToolUse` on exit code 2. Its documented default timeout for most command hooks is 600 seconds. With the installed `onFailure: "block"` setting, Codex 0.173.0 and later also block when the hook fails to start, crashes or times out; older versions ignore the setting and let the tool run. [Codex hooks reference](https://developers.openai.com/codex/hooks) · [Codex 0.173.0 change](https://github.com/openai/codex/pull/62831)
 - Antigravity uses a JSON decision on stdout. Its native hook reference describes a 30-second default timeout. Its plugin hook documentation says it treats nonzero exits as hook errors and ignores them. The native reference does not specify a blocking guarantee for a crashed or timed-out process. [Antigravity hooks reference](https://antigravity.google/docs/hooks#hook-handler-configuration) · [Antigravity plugin development](https://antigravity.google/docs/build-plugins#lifecycle-hooks)
 
 Run `jev-guard init` again to update existing managed hook commands and timeouts. In Codex, approve the updated hook in `/hooks`.
@@ -134,7 +134,8 @@ The hooks do the same jobs as in Claude Code:
           {
             "type": "command",
             "command": "jev-guard",
-            "timeout": 20
+            "timeout": 20,
+            "onFailure": "block"
           }
         ]
       }
@@ -146,6 +147,8 @@ The hooks do the same jobs as in Claude Code:
 Codex intent does not depend on `antigravity_transcript_intent`. Codex loads project hooks only when the project is trusted. Run `/hooks` in the Codex CLI to review and trust the hooks before they can run. Any hook that is new or edited needs a new review, including the `UserPromptSubmit` and `Stop` hooks that `init` adds to an existing setup. Until then the gate still works, but without prompt intent. `jev-guard doctor` warns if these hooks are missing from the file, but it cannot tell whether Codex has trusted them.
 
 `ingest` and `end-turn` print nothing to stdout, because Codex would inject that text into the model's context. Every `ASK`, `force_ask`, and `DENY` exits with code 2 and the reason on stderr, because `jev-guard` never emits `permissionDecision: "ask"`.
+
+On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShell), and in cmd.exe only when no PowerShell is installed. Codex has no exec form, so `init` writes a command string that PowerShell runs. A path with only letters, digits and `.`, `_`, `-`, `~` is written unquoted, which also works in cmd.exe. Any other path is written as `& 'C:\path with spaces\jev-guard.exe'`, because PowerShell prints a quoted path instead of running it unless it follows the call operator `&`. `init` also removes a jev-guard `commandWindows` left by an earlier setup, since Codex would run it instead.
 
 `init` does not install a `PostToolUse` hook for Codex, so tool-output taint does not cover Codex. Codex's hosted web search also bypasses hooks.
 
@@ -171,6 +174,8 @@ Codex intent does not depend on `antigravity_transcript_intent`. Codex loads pro
 ```
 
 If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`.
+
+On Windows, Antigravity documents running hook commands with `cmd /c`, but not how it quotes the command there. So `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else its 8.3 short form (such as `C:\Users\JANEDO~1\...`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, which works only if Antigravity passes the command to cmd.exe unchanged.
 
 Antigravity only needs `PreToolUse`. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
 
