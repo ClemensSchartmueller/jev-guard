@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,11 +43,19 @@ func TestDoctorWarnsWhenCodexLacksIntentHooks(t *testing.T) {
 
 func TestDoctorFindsIntentHooksInEitherScope(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
-	writeHooks(t, initSettingsPath("claude", "project", dir, home), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"}]}]}}`)
-	writeHooks(t, initSettingsPath("claude", "user", dir, home), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"jev-guard ingest"}]}],"Stop":[{"hooks":[{"type":"command","command":"jev-guard end-turn"}]}]}}`)
+	exe, _ := json.Marshal(fakeGuardExe(t))
+	writeHooks(t, initSettingsPath("claude", "project", dir, home), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":`+string(exe)+`,"args":[]}]}]}}`)
+	writeHooks(t, initSettingsPath("claude", "user", dir, home), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":`+string(exe)+`,"args":["ingest"]}]}],"Stop":[{"hooks":[{"type":"command","command":`+string(exe)+`,"args":["end-turn"]}]}]}}`)
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), dir, home, true)
 	if !strings.Contains(out, "[OK]   Intent (claude)") {
 		t.Fatalf("user-scope intent hooks should count:\n%s", out)
+	}
+
+	// A registered intent hook whose binary is gone fails, like the gate.
+	writeHooks(t, initSettingsPath("claude", "user", dir, home), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"/missing/jev-guard","args":["ingest"]}]}],"Stop":[{"hooks":[{"type":"command","command":`+string(exe)+`,"args":["end-turn"]}]}]}}`)
+	out, code := doctorRun(t, &Runner{}, doctorConfig(t), dir, home, true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Intent (claude): UserPromptSubmit registered") || strings.Contains(out, "[OK]   Intent (claude)") {
+		t.Fatalf("an intent hook that can't start should fail, exit %d:\n%s", code, out)
 	}
 }
 
