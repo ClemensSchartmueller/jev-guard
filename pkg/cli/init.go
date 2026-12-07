@@ -74,11 +74,6 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		fmt.Fprintf(r.Stderr, "Error: resolve jev-guard executable: %v\n", err)
 		return ActionHandled, 1
 	}
-	command, err := quoteHookExecutable(exe)
-	if err != nil {
-		fmt.Fprintf(r.Stderr, "Error: unsafe jev-guard executable path: %v\n", err)
-		return ActionHandled, 1
-	}
 	selected := selectInitAgents(agent, scope, cwd, home)
 	if agent == "" {
 		fmt.Fprintf(r.Stdout, "Detected agents: %s\n", strings.Join(selected, ", "))
@@ -86,7 +81,7 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	failed := false
 	for _, name := range selected {
 		path := initSettingsPath(name, scope, cwd, home)
-		changed, err := installAgentHooks(path, name, command)
+		changed, err := installAgentHooks(path, name, exe)
 		if err != nil {
 			fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
 			failed = true
@@ -185,7 +180,20 @@ func quoteHookExecutableForOS(path, goos string) (string, error) {
 	return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'", nil
 }
 
-func installAgentHooks(path, agent, command string) (bool, error) {
+// installAgentHooks registers jev-guard (at exe) in an agent's settings file,
+// in exec form or as a shell string per hookExecForm.
+func installAgentHooks(path, agent, exe string) (bool, error) {
+	hook := managedHook{exe: exe}
+	if strings.ContainsAny(exe, "\r\n\x00") {
+		return false, fmt.Errorf("unsafe jev-guard executable path: path contains a control character")
+	}
+	if !hookExecForm[agent] {
+		quoted, err := quoteHookExecutable(exe)
+		if err != nil {
+			return false, fmt.Errorf("unsafe jev-guard executable path: %v", err)
+		}
+		hook.quoted = quoted
+	}
 	root := map[string]interface{}{}
 	mode := os.FileMode(0600)
 	info, err := os.Lstat(path)
@@ -227,12 +235,12 @@ func installAgentHooks(path, agent, command string) (bool, error) {
 		}
 	}
 	if agent == "claude" || agent == "codex" {
-		c, err := ensureHook(section, "UserPromptSubmit", ".*", command+" ingest", false, nil)
+		c, err := ensureHook(section, "UserPromptSubmit", ".*", hook.with("ingest"), false, nil)
 		if err != nil {
 			return false, err
 		}
 		changed = changed || c
-		c, err = ensureHook(section, "Stop", "", command+" end-turn", false, nil)
+		c, err = ensureHook(section, "Stop", "", hook.with("end-turn"), false, nil)
 		if err != nil {
 			return false, err
 		}
@@ -240,7 +248,7 @@ func installAgentHooks(path, agent, command string) (bool, error) {
 	}
 	if agent == "claude" {
 		// PostToolUse taints the session after untrusted output (web, MCP) enters it.
-		c, err := ensureHook(section, "PostToolUse", claudePostToolUseMatcher, command, false, nil)
+		c, err := ensureHook(section, "PostToolUse", claudePostToolUseMatcher, hook.with(), false, nil)
 		if err != nil {
 			return false, err
 		}
@@ -249,14 +257,15 @@ func installAgentHooks(path, agent, command string) (bool, error) {
 		// Antigravity's documented PreInvocation payload does not expose prompt text.
 		// Remove the older managed ingest hook instead of installing a hook that
 		// always fails validation, while preserving any unrelated user hooks.
-		c, err := removeManagedDirectHook(section, "PreInvocation", command+" ingest")
+		c, err := removeManagedDirectHook(section, "PreInvocation", "ingest")
 		if err != nil {
 			return false, err
 		}
 		changed = changed || c
 	}
 	preToolUse := map[string]struct {
-		matcher, commandSuffix, onFailure string
+		matcher, onFailure string
+		args               []string
 	}{
 		"claude": {
 			matcher:   "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS",
@@ -266,11 +275,11 @@ func installAgentHooks(path, agent, command string) (bool, error) {
 			matcher: "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
 		},
 		"antigravity": {
-			matcher:       "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
-			commandSuffix: " " + AntigravityHookFlag,
+			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
+			args:    []string{AntigravityHookFlag},
 		},
 	}[agent]
-	c, err := ensureHook(section, "PreToolUse", preToolUse.matcher, command+preToolUse.commandSuffix, false, func(hook map[string]interface{}) bool {
+	c, err := ensureHook(section, "PreToolUse", preToolUse.matcher, hook.with(preToolUse.args...), false, func(hook map[string]interface{}) bool {
 		changed := setPreToolUseTimeout(hook)
 		if preToolUse.onFailure != "" && hook["onFailure"] != preToolUse.onFailure {
 			hook["onFailure"] = preToolUse.onFailure
@@ -332,7 +341,9 @@ func childObject(root map[string]interface{}, key string) (map[string]interface{
 	return child, nil
 }
 
-func ensureHook(section map[string]interface{}, event, matcher, command string, direct bool, configure func(map[string]interface{}) bool) (bool, error) {
+// ensureHook makes event run hook once. It upgrades the jev-guard handler with
+// the same role in place, whatever form an older init wrote it in.
+func ensureHook(section map[string]interface{}, event, matcher string, hook managedHook, direct bool, configure func(map[string]interface{}) bool) (bool, error) {
 	var entries []interface{}
 	if value, ok := section[event]; ok {
 		var ok bool
@@ -341,18 +352,19 @@ func ensureHook(section map[string]interface{}, event, matcher, command string, 
 			return false, fmt.Errorf("%s must be a JSON array", event)
 		}
 	}
+	role := hookRole(hook.args)
+	isOurs := func(obj map[string]interface{}) bool {
+		args, _, ok := readManagedHook(obj)
+		return ok && hookRole(args) == role
+	}
 	for _, entry := range entries {
 		item, ok := entry.(map[string]interface{})
 		if !ok {
 			continue
 		}
 		if direct {
-			if old, ok := item["command"].(string); ok && managedHookCommand(old, command) {
-				if old == command {
-					return false, nil
-				}
-				item["command"] = command
-				return true, nil
+			if isOurs(item) {
+				return hook.writeTo(item), nil
 			}
 			continue
 		}
@@ -360,42 +372,36 @@ func ensureHook(section map[string]interface{}, event, matcher, command string, 
 		if !ok {
 			continue
 		}
-		for index, hook := range hooks {
-			obj, ok := hook.(map[string]interface{})
-			if !ok {
+		for index, handler := range hooks {
+			obj, ok := handler.(map[string]interface{})
+			if !ok || !isOurs(obj) {
 				continue
 			}
-			if old, ok := obj["command"].(string); ok && managedHookCommand(old, command) {
-				optionsChanged := configure != nil && configure(obj)
-				currentMatcher, _ := item["matcher"].(string)
-				if old == command && currentMatcher == matcher {
-					return optionsChanged, nil
-				}
-				if len(hooks) == 1 {
-					obj["command"] = command
-					setMatcher(item, matcher)
-					return true, nil
-				}
-				if currentMatcher == matcher {
-					obj["command"] = command
-					return true, nil
-				}
-				// Keep the shared matcher's behavior for unrelated handlers.
-				item["hooks"] = append(hooks[:index:index], hooks[index+1:]...)
-				obj["command"] = command
-				section[event] = append(entries, newHookEntry(matcher, obj))
+			optionsChanged := configure != nil && configure(obj)
+			commandChanged := hook.writeTo(obj)
+			currentMatcher, _ := item["matcher"].(string)
+			if currentMatcher == matcher {
+				return optionsChanged || commandChanged, nil
+			}
+			if len(hooks) == 1 {
+				setMatcher(item, matcher)
 				return true, nil
 			}
+			// Keep the shared matcher's behavior for unrelated handlers.
+			item["hooks"] = append(hooks[:index:index], hooks[index+1:]...)
+			section[event] = append(entries, newHookEntry(matcher, obj))
+			return true, nil
 		}
 	}
-	hook := map[string]interface{}{"type": "command", "command": command}
+	obj := map[string]interface{}{"type": "command"}
+	hook.writeTo(obj)
 	if configure != nil {
-		configure(hook)
+		configure(obj)
 	}
 	if direct {
-		section[event] = append(entries, hook)
+		section[event] = append(entries, obj)
 	} else {
-		section[event] = append(entries, newHookEntry(matcher, hook))
+		section[event] = append(entries, newHookEntry(matcher, obj))
 	}
 	return true, nil
 }
@@ -423,7 +429,8 @@ func setMatcher(item map[string]interface{}, matcher string) {
 	item["matcher"] = matcher
 }
 
-func removeManagedDirectHook(section map[string]interface{}, event, command string) (bool, error) {
+// removeManagedDirectHook drops the direct jev-guard handlers with role from event.
+func removeManagedDirectHook(section map[string]interface{}, event, role string) (bool, error) {
 	value, exists := section[event]
 	if !exists {
 		return false, nil
@@ -437,7 +444,7 @@ func removeManagedDirectHook(section map[string]interface{}, event, command stri
 	for _, entry := range entries {
 		item, ok := entry.(map[string]interface{})
 		if ok {
-			if existing, ok := item["command"].(string); ok && managedHookCommand(existing, command) {
+			if args, _, ok := readManagedHook(item); ok && hookRole(args) == role {
 				removed = true
 				continue
 			}
@@ -453,29 +460,4 @@ func removeManagedDirectHook(section map[string]interface{}, event, command stri
 		section[event] = kept
 	}
 	return true, nil
-}
-
-func managedHookCommand(existing, desired string) bool {
-	if existing == desired {
-		return true
-	}
-	subcommand := ""
-	// Both commands must end in the same managed subcommand (or neither does);
-	// remember desired's suffix so it can be stripped before comparing binaries.
-	for _, suffix := range []string{" ingest", " end-turn"} {
-		if strings.HasSuffix(desired, suffix) {
-			subcommand = suffix
-		}
-		if strings.HasSuffix(existing, suffix) != strings.HasSuffix(desired, suffix) {
-			return false
-		}
-	}
-	base := strings.TrimSuffix(existing, subcommand)
-	if subcommand == "" {
-		base = strings.TrimSuffix(base, " "+AntigravityHookFlag)
-	}
-	base = strings.Trim(base, `"'`)
-	base = strings.ReplaceAll(base, `\`, "/")
-	name := filepath.Base(base)
-	return name == "jev-guard" || name == "jev-guard.exe"
 }

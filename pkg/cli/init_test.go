@@ -17,7 +17,7 @@ func TestInstallAgentHooksPreservesSettingsAndIsIdempotent(t *testing.T) {
 			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 				t.Fatal(err)
 			}
-			changed, err := installAgentHooks(path, agent, `"/some path/jev-guard"`)
+			changed, err := installAgentHooks(path, agent, "/some path/jev-guard")
 			if err != nil || !changed {
 				t.Fatalf("first install: changed=%v err=%v", changed, err)
 			}
@@ -25,7 +25,7 @@ func TestInstallAgentHooksPreservesSettingsAndIsIdempotent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			changed, err = installAgentHooks(path, agent, `"/some path/jev-guard"`)
+			changed, err = installAgentHooks(path, agent, "/some path/jev-guard")
 			if err != nil || changed {
 				t.Fatalf("second install: changed=%v err=%v", changed, err)
 			}
@@ -75,7 +75,7 @@ func TestInstallAgentHooksRejectsMalformedSettingsWithoutEditing(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installAgentHooks(path, "codex", `"/bin/jev-guard"`); err == nil {
+	if _, err := installAgentHooks(path, "codex", "/bin/jev-guard"); err == nil {
 		t.Fatal("expected schema error")
 	}
 	after, err := os.ReadFile(path)
@@ -93,7 +93,7 @@ func TestInstallAgentHooksMigratesLegacyCommandWithoutDuplicate(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := installAgentHooks(path, "claude", `"/new path/jev-guard"`)
+	changed, err := installAgentHooks(path, "claude", "/new path/jev-guard")
 	if err != nil || !changed {
 		t.Fatalf("migration: changed=%v err=%v", changed, err)
 	}
@@ -111,16 +111,15 @@ func TestInstallAgentHooksMigratesLegacyCommandWithoutDuplicate(t *testing.T) {
 		if len(entries) != 1 {
 			t.Fatalf("%s has %d entries after migration", event, len(entries))
 		}
-		command := entries[0].(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})["command"].(string)
-		if !strings.HasPrefix(command, `"/new path/jev-guard"`) {
-			t.Fatalf("%s command not migrated: %q", event, command)
+		if exe, _ := handlerRuns(t, firstHandler(entries[0])); exe != "/new path/jev-guard" {
+			t.Fatalf("%s command not migrated: %q", event, exe)
 		}
 	}
 }
 
 func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
-	command := `"/new path/jev-guard"`
+	command := "/new path/jev-guard"
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
@@ -148,7 +147,7 @@ func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
 
 func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
-	command := `"/new path/jev-guard"`
+	command := "/new path/jev-guard"
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"},{"type":"command","command":"other-hook"}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
@@ -181,7 +180,7 @@ func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 	if dedicated["matcher"] != "Bash|exec_command|apply_patch|view_file|read_file|list_dir" {
 		t.Fatal("new jev-guard matcher is too narrow")
 	}
-	if dedicated["hooks"].([]interface{})[0].(map[string]interface{})["command"] != command {
+	if exe, _ := handlerRuns(t, firstHandler(dedicated)); exe != command {
 		t.Fatal("new command missing")
 	}
 	changed, err = installAgentHooks(path, "codex", command)
@@ -196,7 +195,7 @@ func TestInstallAgentHooksEnablesAntigravityGroup(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := installAgentHooks(path, "antigravity", `"/bin/jev-guard"`)
+	changed, err := installAgentHooks(path, "antigravity", "/bin/jev-guard")
 	if err != nil || !changed {
 		t.Fatalf("install: changed=%v err=%v", changed, err)
 	}
@@ -216,7 +215,7 @@ func TestInstallAgentHooksEnablesAntigravityGroup(t *testing.T) {
 	if len(preInvocation) != 1 || preInvocation[0].(map[string]interface{})["command"] != "custom-hook" {
 		t.Fatalf("managed PreInvocation ingest hook was not removed while preserving other hooks: %#v", preInvocation)
 	}
-	changed, err = installAgentHooks(path, "antigravity", `"/bin/jev-guard"`)
+	changed, err = installAgentHooks(path, "antigravity", "/bin/jev-guard")
 	if err != nil || changed {
 		t.Fatalf("repeat install: changed=%v err=%v", changed, err)
 	}
@@ -275,7 +274,7 @@ func TestQuoteHookExecutableForOS(t *testing.T) {
 
 func TestInstallAgentHooksUpgradesOldClaudeMatcher(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	command := `"/new path/jev-guard"`
+	command := "/new path/jev-guard"
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
@@ -324,7 +323,7 @@ func TestInstallClaudeHooksAddsStopHookOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := root["hooks"].(map[string]interface{})
-	if got := strings.Count(string(data), "/bin/jev-guard end-turn"); got != 1 {
+	if got := strings.Count(string(data), `"end-turn"`); got != 1 || !strings.Contains(string(data), `"/bin/jev-guard"`) {
 		t.Fatalf("expected one end-turn hook, got %d: %s", got, data)
 	}
 	if !strings.Contains(string(data), "user-stop") || !strings.Contains(string(data), "user-sub") {
@@ -358,14 +357,19 @@ func TestInstallClaudeHooksUpgradesStopHookPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
-	if strings.Count(string(data), "end-turn") != 1 || !strings.Contains(string(data), "/abs/jev-guard end-turn") {
+	var root map[string]map[string][]interface{}
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	stop := root["hooks"]["Stop"]
+	if exe, args := handlerRuns(t, firstHandler(stop[0])); len(stop) != 1 || exe != "/abs/jev-guard" || len(args) != 1 || args[0] != "end-turn" {
 		t.Fatalf("expected in-place upgrade, got %s", data)
 	}
 }
 
 func TestInstallAgentHooksCodexIntentHooksIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
-	command := `"/bin/jev-guard"`
+	command := "/bin/jev-guard"
 	if changed, err := installAgentHooks(path, "codex", command); err != nil || !changed {
 		t.Fatalf("first install: changed=%v err=%v", changed, err)
 	}
@@ -381,14 +385,14 @@ func TestInstallAgentHooksCodexIntentHooksIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := root["hooks"].(map[string]interface{})
-	for event, want := range map[string]string{"UserPromptSubmit": command + " ingest", "Stop": command + " end-turn", "PreToolUse": command} {
+	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn", "PreToolUse": ""} {
 		entries := hooks[event].([]interface{})
 		if len(entries) != 1 {
 			t.Fatalf("%s: got %d entries, want 1", event, len(entries))
 		}
-		got := entries[0].(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})["command"]
-		if got != want {
-			t.Fatalf("%s command = %v, want %s", event, got, want)
+		exe, args := handlerRuns(t, firstHandler(entries[0]))
+		if exe != command || strings.Join(args, " ") != want {
+			t.Fatalf("%s runs %s %v, want %s %s", event, exe, args, command, want)
 		}
 	}
 	if _, ok := hooks["Interrupt"]; ok {
@@ -417,8 +421,11 @@ func TestInstallAgentHooksCodexUpgradesIntentHooksInPlace(t *testing.T) {
 			t.Fatalf("%s: got %d entries, want 1", event, n)
 		}
 	}
-	if !strings.Contains(string(data), command+" ingest") || !strings.Contains(string(data), command+" end-turn") {
-		t.Fatalf("hooks not upgraded: %s", data)
+	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn"} {
+		exe, args := handlerRuns(t, firstHandler(hooks[event].([]interface{})[0]))
+		if exe != command || strings.Join(args, " ") != want {
+			t.Fatalf("hooks not upgraded: %s", data)
+		}
 	}
 }
 
@@ -426,10 +433,10 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 	for _, agent := range initAgents {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
-			key, command := "hooks", "jev-guard"
+			key, wantArgs := "hooks", ""
 			if agent == "antigravity" {
 				key = "jev-guard"
-				command += " --antigravity-hook"
+				wantArgs = AntigravityHookFlag
 			}
 			original := `{"` + key + `":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard","timeout":2}]}]}}`
 			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -445,33 +452,46 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var root map[string]struct {
-				PreToolUse []struct {
-					Hooks []struct {
-						Command   string
-						Timeout   int
-						OnFailure string
-					}
-				}
-			}
+			var root map[string]map[string][]interface{}
 			if err := json.Unmarshal(data, &root); err != nil {
 				t.Fatal(err)
 			}
-			entries := root[key].PreToolUse
-			if len(entries) != 1 || len(entries[0].Hooks) != 1 {
+			entries := root[key]["PreToolUse"]
+			if len(entries) != 1 || len(entries[0].(map[string]interface{})["hooks"].([]interface{})) != 1 {
 				t.Fatalf("expected one managed hook, got %+v", entries)
 			}
-			hook := entries[0].Hooks[0]
-			if hook.Command != command || hook.Timeout != 20 {
-				t.Fatalf("hook = %+v, want %q with timeout 20", hook, command)
+			hook := firstHandler(entries[0])
+			exe, args := handlerRuns(t, hook)
+			if exe != "jev-guard" || strings.Join(args, " ") != wantArgs || hook["timeout"] != float64(20) {
+				t.Fatalf("hook = %+v, want jev-guard %q with timeout 20", hook, wantArgs)
 			}
 			wantOnFailure := ""
 			if agent == "claude" {
 				wantOnFailure = "block"
 			}
-			if hook.OnFailure != wantOnFailure {
-				t.Fatalf("onFailure = %q, want %q", hook.OnFailure, wantOnFailure)
+			if got, _ := hook["onFailure"].(string); got != wantOnFailure {
+				t.Fatalf("onFailure = %q, want %q", got, wantOnFailure)
 			}
 		})
 	}
+}
+
+// firstHandler returns the first handler of a hook group.
+func firstHandler(group interface{}) map[string]interface{} {
+	return group.(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})
+}
+
+// handlerRuns returns the executable and arguments a managed hook handler
+// starts, whichever form it is written in.
+func handlerRuns(t *testing.T, handler map[string]interface{}) (string, []string) {
+	t.Helper()
+	args, execForm, ok := readManagedHook(handler)
+	if !ok {
+		t.Fatalf("not a jev-guard handler: %v", handler)
+	}
+	command := handler["command"].(string)
+	if execForm {
+		return command, args
+	}
+	return hookExecutable(command, ""), args
 }
