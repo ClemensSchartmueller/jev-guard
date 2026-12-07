@@ -203,7 +203,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 					continue
 				}
 				exe, hint := hookExecutableFor(command, sh, home)
-				if resolved, ok := resolveHookExecutable(exe, sh); ok {
+				if resolved, ok := resolveHookExecutable(exe, sh); ok && hookExecForm[agent] && !entry.execForm {
+					report(doctorWarn, "Hooks (%s): PreToolUse registered in %s scope (%s) as a shell command, which depends on the shell; run `jev-guard init --agent %s --scope %s` to start %s directly", agent, s.name, s.path, agent, s.name, resolved)
+				} else if ok {
 					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
 				} else if hint != "" {
 					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but %s would not run %q: %s", agent, s.name, s.path, sh, command, hint)
@@ -258,10 +260,10 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 		return // It has no prompt hooks; its intent is the opt-in reported once for all agents.
 	}
 	var missing []string
-	if !anyManagedHook(paths, "UserPromptSubmit", " ingest") {
+	if !anyManagedHook(paths, "UserPromptSubmit", "ingest") {
 		missing = append(missing, "UserPromptSubmit")
 	}
-	if !anyManagedHook(paths, "Stop", " end-turn") {
+	if !anyManagedHook(paths, "Stop", "end-turn") {
 		missing = append(missing, "Stop")
 	}
 	if len(missing) > 0 {
@@ -271,8 +273,9 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 	report(doctorOK, "Intent (%s): UserPromptSubmit and Stop registered", agent)
 }
 
-// anyManagedHook reports whether any settings file registers the jev-guard subcommand for a hook event.
-func anyManagedHook(paths []string, event, subcommand string) bool {
+// anyManagedHook reports whether any settings file registers a jev-guard hook
+// with role (such as "ingest") for a hook event.
+func anyManagedHook(paths []string, event, role string) bool {
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -280,9 +283,7 @@ func anyManagedHook(paths []string, event, subcommand string) bool {
 		}
 		var root struct {
 			Hooks map[string][]struct {
-				Hooks []struct {
-					Command string `json:"command"`
-				} `json:"hooks"`
+				Hooks []map[string]interface{} `json:"hooks"`
 			} `json:"hooks"`
 		}
 		if json.Unmarshal(data, &root) != nil {
@@ -290,7 +291,7 @@ func anyManagedHook(paths []string, event, subcommand string) bool {
 		}
 		for _, entry := range root.Hooks[event] {
 			for _, hook := range entry.Hooks {
-				if managedHookCommand(hook.Command, "jev-guard"+subcommand) {
+				if args, _, ok := readManagedHook(hook); ok && hookRole(args) == role {
 					return true
 				}
 			}
@@ -406,8 +407,9 @@ func findHookEntry(path, agent, event string) (hookEntry, string) {
 			if !ok {
 				continue
 			}
-			if cmd, ok := obj["command"].(string); ok && managedHookCommand(cmd, "jev-guard") && !strings.HasSuffix(cmd, " ingest") {
-				entry := hookEntry{command: cmd}
+			if args, execForm, ok := readManagedHook(obj); ok && hookRole(args) != "ingest" {
+				entry := hookEntry{execForm: execForm}
+				entry.command, _ = obj["command"].(string)
 				entry.shell, _ = obj["shell"].(string)
 				entry.commandWindows, _ = obj["commandWindows"].(string)
 				if entry.commandWindows == "" {

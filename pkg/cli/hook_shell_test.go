@@ -20,7 +20,7 @@ func withDoctorPlatform(t *testing.T, goos string, gitBash bool, env map[string]
 }
 
 // writeHookSettings writes one PreToolUse hook object for agent ("claude" or "codex").
-func writeHookSettings(t *testing.T, dir, agent string, hook map[string]string) {
+func writeHookSettings(t *testing.T, dir, agent string, hook map[string]interface{}) {
 	t.Helper()
 	obj := map[string]interface{}{"type": "command"}
 	for k, v := range hook {
@@ -63,34 +63,44 @@ func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 		name    string
 		agent   string
 		gitBash bool
-		hook    map[string]string
-		ok      bool
+		hook    map[string]interface{}
+		level   string
 		want    string
 	}{
+		// Exec form starts the binary with no shell, so Git Bash doesn't matter.
+		{"claude exec form with Git Bash", "claude", true,
+			map[string]interface{}{"command": exe, "args": []interface{}{}}, doctorOK, exe},
+		{"claude exec form without Git Bash", "claude", false,
+			map[string]interface{}{"command": exe, "args": []interface{}{}}, doctorOK, exe},
+		{"claude exec form ignores a stale shell field", "claude", false,
+			map[string]interface{}{"command": exe, "args": []interface{}{}, "shell": "bash"}, doctorOK, exe},
+		{"claude exec form is not expanded", "claude", false,
+			map[string]interface{}{"command": `$HOME/bin/jev-guard`, "args": []interface{}{}}, doctorFail, "not found"},
+		// Shell strings that start still warn: they depend on which shell runs them.
 		{"claude Git Bash expands $HOME", "claude", true,
-			map[string]string{"command": `"$HOME/bin/jev-guard"`}, true, ""},
+			map[string]interface{}{"command": `"$HOME/bin/jev-guard"`}, doctorWarn, ""},
 		{"claude Git Bash quoted path", "claude", true,
-			map[string]string{"command": `"` + exe + `"`}, true, ""},
+			map[string]interface{}{"command": `"` + exe + `"`}, doctorWarn, ""},
 		{"claude PowerShell fallback needs the call operator", "claude", false,
-			map[string]string{"command": `"` + exe + `"`}, false, "call operator"},
+			map[string]interface{}{"command": `"` + exe + `"`}, doctorFail, "call operator"},
 		{"claude PowerShell with call operator", "claude", false,
-			map[string]string{"command": `& "` + exe + `"`}, true, ""},
+			map[string]interface{}{"command": `& "` + exe + `"`}, doctorWarn, ""},
 		{"claude PowerShell expands $HOME", "claude", false,
-			map[string]string{"command": `& "$HOME/bin/jev-guard"`}, true, ""},
+			map[string]interface{}{"command": `& "$HOME/bin/jev-guard"`}, doctorWarn, ""},
 		{"claude PowerShell expands $env:", "claude", false,
-			map[string]string{"command": `& "$env:JG_DIR/jev-guard"`}, true, ""},
+			map[string]interface{}{"command": `& "$env:JG_DIR/jev-guard"`}, doctorWarn, ""},
 		{"claude PowerShell single quotes stay literal", "claude", false,
-			map[string]string{"command": `& '$HOME/bin/jev-guard'`}, false, ""},
+			map[string]interface{}{"command": `& '$HOME/bin/jev-guard'`}, doctorFail, ""},
 		{"claude shell powershell even with Git Bash", "claude", true,
-			map[string]string{"command": `"` + exe + `"`, "shell": "powershell"}, false, "call operator"},
+			map[string]interface{}{"command": `"` + exe + `"`, "shell": "powershell"}, doctorFail, "call operator"},
 		{"claude shell bash without Git Bash", "claude", false,
-			map[string]string{"command": `"` + exe + `"`, "shell": "bash"}, false, "Git Bash, which was not found"},
+			map[string]interface{}{"command": `"` + exe + `"`, "shell": "bash"}, doctorFail, "Git Bash, which was not found"},
 		{"codex cmd expands %VAR%", "codex", false,
-			map[string]string{"command": `"%JG_DIR%/jev-guard"`}, true, ""},
+			map[string]interface{}{"command": `"%JG_DIR%/jev-guard"`}, doctorOK, ""},
 		{"codex cmd leaves $HOME literal", "codex", false,
-			map[string]string{"command": `"$HOME/bin/jev-guard"`}, false, ""},
+			map[string]interface{}{"command": `"$HOME/bin/jev-guard"`}, doctorFail, ""},
 		{"codex runs commandWindows", "codex", false,
-			map[string]string{"command": `jev-guard-missing/jev-guard`, "commandWindows": `"%JG_DIR%/jev-guard"`}, true, ""},
+			map[string]interface{}{"command": `jev-guard-missing/jev-guard`, "commandWindows": `"%JG_DIR%/jev-guard"`}, doctorOK, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -98,10 +108,7 @@ func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 			cwd := t.TempDir()
 			writeHookSettings(t, cwd, c.agent, c.hook)
 			out, _ := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
-			prefix := "[OK]   Hooks (" + c.agent + "): PreToolUse registered in project scope"
-			if !c.ok {
-				prefix = "[FAIL] Hooks (" + c.agent + "): PreToolUse registered in project scope"
-			}
+			prefix := c.level + " Hooks (" + c.agent + "): PreToolUse registered in project scope"
 			if !strings.Contains(out, prefix) || !strings.Contains(out, c.want) {
 				t.Fatalf("want %q and %q in:\n%s", prefix, c.want, out)
 			}
@@ -173,7 +180,7 @@ func TestDoctorGitBashHomeFromEnvironment(t *testing.T) {
 	home, _ := guardInHome(t)
 	other := t.TempDir()
 	cwd := t.TempDir()
-	writeHookSettings(t, cwd, "claude", map[string]string{"command": `"$HOME/bin/jev-guard"`})
+	writeHookSettings(t, cwd, "claude", map[string]interface{}{"command": `"$HOME/bin/jev-guard"`})
 	// Git Bash prefers HOME over USERPROFILE: here HOME has no jev-guard.
 	withDoctorPlatform(t, "windows", true, map[string]string{"HOME": other})
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
