@@ -14,7 +14,7 @@ func TestInstallAgentHooksAddsClaudePostToolUseOnly(t *testing.T) {
 	for _, agent := range initAgents {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
-			if _, err := installAgentHooks(path, agent, `"/bin/jev-guard"`); err != nil {
+			if _, err := installAgentHooks(path, agent, "/bin/jev-guard"); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(path)
@@ -43,7 +43,7 @@ func TestDoctorReportsPostToolUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := filepath.Join(dir, ".claude", "settings.json")
-	if _, err := installAgentHooks(settings, "claude", `"`+exe+`"`); err != nil {
+	if _, err := installAgentHooks(settings, "claude", exe); err != nil {
 		t.Fatal(err)
 	}
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), dir, home, true)
