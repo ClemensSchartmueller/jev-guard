@@ -1,0 +1,27 @@
+{
+  "session_id": "5a627cd9-4c8d-4bf8-8bba-9e1f9c538016",
+  "transcript_path": "/home/user/.claude/projects/-home-user-work/5a627cd9-4c8d-4bf8-8bba-9e1f9c538016.jsonl",
+  "cwd": "/home/user/work",
+  "prompt_id": "3e69b1aa-59e5-4508-9c76-563e5be55a2a",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__probe__delete_record",
+  "tool_input": {
+    "id": "a1"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "delete_record ok for {\"id\": \"a1\"}"
+    }
+  ],
+  "tool_use_id": "toolu_cc_42c16d5feb4c4519882a3a7ea7d82f41",
+  "duration_ms": 2,
+  "mcp_server": {
+    "name": "probe",
+    "source": "dynamic"
+  }
+}

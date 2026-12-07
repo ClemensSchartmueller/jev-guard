@@ -1,0 +1,16 @@
+{
+  "session_id": "442f6990-4c92-4155-9d7b-a9ebcb0bad04",
+  "transcript_path": "/home/user/.claude/projects/-home-user-work/442f6990-4c92-4155-9d7b-a9ebcb0bad04.jsonl",
+  "cwd": "/home/user/work",
+  "prompt_id": "2a2c5898-b00c-43c6-9867-186a29a7d58a",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo hello-from-bash"
+  },
+  "tool_use_id": "toolu_cc_2bd2de10bc5b453d887a86bf07fc9d2e"
+}
