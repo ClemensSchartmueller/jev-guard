@@ -1,0 +1,183 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// withDoctorPlatform makes doctor read hook commands as on goos, with Git Bash
+// present or not and the given environment.
+func withDoctorPlatform(t *testing.T, goos string, gitBash bool, env map[string]string) {
+	t.Helper()
+	oldGOOS, oldGetenv, oldGitBash := doctorGOOS, doctorGetenv, doctorGitBash
+	t.Cleanup(func() { doctorGOOS, doctorGetenv, doctorGitBash = oldGOOS, oldGetenv, oldGitBash })
+	doctorGOOS = goos
+	doctorGetenv = func(name string) string { return env[name] }
+	doctorGitBash = func() bool { return gitBash }
+}
+
+// writeHookSettings writes one PreToolUse hook object for agent ("claude" or "codex").
+func writeHookSettings(t *testing.T, dir, agent string, hook map[string]string) {
+	t.Helper()
+	obj := map[string]interface{}{"type": "command"}
+	for k, v := range hook {
+		obj[k] = v
+	}
+	data, err := json.Marshal(map[string]interface{}{"hooks": map[string]interface{}{
+		"PreToolUse": []interface{}{map[string]interface{}{"matcher": "Bash", "hooks": []interface{}{obj}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := initSettingsPath(agent, "project", dir, "")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// guardInHome installs a fake jev-guard at <home>/bin/jev-guard.
+func guardInHome(t *testing.T) (home, exe string) {
+	t.Helper()
+	home = t.TempDir()
+	exe = filepath.Join(home, "bin", "jev-guard")
+	if err := os.MkdirAll(filepath.Dir(exe), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return home, exe
+}
+
+func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
+	home, exe := guardInHome(t)
+	bin := filepath.Dir(exe)
+	env := map[string]string{"JG_DIR": bin}
+	cases := []struct {
+		name    string
+		agent   string
+		gitBash bool
+		hook    map[string]string
+		ok      bool
+		want    string
+	}{
+		{"claude Git Bash expands $HOME", "claude", true,
+			map[string]string{"command": `"$HOME/bin/jev-guard"`}, true, ""},
+		{"claude Git Bash quoted path", "claude", true,
+			map[string]string{"command": `"` + exe + `"`}, true, ""},
+		{"claude PowerShell fallback needs the call operator", "claude", false,
+			map[string]string{"command": `"` + exe + `"`}, false, "call operator"},
+		{"claude PowerShell with call operator", "claude", false,
+			map[string]string{"command": `& "` + exe + `"`}, true, ""},
+		{"claude PowerShell expands $HOME", "claude", false,
+			map[string]string{"command": `& "$HOME/bin/jev-guard"`}, true, ""},
+		{"claude PowerShell expands $env:", "claude", false,
+			map[string]string{"command": `& "$env:JG_DIR/jev-guard"`}, true, ""},
+		{"claude PowerShell single quotes stay literal", "claude", false,
+			map[string]string{"command": `& '$HOME/bin/jev-guard'`}, false, ""},
+		{"claude shell powershell even with Git Bash", "claude", true,
+			map[string]string{"command": `"` + exe + `"`, "shell": "powershell"}, false, "call operator"},
+		{"claude shell bash without Git Bash", "claude", false,
+			map[string]string{"command": `"` + exe + `"`, "shell": "bash"}, false, "Git Bash, which was not found"},
+		{"codex cmd expands %VAR%", "codex", false,
+			map[string]string{"command": `"%JG_DIR%/jev-guard"`}, true, ""},
+		{"codex cmd leaves $HOME literal", "codex", false,
+			map[string]string{"command": `"$HOME/bin/jev-guard"`}, false, ""},
+		{"codex runs commandWindows", "codex", false,
+			map[string]string{"command": `jev-guard-missing/jev-guard`, "commandWindows": `"%JG_DIR%/jev-guard"`}, true, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withDoctorPlatform(t, "windows", c.gitBash, env)
+			cwd := t.TempDir()
+			writeHookSettings(t, cwd, c.agent, c.hook)
+			out, _ := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+			prefix := "[OK]   Hooks (" + c.agent + "): PreToolUse registered in project scope"
+			if !c.ok {
+				prefix = "[FAIL] Hooks (" + c.agent + "): PreToolUse registered in project scope"
+			}
+			if !strings.Contains(out, prefix) || !strings.Contains(out, c.want) {
+				t.Fatalf("want %q and %q in:\n%s", prefix, c.want, out)
+			}
+		})
+	}
+}
+
+func TestCmdExecutable(t *testing.T) {
+	withDoctorPlatform(t, "windows", false, map[string]string{"USERPROFILE": `C:\Users\Jane Doe`})
+	cases := []struct{ in, want string }{
+		{`"C:\Program Files\jg\jev-guard.exe" ingest`, `C:\Program Files\jg\jev-guard.exe`},
+		{`"%USERPROFILE%\.jevguard\bin\jev-guard.exe"`, `C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe`},
+		// Unquoted, the expanded value is split like any other text.
+		{`%USERPROFILE%\.jevguard\bin\jev-guard.exe`, `C:\Users\Jane`},
+		{`%UNSET%\jev-guard.exe`, `%UNSET%\jev-guard.exe`},
+		{`C:\jg^ dir\jev-guard.exe end-turn`, `C:\jg dir\jev-guard.exe`},
+		{`jev-guard&echo x`, `jev-guard`},
+		{`'C:\jg\jev-guard.exe'`, `'C:\jg\jev-guard.exe'`},
+	}
+	for _, c := range cases {
+		if got := cmdExecutable(c.in); got != c.want {
+			t.Errorf("cmdExecutable(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPowerShellExecutable(t *testing.T) {
+	withDoctorPlatform(t, "windows", false, map[string]string{"LOCALAPPDATA": `C:\Users\x\AppData\Local`})
+	home := `C:\Users\x`
+	cases := []struct{ in, want string }{
+		{`C:\jg\jev-guard.exe ingest`, `C:\jg\jev-guard.exe`},
+		{`& "C:\Program Files\jg\jev-guard.exe" end-turn`, `C:\Program Files\jg\jev-guard.exe`},
+		{`&'C:\it''s\jev-guard.exe'`, `C:\it's\jev-guard.exe`},
+		{`& "$HOME\.jevguard\bin\jev-guard.exe"`, `C:\Users\x\.jevguard\bin\jev-guard.exe`},
+		{`& "${env:LOCALAPPDATA}\jg\jev-guard.exe"`, `C:\Users\x\AppData\Local\jg\jev-guard.exe`},
+		{`& $env:LOCALAPPDATA\jg\jev-guard.exe`, `C:\Users\x\AppData\Local\jg\jev-guard.exe`},
+		{`~\.jevguard\bin\jev-guard.exe`, `C:\Users\x\.jevguard\bin\jev-guard.exe`},
+		{"& \"C:\\jg\\`\"q\\jev-guard.exe\"", `C:\jg\"q\jev-guard.exe`},
+		// Not run, or not resolvable.
+		{`"C:\jg\jev-guard.exe"`, ``},
+		{`$HOME\jev-guard.exe`, ``},
+		{`& "$env:UNSET\jev-guard.exe"`, ``},
+		{`& "$other\jev-guard.exe"`, ``},
+		{`& "C:\jg\jev-guard.exe`, ``},
+	}
+	for _, c := range cases {
+		if got, _ := powerShellExecutable(c.in, home); got != c.want {
+			t.Errorf("powerShellExecutable(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMsysToWindowsPath(t *testing.T) {
+	cases := map[string]string{
+		"/c/Users/x": "C:/Users/x",
+		"/d":         "D:",
+		"/cd/x":      "/cd/x",
+		"C:/Users/x": "C:/Users/x",
+		"/home/u":    "/home/u",
+	}
+	for in, want := range cases {
+		if got := msysToWindowsPath(in); got != want {
+			t.Errorf("msysToWindowsPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDoctorGitBashHomeFromEnvironment(t *testing.T) {
+	home, _ := guardInHome(t)
+	other := t.TempDir()
+	cwd := t.TempDir()
+	writeHookSettings(t, cwd, "claude", map[string]string{"command": `"$HOME/bin/jev-guard"`})
+	// Git Bash prefers HOME over USERPROFILE: here HOME has no jev-guard.
+	withDoctorPlatform(t, "windows", true, map[string]string{"HOME": other})
+	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Hooks (claude)") {
+		t.Fatalf("Git Bash HOME should win over USERPROFILE, exit %d:\n%s", code, out)
+	}
+}

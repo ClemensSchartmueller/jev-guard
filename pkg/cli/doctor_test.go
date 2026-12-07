@@ -287,14 +287,8 @@ func TestDoctorResolvesHomeRelativeHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeClaudeSettings(t, cwd, `"$HOME/.jevguard/bin/jev-guard"`)
+	withDoctorPlatform(t, "linux", false, nil)
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
-	if runtime.GOOS == "windows" {
-		// cmd and PowerShell do not expand $HOME, so doctor must not either.
-		if code != 1 || !strings.Contains(out, "[FAIL] Hooks (claude)") {
-			t.Fatalf("$HOME hook command must stay unresolved on Windows, exit %d:\n%s", code, out)
-		}
-		return
-	}
 	if code != 0 || !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") {
 		t.Fatalf("$HOME hook command not resolved, exit %d:\n%s", code, out)
 	}

@@ -187,7 +187,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		var checked []string
 		for _, s := range scopes {
 			checked = append(checked, s.path)
-			command, status := findPreToolUseCommand(s.path, agent)
+			entry, status := findPreToolUseHook(s.path, agent)
 			switch status {
 			case "invalid":
 				found = true
@@ -197,15 +197,16 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				// Only POSIX shells expand $HOME and ~. On Windows the hook may run under
-				// cmd or PowerShell, so home-relative forms are not expanded there.
-				expandHome := home
-				if runtime.GOOS == "windows" {
-					expandHome = ""
+				sh, command, ok := hookShellFor(agent, entry)
+				if !ok {
+					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) to run in %s, which was not found", agent, s.name, s.path, sh)
+					continue
 				}
-				exe := hookExecutable(command, expandHome)
-				if resolved, ok := resolveExecutable(exe); ok {
+				exe, hint := hookExecutableFor(command, sh, home)
+				if resolved, ok := resolveHookExecutable(exe, sh); ok {
 					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
+				} else if hint != "" {
+					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but %s would not run %q: %s", agent, s.name, s.path, sh, command, hint)
 				} else {
 					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but command %q not found or not executable", agent, s.name, s.path, exe)
 				}
@@ -363,21 +364,27 @@ func nearestExistingDir(dir string) string {
 	}
 }
 
-// findPreToolUseCommand returns the jev-guard PreToolUse command and a status of
+// findPreToolUseHook returns the jev-guard PreToolUse hook and a status of
 // "found", "missing" (no file), "invalid" (bad JSON), "disabled" or "none" (no jev-guard entry).
-func findPreToolUseCommand(path, agent string) (string, string) {
-	return findHookCommand(path, agent, "PreToolUse")
+func findPreToolUseHook(path, agent string) (hookEntry, string) {
+	return findHookEntry(path, agent, "PreToolUse")
 }
 
-// findHookCommand is findPreToolUseCommand for any hook event.
+// findHookCommand returns the command of findHookEntry.
 func findHookCommand(path, agent, event string) (string, string) {
+	entry, status := findHookEntry(path, agent, event)
+	return entry.command, status
+}
+
+// findHookEntry is findPreToolUseHook for any hook event.
+func findHookEntry(path, agent, event string) (hookEntry, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", "missing"
+		return hookEntry{}, "missing"
 	}
 	var root map[string]interface{}
 	if json.Unmarshal(data, &root) != nil || root == nil {
-		return "", "invalid"
+		return hookEntry{}, "invalid"
 	}
 	key := "hooks"
 	if agent == "antigravity" {
@@ -385,7 +392,7 @@ func findHookCommand(path, agent, event string) (string, string) {
 	}
 	section, _ := root[key].(map[string]interface{})
 	if agent == "antigravity" && section["enabled"] == false {
-		return "", "disabled"
+		return hookEntry{}, "disabled"
 	}
 	entries, _ := section[event].([]interface{})
 	for _, entry := range entries {
@@ -400,11 +407,17 @@ func findHookCommand(path, agent, event string) (string, string) {
 				continue
 			}
 			if cmd, ok := obj["command"].(string); ok && managedHookCommand(cmd, "jev-guard") && !strings.HasSuffix(cmd, " ingest") {
-				return cmd, "found"
+				entry := hookEntry{command: cmd}
+				entry.shell, _ = obj["shell"].(string)
+				entry.commandWindows, _ = obj["commandWindows"].(string)
+				if entry.commandWindows == "" {
+					entry.commandWindows, _ = obj["command_windows"].(string)
+				}
+				return entry, "found"
 			}
 		}
 	}
-	return "", "none"
+	return hookEntry{}, "none"
 }
 
 // hookExecutable extracts the first shell word of a hook command. It handles

@@ -45,6 +45,8 @@ Without `--agent`, `init` prints the agents it detected. With `--scope user`, it
 
 `doctor` reports each check as `[OK]`, `[WARN]`, or `[FAIL]`. It exits 1 if any check fails. A missing API key is only a `[WARN]`, but without a key, every call the fast path cannot decide is held for confirmation. For Claude Code it also reports the `PostToolUse` taint hook and the effective `taint_mode`. A missing taint hook is a `[WARN]`.
 
+For each registered gate, `doctor` checks that the hook command starts an existing jev-guard binary, reading the command the way the harness's shell will. On macOS and Linux that is a POSIX shell, which expands `$HOME`, `${HOME}` and a leading `~`. On Windows, Claude Code uses the hook's `shell` field, or else Git Bash when it is installed, or else PowerShell. PowerShell runs a quoted path only after the call operator `&` and expands `$HOME` and `$env:NAME`. Codex and Antigravity don't document their Windows shell, so `doctor` assumes cmd.exe, which expands `%NAME%`; for Codex it checks `commandWindows` when set. Other variables are not resolved, and the check fails.
+
 When an agent has a registered gate, `doctor` also reports where it gets prompt intent, and warns if Claude Code or Codex is missing the `UserPromptSubmit` or `Stop` hook, which older setups can be. It always reports `antigravity_transcript_intent`: `[OK]` when off, and `[WARN]` when on, because an agent with shell access can still forge a transcript.
 
 `version`/`-v` and `help`/`-h` also work as aliases for `--version` and `--help`.
