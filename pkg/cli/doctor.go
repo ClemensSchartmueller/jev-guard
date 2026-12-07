@@ -187,7 +187,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		var checked []string
 		for _, s := range scopes {
 			checked = append(checked, s.path)
-			command, status := findPreToolUseCommand(s.path, agent)
+			entry, status := findPreToolUseHook(s.path, agent)
 			switch status {
 			case "invalid":
 				found = true
@@ -197,9 +197,16 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				exe := hookExecutable(command)
-				if resolved, ok := resolveExecutable(exe); ok {
+				sh, command, ok := hookShellFor(agent, entry)
+				if !ok {
+					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) to run in %s, which was not found", agent, s.name, s.path, sh)
+					continue
+				}
+				exe, hint := hookExecutableFor(command, sh, home)
+				if resolved, ok := resolveHookExecutable(exe, sh); ok {
 					report(doctorOK, "Hooks (%s): PreToolUse registered in %s scope (%s); command %s", agent, s.name, s.path, resolved)
+				} else if hint != "" {
+					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but %s would not run %q: %s", agent, s.name, s.path, sh, command, hint)
 				} else {
 					report(doctorFail, "Hooks (%s): PreToolUse registered in %s scope (%s) but command %q not found or not executable", agent, s.name, s.path, exe)
 				}
@@ -357,21 +364,27 @@ func nearestExistingDir(dir string) string {
 	}
 }
 
-// findPreToolUseCommand returns the jev-guard PreToolUse command and a status of
+// findPreToolUseHook returns the jev-guard PreToolUse hook and a status of
 // "found", "missing" (no file), "invalid" (bad JSON), "disabled" or "none" (no jev-guard entry).
-func findPreToolUseCommand(path, agent string) (string, string) {
-	return findHookCommand(path, agent, "PreToolUse")
+func findPreToolUseHook(path, agent string) (hookEntry, string) {
+	return findHookEntry(path, agent, "PreToolUse")
 }
 
-// findHookCommand is findPreToolUseCommand for any hook event.
+// findHookCommand returns the command of findHookEntry.
 func findHookCommand(path, agent, event string) (string, string) {
+	entry, status := findHookEntry(path, agent, event)
+	return entry.command, status
+}
+
+// findHookEntry is findPreToolUseHook for any hook event.
+func findHookEntry(path, agent, event string) (hookEntry, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", "missing"
+		return hookEntry{}, "missing"
 	}
 	var root map[string]interface{}
 	if json.Unmarshal(data, &root) != nil || root == nil {
-		return "", "invalid"
+		return hookEntry{}, "invalid"
 	}
 	key := "hooks"
 	if agent == "antigravity" {
@@ -379,7 +392,7 @@ func findHookCommand(path, agent, event string) (string, string) {
 	}
 	section, _ := root[key].(map[string]interface{})
 	if agent == "antigravity" && section["enabled"] == false {
-		return "", "disabled"
+		return hookEntry{}, "disabled"
 	}
 	entries, _ := section[event].([]interface{})
 	for _, entry := range entries {
@@ -394,23 +407,51 @@ func findHookCommand(path, agent, event string) (string, string) {
 				continue
 			}
 			if cmd, ok := obj["command"].(string); ok && managedHookCommand(cmd, "jev-guard") && !strings.HasSuffix(cmd, " ingest") {
-				return cmd, "found"
+				entry := hookEntry{command: cmd}
+				entry.shell, _ = obj["shell"].(string)
+				entry.commandWindows, _ = obj["commandWindows"].(string)
+				if entry.commandWindows == "" {
+					entry.commandWindows, _ = obj["command_windows"].(string)
+				}
+				return entry, "found"
 			}
 		}
 	}
-	return "", "none"
+	return hookEntry{}, "none"
 }
 
 // hookExecutable extracts the first shell word of a hook command. It handles
 // concatenated single- and double-quoted segments (as written by
 // quoteHookExecutableForOS); backslashes are kept literally so Windows paths survive.
-func hookExecutable(command string) string {
+// When home is set, it also expands exactly these POSIX shell forms, so a
+// home-relative command such as "$HOME/.jevguard/bin/jev-guard" resolves: $HOME
+// and ${HOME} outside single quotes, and a leading unquoted ~ before "/" or the
+// end of the word. Other variables and ~user stay literal. It returns "" (not
+// resolvable) for an unterminated quote, which the shell rejects, and for an
+// unquoted $HOME whose value the shell would split or glob.
+func hookExecutable(command, home string) string {
 	command = strings.TrimSpace(command)
 	var b strings.Builder
 	var quote byte
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		switch {
+		case quote == '\'':
+			if c == quote {
+				quote = 0
+			} else {
+				b.WriteByte(c)
+			}
+		case c == '$' && home != "":
+			if n := homeVarLen(command[i:]); n > 0 {
+				if quote == 0 && strings.ContainsAny(home, " \t\n*?[") {
+					return ""
+				}
+				b.WriteString(home)
+				i += n - 1
+			} else {
+				b.WriteByte(c)
+			}
 		case quote != 0:
 			if c == quote {
 				quote = 0
@@ -421,11 +462,33 @@ func hookExecutable(command string) string {
 			quote = c
 		case c == ' ' || c == '\t':
 			return b.String()
+		case c == '~' && i == 0 && home != "" && (len(command) == 1 || command[1] == '/' || command[1] == ' ' || command[1] == '\t'):
+			b.WriteString(home)
 		default:
 			b.WriteByte(c)
 		}
 	}
+	if quote != 0 {
+		return ""
+	}
 	return b.String()
+}
+
+// homeVarLen returns the length of a $HOME or ${HOME} reference at the start of
+// s, or 0 when s starts with any other variable, such as $HOMEDIR.
+func homeVarLen(s string) int {
+	if strings.HasPrefix(s, "${HOME}") {
+		return len("${HOME}")
+	}
+	if !strings.HasPrefix(s, "$HOME") {
+		return 0
+	}
+	if rest := s[len("$HOME"):]; rest != "" {
+		if c := rest[0]; c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			return 0
+		}
+	}
+	return len("$HOME")
 }
 
 func resolveExecutable(exe string) (string, bool) {

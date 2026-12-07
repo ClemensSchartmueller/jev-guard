@@ -237,9 +237,60 @@ func TestHookExecutable(t *testing.T) {
 		{``, ``},
 	}
 	for _, c := range cases {
-		if got := hookExecutable(c.in); got != c.want {
+		if got := hookExecutable(c.in, "/home/u"); got != c.want {
 			t.Errorf("hookExecutable(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestHookExecutableExpandsHome(t *testing.T) {
+	cases := []struct{ in, home, want string }{
+		{`"$HOME/.jevguard/bin/jev-guard"`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
+		{`$HOME/.jevguard/bin/jev-guard ingest`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
+		{`"${HOME}/bin/jev-guard" end-turn`, "/home/u", `/home/u/bin/jev-guard`},
+		{`~/.jevguard/bin/jev-guard`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
+		// Quoted forms the shell leaves literal.
+		{`'$HOME/bin/jev-guard'`, "/home/u", `$HOME/bin/jev-guard`},
+		{`''~/bin/jev-guard`, "/home/u", `~/bin/jev-guard`},
+		{`"~/bin/jev-guard"`, "/home/u", `~/bin/jev-guard`},
+		{`/opt/~/jev-guard`, "/home/u", `/opt/~/jev-guard`},
+		// Not supported: other variables and ~user stay literal.
+		{`$HOMEDIR/jev-guard`, "/home/u", `$HOMEDIR/jev-guard`},
+		{`~other/jev-guard`, "/home/u", `~other/jev-guard`},
+		// An unquoted $HOME the shell would split or glob is not resolvable.
+		{`$HOME/bin/jev-guard`, "/home/Jane Doe", ``},
+		{`$HOME/bin/jev-guard`, "/home/a*", ``},
+		// Quoted or tilde forms are not split.
+		{`"$HOME/bin/jev-guard"`, "/home/Jane Doe", `/home/Jane Doe/bin/jev-guard`},
+		{`~/bin/jev-guard`, "/home/Jane Doe", `/home/Jane Doe/bin/jev-guard`},
+		// The shell rejects an unterminated quote.
+		{`"$HOME/bin/jev-guard`, "/home/u", ``},
+		{`'/usr/local/bin/jev-guard`, "/home/u", ``},
+		// Without a known home directory nothing is expanded.
+		{`"$HOME/bin/jev-guard"`, "", `$HOME/bin/jev-guard`},
+	}
+	for _, c := range cases {
+		if got := hookExecutable(c.in, c.home); got != c.want {
+			t.Errorf("hookExecutable(%q, %q) = %q, want %q", c.in, c.home, got, c.want)
+		}
+	}
+}
+
+func TestDoctorResolvesHomeRelativeHook(t *testing.T) {
+	cwd := t.TempDir()
+	home := t.TempDir()
+	bin := filepath.Join(home, ".jevguard", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "jev-guard"), []byte("x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeSettings(t, cwd, `"$HOME/.jevguard/bin/jev-guard"`)
+	withDoctorPlatform(t, "linux", false, nil)
+	out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+	if code != 0 || !strings.Contains(out, "[OK]   Hooks (claude): PreToolUse registered in project scope") {
+		t.Fatalf("$HOME hook command not resolved, exit %d:\n%s", code, out)
 	}
 }
 
