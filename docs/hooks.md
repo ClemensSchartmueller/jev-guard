@@ -34,6 +34,8 @@ Add hooks to `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 
 Do not add `SubagentStop`: a subagent finishing must not clear the main reply's intent.
 
+`init` writes these hooks in exec form: `command` is the jev-guard executable and `args` holds its arguments (`"args": []` when there are none). Claude Code 2.1.139 and later start an exec-form hook directly, without a shell. That matters on Windows, where Claude Code otherwise runs a hook command in Git Bash, or in PowerShell when Git Bash isn't installed, and PowerShell does not run a quoted path. Exec form needs nothing new: `onFailure: "block"` already needs Claude Code 2.1.295. `jev-guard doctor` warns about Claude Code hooks still written as a shell command. Run `jev-guard init` again to convert them.
+
 ```json
 {
   "hooks": {
@@ -43,7 +45,8 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
         "hooks": [
           {
             "type": "command",
-            "command": "jev-guard ingest"
+            "command": "jev-guard",
+            "args": ["ingest"]
           }
         ]
       }
@@ -53,7 +56,8 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
         "hooks": [
           {
             "type": "command",
-            "command": "jev-guard end-turn"
+            "command": "jev-guard",
+            "args": ["end-turn"]
           }
         ]
       }
@@ -65,6 +69,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
           {
             "type": "command",
             "command": "jev-guard",
+            "args": [],
             "timeout": 20,
             "onFailure": "block"
           }
@@ -77,7 +82,8 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
         "hooks": [
           {
             "type": "command",
-            "command": "jev-guard"
+            "command": "jev-guard",
+            "args": []
           }
         ]
       }
