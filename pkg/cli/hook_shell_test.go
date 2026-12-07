@@ -19,14 +19,18 @@ func withDoctorPlatform(t *testing.T, goos string, gitBash bool, env map[string]
 	doctorGitBash = func() bool { return gitBash }
 }
 
-// writeHookSettings writes one PreToolUse hook object for agent ("claude" or "codex").
+// writeHookSettings writes one PreToolUse hook object for agent.
 func writeHookSettings(t *testing.T, dir, agent string, hook map[string]interface{}) {
 	t.Helper()
 	obj := map[string]interface{}{"type": "command"}
 	for k, v := range hook {
 		obj[k] = v
 	}
-	data, err := json.Marshal(map[string]interface{}{"hooks": map[string]interface{}{
+	key := "hooks"
+	if agent == "antigravity" {
+		key = "jev-guard"
+	}
+	data, err := json.Marshal(map[string]interface{}{key: map[string]interface{}{
 		"PreToolUse": []interface{}{map[string]interface{}{"matcher": "Bash", "hooks": []interface{}{obj}}},
 	}})
 	if err != nil {
@@ -95,12 +99,22 @@ func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 			map[string]interface{}{"command": `"` + exe + `"`, "shell": "powershell"}, doctorFail, "call operator"},
 		{"claude shell bash without Git Bash", "claude", false,
 			map[string]interface{}{"command": `"` + exe + `"`, "shell": "bash"}, doctorFail, "Git Bash, which was not found"},
-		{"codex cmd expands %VAR%", "codex", false,
-			map[string]interface{}{"command": `"%JG_DIR%/jev-guard"`}, doctorOK, ""},
-		{"codex cmd leaves $HOME literal", "codex", false,
-			map[string]interface{}{"command": `"$HOME/bin/jev-guard"`}, doctorFail, ""},
+		// Codex runs hooks, and commandWindows, in PowerShell.
+		{"codex plain path in PowerShell", "codex", false,
+			map[string]interface{}{"command": exe}, doctorOK, ""},
+		{"codex PowerShell with call operator", "codex", false,
+			map[string]interface{}{"command": `& '` + exe + `'`}, doctorOK, ""},
+		{"codex PowerShell needs the call operator", "codex", false,
+			map[string]interface{}{"command": `"` + exe + `"`}, doctorFail, "call operator"},
+		{"codex PowerShell expands $env:", "codex", false,
+			map[string]interface{}{"command": `& "$env:JG_DIR/jev-guard"`}, doctorOK, ""},
 		{"codex runs commandWindows", "codex", false,
-			map[string]interface{}{"command": `jev-guard-missing/jev-guard`, "commandWindows": `"%JG_DIR%/jev-guard"`}, doctorOK, ""},
+			map[string]interface{}{"command": `jev-guard-missing/jev-guard`, "commandWindows": `& "$env:JG_DIR/jev-guard"`}, doctorOK, ""},
+		// Antigravity runs hooks in cmd.exe.
+		{"antigravity cmd expands %VAR%", "antigravity", false,
+			map[string]interface{}{"command": `"%JG_DIR%/jev-guard" --antigravity-hook`}, doctorOK, ""},
+		{"antigravity cmd leaves $HOME literal", "antigravity", false,
+			map[string]interface{}{"command": `"$HOME/bin/jev-guard" --antigravity-hook`}, doctorFail, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

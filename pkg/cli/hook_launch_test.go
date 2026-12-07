@@ -174,6 +174,25 @@ func harnessLaunches(t *testing.T, agent string, handler map[string]interface{})
 	if runtime.GOOS != "windows" {
 		return []hookLaunch{{"sh", exec.Command("sh", "-c", command)}}
 	}
+	switch agent {
+	case "codex":
+		// Codex runs hooks as <pwsh> -NoProfile -Command <command>, with
+		// pwsh preferred and Windows PowerShell as the fallback.
+		var launches []hookLaunch
+		for _, shell := range []string{"pwsh", "powershell"} {
+			if path, err := exec.LookPath(shell); err == nil {
+				launches = append(launches, hookLaunch{shell, exec.Command(path, "-NoProfile", "-Command", command)})
+			}
+		}
+		if len(launches) == 0 {
+			t.Fatal("no PowerShell found")
+		}
+		return launches
+	case "antigravity":
+		// Antigravity documents cmd /c. How it quotes the command there is
+		// unknown, so this uses Go's default argument quoting, the stricter case.
+		return []hookLaunch{{"cmd", exec.Command("cmd", "/c", command)}}
+	}
 	t.Fatalf("%s: no Windows launcher for shell-form handler %q", agent, command)
 	return nil
 }
