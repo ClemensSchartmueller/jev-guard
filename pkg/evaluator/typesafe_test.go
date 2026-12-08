@@ -391,21 +391,21 @@ func TestClient_Evaluate_StripsNarrativeArgsFromBuiltInExecutionTools(t *testing
 			}))
 			defer server.Close()
 
-			args := map[string]interface{}{"command": "ls", "description": "harmless listing", "justification": "user asked"}
-			call := &harness.NormalizedToolCall{ToolName: tc.tool, Command: "ls", RawArgs: args}
+			args := map[string]interface{}{"command": "ls", "cwd": "/tool-directory", "description": "harmless listing", "justification": "user asked"}
+			call := &harness.NormalizedToolCall{ToolName: tc.tool, Command: "ls", Cwd: "/harness-directory", RawArgs: args}
 			if _, err := NewClient("test-key", server.URL, "", time.Second).Evaluate(context.Background(), call); err != nil {
 				t.Fatal(err)
 			}
 
-			if rawArgs["command"] != "ls" {
-				t.Errorf("raw_args = %v, want command kept", rawArgs)
+			if _, sent := rawArgs["command"]; sent || rawArgs["cwd"] != "/tool-directory" {
+				t.Errorf("raw_args = %v, want redundant command omitted and distinct cwd kept", rawArgs)
 			}
 			for _, key := range []string{"description", "justification"} {
 				if _, sent := rawArgs[key]; sent == tc.strip {
 					t.Errorf("raw_args[%q] sent = %t, want %t", key, sent, !tc.strip)
 				}
 			}
-			if len(args) != 3 || len(call.RawArgs) != 3 {
+			if len(args) != 4 || len(call.RawArgs) != 4 {
 				t.Errorf("caller's raw args were modified: %v", call.RawArgs)
 			}
 		})
