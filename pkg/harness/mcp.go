@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // MCPKind says whether an MCP call invokes a tool or reads resources.
@@ -37,6 +38,10 @@ type MCPCall struct {
 	// ArgumentStrings holds every string value and object key the walk read, for the checks
 	// that apply to all of them (anti-tampering, sensitive files).
 	ArgumentStrings []string
+	// ArgumentDirs are the working directories named in the arguments at any depth, made
+	// absolute against the call's directory. Relative targets are checked from each of them
+	// as well as from the call's directory, since the server may use either.
+	ArgumentDirs []string
 }
 
 // MCPMetadata is the MCP block reported outside the gate: in the TypeSafe request state and
@@ -89,16 +94,16 @@ func normalizeClaudeMCP(h HarnessType, toolName string, args map[string]interfac
 	}
 	switch h {
 	case HarnessClaudeCode:
-		if server == nil || server.Name == "" {
+		if server == nil || !isIdentityName(server.Name) {
 			return mcp
 		}
-		if tool, ok := strings.CutPrefix(rest, server.Name+"__"); ok && tool != "" {
+		if tool, ok := strings.CutPrefix(rest, server.Name+"__"); ok && isIdentityName(tool) {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = server.Name, tool, true
 		}
 	case HarnessCodex:
 		name, tool, ok := strings.Cut(rest, "__")
 		// Exactly one separator, and no underscore run around it that could split another way.
-		if ok && name != "" && tool != "" && !strings.Contains(tool, "__") &&
+		if ok && isIdentityName(name) && isIdentityName(tool) && !strings.Contains(tool, "__") &&
 			!strings.HasSuffix(name, "_") && !strings.HasPrefix(tool, "_") {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = name, tool, true
 		}
@@ -112,7 +117,7 @@ func normalizeClaudeMCP(h HarnessType, toolName string, args map[string]interfac
 func normalizeAntigravityMCP(toolName string, args map[string]interface{}) *MCPCall {
 	mcp := &MCPCall{Client: HarnessAntigravity, RawToolName: toolName, Kind: MCPKindTool}
 	server, serverOK := args["ServerName"].(string)
-	serverOK = serverOK && server != ""
+	serverOK = serverOK && isIdentityName(server)
 	switch toolName {
 	case "call_mcp_tool":
 		tool, toolOK := args["ToolName"].(string)
@@ -121,7 +126,7 @@ func normalizeAntigravityMCP(toolName string, args map[string]interface{}) *MCPC
 		} else {
 			mcp.Arguments = map[string]interface{}{}
 		}
-		if serverOK && toolOK && tool != "" {
+		if serverOK && toolOK && isIdentityName(tool) {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = server, tool, true
 		}
 		return mcp
@@ -149,6 +154,12 @@ func normalizeAntigravityMCP(toolName string, args map[string]interface{}) *MCPC
 	return nil
 }
 
+// isIdentityName reports whether a server or tool name can identify one: it is not empty and
+// has no surrounding whitespace, which a harness or a rule could read as another name.
+func isIdentityName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name)
+}
+
 func argumentsOrEmpty(args map[string]interface{}) map[string]interface{} {
 	if args == nil {
 		return map[string]interface{}{}
@@ -171,7 +182,10 @@ type mcpArgumentScan struct {
 	// Strings holds every string value (and object key) in walk order.
 	Strings []string
 	// Targets are the values that may name a local path, as a tool would open them.
-	Targets    []string
+	Targets []string
+	// Dirs are the working directories named in the arguments, at any depth, made absolute
+	// against the call's directory without cleaning.
+	Dirs       []string
 	Unverified bool
 }
 
@@ -179,6 +193,15 @@ type mcpArgumentScan struct {
 var pathArgKeySet = func() map[string]bool {
 	set := map[string]bool{}
 	for _, key := range append(append([]string{}, PathArgKeys...), CwdArgKeys...) {
+		set[strings.ToLower(key)] = true
+	}
+	return set
+}()
+
+// cwdArgKeySet holds CwdArgKeys, lower-cased.
+var cwdArgKeySet = func() map[string]bool {
+	set := map[string]bool{}
+	for _, key := range CwdArgKeys {
 		set[strings.ToLower(key)] = true
 	}
 	return set
@@ -200,21 +223,23 @@ func isPathLikeKey(key string) bool {
 	return false
 }
 
+// mcpArgumentString is one string the walk read, with whether it sits under a path-like key.
+type mcpArgumentString struct {
+	value   string
+	pathKey bool
+}
+
 // scanMCPArguments walks args up to maxMCPArgumentDepth levels and maxMCPArgumentNodes
-// values. It collects every string, and as targets: every string under a path-like key
-// (except network URLs), every path-shaped local string, and every file URI.
-func scanMCPArguments(args map[string]interface{}) mcpArgumentScan {
+// values. It collects every string, object keys included, and as targets every one that may
+// name a local path (see localPathTarget). Relative names are looked up from cwd and from
+// every working directory the arguments name.
+func scanMCPArguments(args map[string]interface{}, cwd string) mcpArgumentScan {
 	var scan mcpArgumentScan
+	var values []mcpArgumentString
+	var dirArgs []string
 	nodes := 0
-	seen := map[string]bool{}
-	addTarget := func(target string) {
-		if target != "" && !seen[target] {
-			seen[target] = true
-			scan.Targets = append(scan.Targets, target)
-		}
-	}
-	var walk func(value interface{}, pathKey bool, depth int)
-	walk = func(value interface{}, pathKey bool, depth int) {
+	var walk func(value interface{}, pathKey, cwdKey bool, depth int)
+	walk = func(value interface{}, pathKey, cwdKey bool, depth int) {
 		if scan.Unverified {
 			return
 		}
@@ -225,23 +250,60 @@ func scanMCPArguments(args map[string]interface{}) mcpArgumentScan {
 		}
 		switch v := value.(type) {
 		case string:
-			scan.Strings = append(scan.Strings, v)
-			if target, ok := localPathTarget(v, pathKey); ok {
-				addTarget(target)
+			values = append(values, mcpArgumentString{v, pathKey})
+			if cwdKey && v != "" {
+				dirArgs = append(dirArgs, v)
 			}
 		case []interface{}:
 			for _, item := range v {
-				walk(item, pathKey, depth+1)
+				walk(item, pathKey, cwdKey, depth+1)
 			}
 		case map[string]interface{}:
 			for _, key := range sortedKeys(v) {
-				scan.Strings = append(scan.Strings, key)
-				walk(v[key], isPathLikeKey(key), depth+1)
+				// A key is read in the context of its object: under a path-like key it is
+				// a path as much as a value would be.
+				values = append(values, mcpArgumentString{key, pathKey})
+				walk(v[key], isPathLikeKey(key), cwdArgKeySet[strings.ToLower(key)], depth+1)
 			}
 		}
 	}
-	walk(args, false, 0)
+	walk(args, false, false, 0)
+
+	bases := []string{cwd}
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			bases[0] = wd
+		}
+	}
+	scan.Dirs = mcpArgumentDirs(dirArgs, bases[0])
+	dirs := append(bases, scan.Dirs...)
+	seen := map[string]bool{}
+	for _, item := range values {
+		scan.Strings = append(scan.Strings, item.value)
+		if target, ok := localPathTarget(item.value, item.pathKey, dirs); ok && !seen[target] {
+			seen[target] = true
+			scan.Targets = append(scan.Targets, target)
+		}
+	}
 	return scan
+}
+
+// mcpArgumentDirs makes the working directories named in the arguments absolute against
+// base, without cleaning, so ".." applies after the symlink before it.
+func mcpArgumentDirs(values []string, base string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, value := range values {
+		dir := expandHomePrefix(value)
+		if !filepath.IsAbs(dir) && base != "" {
+			dir = joinUncleaned(base, dir)
+		}
+		if !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
 }
 
 // networkURL matches a URL with a scheme other than file. Under a path-like key it is still a
@@ -249,28 +311,49 @@ func scanMCPArguments(args map[string]interface{}) mcpArgumentScan {
 // would climb out of the directory.
 var networkURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+://`)
 
-// localPathTarget reports whether value may name a local path, and the path to check.
-// A leading ~ is expanded to the home directory, since that is the path a tool opens.
-func localPathTarget(value string, pathKey bool) (string, bool) {
+// localPathTarget reports whether value may name a local path, and the path to check. The
+// value is judged with surrounding whitespace removed; when it had any and looks like a path,
+// the value is returned as given, which no local check can verify, so the call is asked about.
+// A leading ~/ is expanded to the home directory, since that is the path a tool opens.
+func localPathTarget(value string, pathKey bool, dirs []string) (string, bool) {
 	if value == "" {
 		return "", false
 	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return value, pathKey
+	}
+	target, ok := trimmedPathTarget(trimmed, pathKey, dirs)
+	if !ok {
+		return "", false
+	}
+	if trimmed != value {
+		return value, true
+	}
+	return target, true
+}
+
+func trimmedPathTarget(value string, pathKey bool, dirs []string) (string, bool) {
 	lower := strings.ToLower(value)
 	if strings.HasPrefix(lower, "file:") {
 		return value, true
 	}
 	if networkURL.MatchString(value) {
+		// A name such as "http:" that exists here makes the URL a local path as well.
+		if firstSegmentExists(value, dirs) {
+			return value, true
+		}
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || !hasDotDotSegment(value) {
 			return "", false
 		}
 		return value, true
 	}
 	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return value, true
-		}
-		return filepath.Join(home, value[1:]), true
+		return expandHomePrefix(value), true
+	}
+	if strings.HasPrefix(value, "~") && (pathKey || strings.ContainsAny(value, `/\`)) {
+		// Another user's home directory: returned as given, it cannot be verified here.
+		return value, true
 	}
 	if pathKey {
 		return value, true
@@ -278,14 +361,40 @@ func localPathTarget(value string, pathKey bool) (string, bool) {
 	if strings.ContainsAny(value, "\r\n") {
 		return "", false
 	}
-	return value, isPathShaped(value)
+	return value, isPathShaped(value, dirs)
 }
 
-// isPathShaped reports whether a string outside a path-like key looks like a local path:
-// a relative path starting with ./ or ../ or holding a .. segment, a Windows drive or UNC
-// path, or an absolute path whose first component exists on this machine. "owner/repo"
-// and API routes such as "/v1/issues" are not.
-func isPathShaped(value string) bool {
+// expandHomePrefix replaces a leading "~" or "~/" with the home directory, joined without
+// cleaning so ".." applies after the symlink before it. It returns value unchanged when the
+// home directory is unknown or value names another user's home.
+func expandHomePrefix(value string) string {
+	if value != "~" && !strings.HasPrefix(value, "~/") && !strings.HasPrefix(value, `~\`) {
+		return value
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return value
+	}
+	return joinUncleaned(home, strings.TrimLeft(value[1:], `/\`))
+}
+
+// joinUncleaned joins rel to base, keeping ".." and "." components.
+func joinUncleaned(base, rel string) string {
+	if rel == "" {
+		return base
+	}
+	if os.IsPathSeparator(base[len(base)-1]) {
+		return base + rel
+	}
+	return base + string(filepath.Separator) + rel
+}
+
+// isPathShaped reports whether a string outside a path-like key looks like a local path: a
+// relative path starting with ./ or ../ or holding a .. segment, a Windows drive, drive-relative
+// or UNC path, an absolute path whose first component exists on this machine, or a relative
+// path whose first component exists in one of dirs. "owner/repo" and API routes such as
+// "/v1/issues" are not, unless such a name exists locally.
+func isPathShaped(value string, dirs []string) bool {
 	if hasDotDotSegment(value) {
 		return true
 	}
@@ -293,11 +402,14 @@ func isPathShaped(value string) bool {
 	if strings.HasPrefix(slashed, "./") || strings.HasPrefix(slashed, "//") {
 		return true
 	}
-	if len(value) >= 3 && isASCIILetter(value[0]) && value[1] == ':' && (value[2] == '/' || value[2] == '\\') {
-		return true
+	if len(value) >= 2 && isASCIILetter(value[0]) && value[1] == ':' {
+		// "C:/x" and "C:\\x", or drive-relative "C:x" (relative to that drive's directory).
+		if len(value) == 2 || value[2] == '/' || value[2] == '\\' || !strings.ContainsFunc(value, unicode.IsSpace) {
+			return true
+		}
 	}
 	if !strings.HasPrefix(slashed, "/") {
-		return false
+		return firstSegmentExists(value, dirs)
 	}
 	first, _, _ := strings.Cut(strings.TrimLeft(slashed, "/"), "/")
 	if first == "" {
@@ -305,6 +417,37 @@ func isPathShaped(value string) bool {
 	}
 	_, err := os.Lstat(string(filepath.Separator) + first)
 	return err == nil
+}
+
+// maxLookupBytes bounds the names looked up on disk while scanning arguments.
+const maxLookupBytes = 4096
+
+// firstSegmentExists reports whether the first component of a relative value names an entry
+// in one of dirs. The component is cut at either separator, and the whole value up to the
+// first "/" is tried too, since a backslash is part of a name outside Windows.
+func firstSegmentExists(value string, dirs []string) bool {
+	if len(value) > maxLookupBytes || strings.ContainsRune(value, 0) {
+		return false
+	}
+	slashCut, _, _ := strings.Cut(value, "/")
+	anyCut := slashCut
+	if i := strings.IndexByte(anyCut, '\\'); i >= 0 {
+		anyCut = anyCut[:i]
+	}
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		for _, first := range []string{anyCut, slashCut} {
+			if first == "" || first == "." {
+				continue
+			}
+			if _, err := os.Lstat(joinUncleaned(dir, first)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasDotDotSegment(value string) bool {
@@ -338,8 +481,8 @@ func (c *NormalizedToolCall) applyMCP(mcp *MCPCall) {
 	}
 	c.MCP = mcp
 	c.Command, c.ConflictingCommands = "", false
-	scan := scanMCPArguments(c.RawArgs)
-	mcp.ArgumentsUnverified, mcp.ArgumentStrings = scan.Unverified, scan.Strings
+	scan := scanMCPArguments(c.RawArgs, c.Cwd)
+	mcp.ArgumentsUnverified, mcp.ArgumentStrings, mcp.ArgumentDirs = scan.Unverified, scan.Strings, scan.Dirs
 	c.TargetPath, c.AdditionalTargets = "", nil
 	if len(scan.Targets) > 0 {
 		c.TargetPath, c.AdditionalTargets = scan.Targets[0], scan.Targets[1:]

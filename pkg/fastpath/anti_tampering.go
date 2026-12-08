@@ -677,7 +677,9 @@ func expandBraceSequences(pattern string) string {
 // arguments. Relative targets are resolved against each working directory.
 func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
-	targets := append([]string(nil), call.AdditionalTargets...)
+	// The target is checked by CheckAntiTampering as given; here it is also resolved from
+	// each working directory.
+	targets := append([]string{call.TargetPath}, call.AdditionalTargets...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
 		for _, target := range harness.PatchFileTargets(text) {
 			target = strings.TrimSpace(target)
@@ -745,18 +747,24 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 		return false
 	}
 	for _, value := range call.MCP.ArgumentStrings {
-		if mentionsJevguard(value) || isFileURI(value) && mentionsJevguard(extractFilePathFromURI(value)) {
-			return true
+		for _, form := range mcpStringForms(value) {
+			if mentionsJevguard(form) {
+				return true
+			}
 		}
 	}
 	for _, target := range call.Targets() {
 		paths, ok := LocalTargetPaths(target)
 		if !ok {
-			paths = []string{extractFilePathFromURI(target)}
+			paths = mcpStringForms(target)
 		}
 		for _, path := range paths {
-			if session.IsJevguardPathWithLookups(path, e.Paths) {
-				return true
+			// A relative target is resolved from every directory the server may use, never
+			// from the hook process directory.
+			for _, dir := range targetDirs(call) {
+				if session.IsJevguardPathWithLookups(joinCwd(path, dir), e.Paths) {
+					return true
+				}
 			}
 		}
 	}

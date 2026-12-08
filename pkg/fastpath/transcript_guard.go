@@ -282,6 +282,12 @@ func callWorkingDirs(call *harness.NormalizedToolCall) []string {
 			}
 		}
 	}
+	if call.MCP != nil {
+		// Working directories nested anywhere in an MCP call's arguments.
+		for _, dir := range call.MCP.ArgumentDirs {
+			add(dir)
+		}
+	}
 	return dirs
 }
 

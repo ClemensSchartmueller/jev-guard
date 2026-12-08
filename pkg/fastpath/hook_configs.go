@@ -126,7 +126,8 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		if strings.ContainsAny(target, "*?[{") {
 			continue
 		}
-		if isURL(target) {
+		// An MCP target is a local path even when it looks like a URI (see scanMCPArguments).
+		if call.MCP == nil && isURL(target) {
 			continue
 		}
 		for _, variant := range pathVariants(target) {
@@ -218,15 +219,12 @@ func mcpArgumentsNameHookConfig(call *harness.NormalizedToolCall) bool {
 		return false
 	}
 	for _, value := range call.MCP.ArgumentStrings {
-		if value == "" || len(value) > maxPathLikeBytes || strings.ContainsAny(value, "\r\n\x00") {
-			continue
-		}
-		forms := []string{value}
-		if isFileURI(value) {
-			forms = append(forms, extractFilePathFromURI(value))
-		}
-		for _, form := range forms {
-			if hookConfigName(form, false) {
+		for _, form := range mcpStringForms(value) {
+			if len(form) > maxPathLikeBytes || strings.ContainsAny(form, "\r\n\x00") {
+				continue
+			}
+			// A harness directory counts too: moving or removing it changes the hooks.
+			if hookConfigName(form, true) {
 				return true
 			}
 		}
@@ -240,7 +238,9 @@ func hookConfigAsk() *harness.EvaluationResult {
 
 func hookConfigName(name string, directories bool) bool {
 	// Case-folding on Linux is intentional: conservatively protect alternate spellings.
-	name = "/" + strings.ToLower(normalizePathSeparators(filepath.Clean(name)))
+	// Separators are normalized before cleaning, so "." and ".." segments between
+	// backslashes are removed as well.
+	name = "/" + strings.ToLower(path.Clean(normalizePathSeparators(name)))
 	for _, file := range hookconfig.Files() {
 		for _, relative := range []string{file.Project, file.User} {
 			// Renaming or deleting the containing harness directory also removes

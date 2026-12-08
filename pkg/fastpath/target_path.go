@@ -117,8 +117,9 @@ const unverifiableTargetReason = "Target path cannot be verified: it does not na
 // "file:" URI without "//", or a file URI that does not parse, names a host other than
 // "localhost", carries user info, a port, a query, a fragment or a NUL, decodes to an empty
 // path or one with surrounding whitespace, or names a drive without a separator ("C:x" is
-// relative to that drive's working directory). Callers must not allow or verify such a
-// target locally.
+// relative to that drive's working directory). A plain target is rejected likewise when it
+// names a drive without a separator or starts with "~" (home expansion is the caller's).
+// Callers must not allow or verify such a target locally.
 func LocalTargetPaths(target string) ([]string, bool) {
 	if target != strings.TrimSpace(target) {
 		return nil, false
@@ -134,6 +135,11 @@ func LocalTargetPaths(target string) ([]string, bool) {
 		if strings.HasPrefix(strings.ToLower(target), "file:") {
 			return nil, false
 		}
+		// "C:x" is relative to that drive's working directory, and "~name" to another user's
+		// home: neither is the name the resolver would check.
+		if isDriveRelative(target) || strings.HasPrefix(target, "~") {
+			return nil, false
+		}
 		return []string{target}, true
 	}
 	decoded, literal, ok := parseFileURI(target)
@@ -144,6 +150,11 @@ func LocalTargetPaths(target string) ([]string, bool) {
 		return []string{decoded, literal}, true
 	}
 	return []string{decoded}, true
+}
+
+// isDriveRelative reports whether p names a Windows drive without a separator after it.
+func isDriveRelative(p string) bool {
+	return len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] != '/' && p[2] != '\\')
 }
 
 // parseFileURI parses a file:// URI into its percent-decoded path and its escaped spelling.

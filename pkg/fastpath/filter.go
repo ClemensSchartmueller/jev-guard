@@ -3,6 +3,7 @@ package fastpath
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -223,7 +224,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 	targets := call.Targets()
 	if len(targets) == 0 {
 		// The command's arguments are still checked against the sensitive patterns.
-		return f.checkSensitiveTarget(call, "", arguments, e)
+		return f.checkSensitiveTarget(call, "", call.Cwd, arguments, e)
 	}
 	for _, target := range targets {
 		paths, ok := LocalTargetPaths(target)
@@ -231,17 +232,30 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 			return unverifiableTargetReason, nil
 		}
 		for _, targetRaw := range paths {
-			if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, e); reason != "" || err != nil {
-				return reason, err
+			for _, cwd := range targetDirs(call) {
+				if reason, err := f.checkSensitiveTarget(call, targetRaw, cwd, arguments, e); reason != "" || err != nil {
+					return reason, err
+				}
 			}
 		}
 	}
 	return "", nil
 }
 
+// targetDirs returns the directories a call's relative targets are resolved from: the call's
+// directory, and for an MCP call every working directory its arguments name, since the
+// server may use any of them.
+func targetDirs(call *harness.NormalizedToolCall) []string {
+	dirs := []string{call.Cwd}
+	if call.MCP != nil {
+		dirs = append(dirs, call.MCP.ArgumentDirs...)
+	}
+	return dirs
+}
+
 // checkSensitiveTarget applies the sensitive patterns to one local spelling of the target
-// (see LocalTargetPaths) and to the command's arguments.
-func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string, arguments []string, e *Evaluation) (string, error) {
+// (see LocalTargetPaths), resolved from cwd, and to the command's arguments.
+func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw, cwd string, arguments []string, e *Evaluation) (string, error) {
 	target := strings.ToLower(normalizePathSeparators(targetRaw))
 	cmd := strings.ToLower(normalizePathSeparators(strings.Join(e.read(call.Command).words, " ")))
 	baseName := strings.ToLower(path.Base(target))
@@ -283,10 +297,12 @@ func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRa
 			}
 		}
 	}
-	if reason := checkRepoGitConfig(targetRaw, arguments, call.Cwd); reason != "" {
+	if reason := checkRepoGitConfig(targetRaw, arguments, cwd); reason != "" {
 		return reason, nil
 	}
-	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, e.read(call.Command).words, e.Paths)
+	// An MCP target is a local path even when it looks like a URI: the argument scan keeps
+	// only URIs that may name one.
+	return f.checkResolvedSensitiveWords(targetRaw, cwd, e.read(call.Command).words, e.Paths, call.MCP != nil)
 }
 
 // checkSensitiveMCPStrings applies the sensitive patterns to every string in an MCP call's
@@ -297,17 +313,46 @@ func (f *Filter) checkSensitiveMCPStrings(call *harness.NormalizedToolCall) stri
 		return ""
 	}
 	for _, value := range call.MCP.ArgumentStrings {
-		forms := []string{value}
-		if isFileURI(value) {
-			forms = append(forms, extractFilePathFromURI(value))
-		}
-		for _, form := range forms {
+		for _, form := range mcpStringForms(value) {
 			if reason := f.lexicalSensitiveReason(form); reason != "" {
 				return reason
+			}
+			if isRepoGitConfigCandidate(form, call.Cwd) {
+				return repoGitConfigReason
 			}
 		}
 	}
 	return ""
+}
+
+// mcpStringForms returns the spellings of an MCP argument string that the lexical checks
+// match: the value as given, trimmed of surrounding whitespace, each of its lines trimmed,
+// and for each form that is a file URI ("file:" with or without "//") its decoded path.
+func mcpStringForms(value string) []string {
+	forms := []string{value}
+	add := func(form string) {
+		if form == "" {
+			return
+		}
+		for _, existing := range forms {
+			if existing == form {
+				return
+			}
+		}
+		forms = append(forms, form)
+	}
+	add(strings.TrimSpace(value))
+	if strings.ContainsAny(value, "\r\n") {
+		for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\r' || r == '\n' }) {
+			add(strings.TrimSpace(line))
+		}
+	}
+	for _, form := range append([]string(nil), forms...) {
+		if strings.HasPrefix(strings.ToLower(form), "file:") {
+			add(extractFilePathFromURI(form))
+		}
+	}
+	return forms
 }
 
 // lexicalSensitiveReason matches one string against the sensitive patterns as written.
@@ -363,12 +408,14 @@ func targetInPatternDir(cleanPattern, target string) bool {
 // up the working directory's own path. A resolved path that is spelled the
 // same as the original adds nothing and is skipped.
 func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, error) {
-	return f.checkResolvedSensitiveWords(target, cwd, shell.Words(command), nil)
+	return f.checkResolvedSensitiveWords(target, cwd, shell.Words(command), nil, false)
 }
 
-func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string, lookups *boundary.PathLookups) (string, error) {
+// checkResolvedSensitiveWords is checkResolvedSensitive with the command already split. A
+// target that is a URI is skipped unless localTarget says it names a local path.
+func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string, lookups *boundary.PathLookups, localTarget bool) (string, error) {
 	var candidates []string
-	if target != "" && !isCustomURI(target) {
+	if target != "" && (localTarget || !isCustomURI(target)) {
 		candidates = append(candidates, target) // as given: a trimmed name may be a different file
 	}
 	for i, arg := range words {
@@ -641,7 +688,9 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 		return reason, err
 	}
 	for _, raw := range call.Targets() {
-		if isURL(raw) {
+		// An MCP target is a local path even when it looks like a URI: the argument scan
+		// keeps only URIs that may name one.
+		if call.MCP == nil && isURL(raw) {
 			continue
 		}
 		targets, ok := LocalTargetPaths(raw)
@@ -649,21 +698,23 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 			return unverifiableTargetReason, nil
 		}
 		for _, target := range targets {
-			if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
-				return reason, err
+			for _, cwd := range targetDirs(call) {
+				if reason, err := f.checkBoundaryEscapeTarget(call, target, cwd); reason != "" || err != nil {
+					return reason, err
+				}
 			}
 		}
 	}
 	return "", nil
 }
 
-func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, target string) (string, error) {
+func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, target, cwd string) (string, error) {
 	checker := f.resolveBoundaryChecker(call)
 	if checker == nil {
 		return fmt.Sprintf("Workspace boundaries cannot be resolved for target: %s", target), nil
 	}
 
-	contained, err := checker.IsPathContained(target, call.Cwd)
+	contained, err := checker.IsPathContained(target, cwd)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err
 	}
@@ -999,7 +1050,9 @@ func isSafeReadTool(call *harness.NormalizedToolCall) bool {
 // boundary checks inspect. Known file tools also require their canonical key.
 func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 	target := strings.TrimSpace(call.TargetPath)
-	if target == "" || isURL(target) || (isCustomURI(target) && !isFileURI(target)) {
+	// Any "://" outside a file URI makes the target ambiguous for a trusted read, whether or
+	// not it starts with a scheme.
+	if target == "" || strings.Contains(target, "://") && !isFileURI(target) {
 		return false
 	}
 	// Directly constructed calls are used by internal callers and tests. Hook
@@ -1036,12 +1089,16 @@ func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
 	return false
 }
 
+// uriScheme matches a URI that starts with a scheme of two or more characters and "://".
+// A single letter is a Windows drive ("C://x"). A "://" later in a string does not make it
+// a URI: "./x://y" is a local path.
+var uriScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+://`)
+
 func isURL(p string) bool {
-	lower := strings.ToLower(p)
-	if strings.HasPrefix(lower, "file://") {
+	if isFileURI(p) {
 		return false
 	}
-	return strings.Contains(lower, "://")
+	return uriScheme.MatchString(p)
 }
 
 func isFileURI(p string) bool {
@@ -1049,8 +1106,7 @@ func isFileURI(p string) bool {
 }
 
 func isCustomURI(p string) bool {
-	lower := strings.ToLower(p)
-	return strings.Contains(lower, "://")
+	return uriScheme.MatchString(p)
 }
 
 // extractFilePathFromURI returns the local path of a file URI: the percent-decoded path when
@@ -1061,19 +1117,30 @@ func extractFilePathFromURI(uriStr string) string {
 		return decoded
 	}
 	lower := strings.ToLower(uriStr)
-	if strings.HasPrefix(lower, "file:///") {
-		trimmed := uriStr[len("file:///"):]
-		// On Windows: file:///C:/path -> C:/path
-		if len(trimmed) >= 2 && isDriveLetter(trimmed[0]) && trimmed[1] == ':' {
-			return trimmed
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "file:///"):
+		rest = uriStr[len("file:///"):]
+		// On Windows: file:///C:/path -> C:/path; on POSIX: file:///etc/passwd -> /etc/passwd
+		if len(rest) < 2 || !isDriveLetter(rest[0]) || rest[1] != ':' {
+			rest = "/" + rest
 		}
-		// On POSIX: file:///etc/passwd -> /etc/passwd
-		return "/" + trimmed
+	case strings.HasPrefix(lower, "file://"):
+		rest = uriStr[len("file://"):] // the host stays, as part of the name
+	case strings.HasPrefix(lower, "file:"):
+		rest = uriStr[len("file:"):]
+	default:
+		return uriStr
 	}
-	if strings.HasPrefix(lower, "file://") {
-		return uriStr[len("file://"):]
+	// The query and fragment are not part of the path, and the path is percent-decoded as a
+	// consumer would; an undecodable escape is kept as written.
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
 	}
-	return uriStr
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		return decoded
+	}
+	return rest
 }
 
 func isDriveLetter(b byte) bool {

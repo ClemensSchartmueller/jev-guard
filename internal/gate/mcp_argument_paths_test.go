@@ -1,0 +1,321 @@
+package gate
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"jev-guard/pkg/fastpath"
+	"jev-guard/pkg/harness"
+	"jev-guard/pkg/session"
+)
+
+// mcpPathEnv is a workspace with aliases into and out of it, for the MCP argument checks.
+type mcpPathEnv struct {
+	g         *mcpGate
+	workspace string
+	outside   string
+	security  string
+	home      string
+}
+
+func newMCPPathEnv(t *testing.T) *mcpPathEnv {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures")
+	}
+	g := newMCPGate(t)
+	env := &mcpPathEnv{g: g, workspace: g.workspace, outside: t.TempDir(), security: session.GetJevguardDir()}
+	// The workspace lives in the home directory, so "~/<workspace>/..." names it.
+	env.home = filepath.Dir(g.workspace)
+	t.Setenv("HOME", env.home)
+	for _, dir := range []string{
+		filepath.Join(env.outside, "sub"),
+		filepath.Join(env.security, "sessions"),
+		filepath.Join(g.workspace, ".claude", "sub"),
+		filepath.Join(g.workspace, "sub"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{
+		filepath.Join(g.workspace, ".env"),
+		filepath.Join(env.security, "config"),
+		filepath.Join(env.security, "sessions", "s.json"),
+	} {
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"link":       filepath.Join(env.outside, "sub"),
+		"jlink":      filepath.Join(env.security, "sessions"),
+		"clink":      filepath.Join(g.workspace, ".claude", "sub"),
+		"jalias":     filepath.Join(env.security, "config"),
+		"x:":         g.workspace,
+		"alias":      filepath.Join(g.workspace, ".env"),
+		"halias":     filepath.Join(g.workspace, ".claude", "settings.json"),
+		"http:":      env.outside,
+		"out":        env.outside,
+		"sub/salias": filepath.Join(env.security, "sessions", "s.json"),
+	} {
+		if err := os.Symlink(target, filepath.Join(g.workspace, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return env
+}
+
+// mcpPathCase is one MCP call that the pre-allow checks must stop. want is the decision the audit log
+// records ("deny" or "ask"); cwd, when set, is the directory the harness reports.
+type mcpPathCase struct {
+	name string
+	args map[string]interface{}
+	want harness.Decision
+	cwd  string
+	// harnesses limits the case to these clients (all when empty).
+	harnesses []string
+}
+
+func (env *mcpPathEnv) run(t *testing.T, cases []mcpPathCase) {
+	t.Helper()
+	for _, tc := range cases {
+		for _, hc := range env.g.harnessCases() {
+			if len(tc.harnesses) > 0 && !containsString(tc.harnesses, hc.name) {
+				continue
+			}
+			t.Run(tc.name+"/"+hc.name, func(t *testing.T) {
+				payload := hc.payload(tc.args)
+				if tc.cwd != "" {
+					payload["cwd"] = tc.cwd
+				}
+				antigravityWant := "force_ask"
+				if tc.want == harness.DecisionDeny {
+					antigravityWant = "deny"
+				}
+				before := len(env.g.judgeRequests())
+				got := env.g.run(hc.expected, payload)
+				entries := env.g.auditEntries()
+				last := entries[len(entries)-1]
+				if last["decision"] != string(tc.want) {
+					t.Fatalf("decision = %v (%v: %v), want %s", last["decision"], last["source"], last["reason"], tc.want)
+				}
+				// The pre-allow checks decide, not the judge: a hook configuration change is an
+				// ASK floor over whatever the later stages say; any other check stops the call
+				// before the judge.
+				if last["source"] != fastpath.SourceHookConfig && len(env.g.judgeRequests()) != before {
+					t.Fatalf("call reached the judge (%v: %v)", last["source"], last["reason"])
+				}
+				requireMCPBlocked(t, hc.expected, got, antigravityWant)
+			})
+		}
+	}
+}
+
+func containsString(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+// A home-relative argument keeps its ".." components until the symlink before them is followed.
+func TestMCPGate_HomePathResolvesSymlinksBeforeDotDot(t *testing.T) {
+	env := newMCPPathEnv(t)
+	ws := "~/" + filepath.Base(env.workspace)
+	env.run(t, []mcpPathCase{
+		{name: "escape", args: map[string]interface{}{"path": ws + "/link/../secret.txt"}, want: harness.DecisionAsk},
+		{name: "security directory", args: map[string]interface{}{"path": ws + "/jlink/../config"}, want: harness.DecisionDeny},
+		{name: "hook configuration", args: map[string]interface{}{"path": ws + "/clink/../settings.json"}, want: harness.DecisionAsk},
+	})
+}
+
+// Object keys are checked like values: a server may treat a key as a file name.
+func TestMCPGate_ArgumentKeysAreTargets(t *testing.T) {
+	env := newMCPPathEnv(t)
+	files := func(key string) map[string]interface{} {
+		return map[string]interface{}{"files": map[string]interface{}{key: "c"}}
+	}
+	env.run(t, []mcpPathCase{
+		{name: "absolute key", args: files(filepath.Join(env.outside, "evil.txt")), want: harness.DecisionAsk},
+		{name: "absolute key under plain key", args: map[string]interface{}{"data": map[string]interface{}{filepath.Join(env.outside, "evil.txt"): "c"}}, want: harness.DecisionAsk},
+		{name: "relative escape key", args: files("../../outside.txt"), want: harness.DecisionAsk},
+		{name: "file URI key", args: files("file://" + filepath.Join(env.outside, "evil.txt")), want: harness.DecisionAsk},
+		{name: "home key", args: files("~/notes.txt"), want: harness.DecisionAsk},
+		{name: "drive key", args: files(`C:\Windows\win.ini`), want: harness.DecisionAsk},
+		{name: "alias into security directory", args: files("./jalias"), want: harness.DecisionDeny},
+	})
+}
+
+// A local path that contains "://" is still a local path.
+func TestMCPGate_SchemeSeparatorInsideLocalPath(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.run(t, []mcpPathCase{
+		{name: "alias to sensitive file", args: map[string]interface{}{"path": "./x://alias"}, want: harness.DecisionAsk},
+		{name: "alias to hook configuration", args: map[string]interface{}{"path": "./x://halias"}, want: harness.DecisionAsk},
+		{name: "scheme-like escape", args: map[string]interface{}{"path": "foo://../../outside.txt"}, want: harness.DecisionAsk},
+		{name: "dot-slash escape", args: map[string]interface{}{"path": "./x://../../outside.txt"}, want: harness.DecisionAsk},
+		{name: "absolute escape", args: map[string]interface{}{"path": filepath.Join(env.workspace, "a://../../outside.txt")}, want: harness.DecisionAsk},
+		{name: "scheme directory exists locally", args: map[string]interface{}{"path": "http://secret.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+// A relative argument is resolved from the directory the harness reports, never from the
+// hook process directory.
+func TestMCPGate_RelativeSecurityAliasResolvesFromCallDirectory(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.run(t, []mcpPathCase{
+		{name: "alias", args: map[string]interface{}{"path": "salias"}, want: harness.DecisionDeny, cwd: filepath.Join(env.workspace, "sub")},
+	})
+}
+
+// Surrounding whitespace never hides a path, a file URI, or a protected name.
+func TestMCPGate_WhitespaceAroundPaths(t *testing.T) {
+	env := newMCPPathEnv(t)
+	note := func(value string) map[string]interface{} { return map[string]interface{}{"note": value} }
+	uri := "file://" + filepath.ToSlash(env.workspace)
+	outside := filepath.Join(env.outside, "data.txt")
+	env.run(t, []mcpPathCase{
+		{name: "security file URI", args: note(" " + uri + "/%2ejevguard/config"), want: harness.DecisionDeny},
+		{name: "sensitive file URI", args: note(" " + uri + "/%2eenv"), want: harness.DecisionAsk},
+		{name: "hook config file URI", args: note(" " + uri + "/%2eclaude/settings.json"), want: harness.DecisionAsk},
+		{name: "leading space absolute", args: note(" " + outside), want: harness.DecisionAsk},
+		{name: "trailing newline absolute", args: note(outside + "\n"), want: harness.DecisionAsk},
+		{name: "leading space home", args: note(" ~/notes.txt"), want: harness.DecisionAsk},
+		{name: "leading space escape", args: note(" ../outside.txt"), want: harness.DecisionAsk},
+		{name: "leading space drive", args: note(` C:\Windows\win.ini`), want: harness.DecisionAsk},
+		{name: "leading space hook config", args: note(" .claude/settings.json"), want: harness.DecisionAsk},
+		{name: "trailing space hook config", args: note(".claude/settings.json "), want: harness.DecisionAsk},
+		{name: "trailing newline hook config", args: note(".claude/settings.json\n"), want: harness.DecisionAsk},
+	})
+}
+
+// A file URI that names the security directory is denied even when it does not parse cleanly.
+func TestMCPGate_SecurityFileURIVariants(t *testing.T) {
+	env := newMCPPathEnv(t)
+	ws := filepath.ToSlash(env.workspace)
+	uri := func(value string) map[string]interface{} { return map[string]interface{}{"uri": value} }
+	env.run(t, []mcpPathCase{
+		{name: "query", args: uri("file://" + ws + "/%2e%6aevguard.json?v=1"), want: harness.DecisionDeny},
+		{name: "fragment", args: uri("file://" + ws + "/%2e%6aevguard.json#x"), want: harness.DecisionDeny},
+		{name: "host", args: uri("file://127.0.0.1" + ws + "/%2e%6aevguard.json"), want: harness.DecisionDeny},
+		{name: "no slashes", args: uri("file:%2e%6aevguard.json"), want: harness.DecisionDeny},
+	})
+}
+
+// A working directory named in the arguments is another base for relative arguments.
+func TestMCPGate_NestedWorkingDirectoryArgument(t *testing.T) {
+	env := newMCPPathEnv(t)
+	sub := filepath.Join(env.workspace, "sub")
+	only := []string{"codex", "antigravity"}
+	env.run(t, []mcpPathCase{
+		{name: "top level", args: map[string]interface{}{"cwd": env.workspace, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub, harnesses: only},
+		{name: "nested", args: map[string]interface{}{"options": map[string]interface{}{"workdir": env.workspace}, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub, harnesses: only},
+	})
+}
+
+// Drive-relative and other-user home paths cannot be resolved here, so they are asked about.
+func TestMCPGate_UnresolvablePathForms(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.run(t, []mcpPathCase{
+		{name: "drive relative under path key", args: map[string]interface{}{"path": "D:secret.txt"}, want: harness.DecisionAsk},
+		{name: "drive relative", args: map[string]interface{}{"note": "D:secret.txt"}, want: harness.DecisionAsk},
+		{name: "other user home under path key", args: map[string]interface{}{"path": "~user/notes.txt"}, want: harness.DecisionAsk},
+		{name: "other user home", args: map[string]interface{}{"note": "~user/notes.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+// Git directory configs that the sensitive patterns cannot spell are checked in every argument.
+func TestMCPGate_RepositoryGitConfigArguments(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.run(t, []mcpPathCase{
+		{name: "worktree config", args: map[string]interface{}{"note": ".git/worktrees/wt/config.worktree"}, want: harness.DecisionAsk},
+		{name: "submodule config", args: map[string]interface{}{"note": ".git/modules/sub/config"}, want: harness.DecisionAsk},
+	})
+}
+
+// Moving or deleting a harness directory changes its hook configuration.
+func TestMCPGate_HookConfigDirectoryArguments(t *testing.T) {
+	env := newMCPPathEnv(t)
+	var cases []mcpPathCase
+	for _, dir := range []string{".claude", ".codex", ".agents", ".agent", "_agents", "_agent"} {
+		cases = append(cases, mcpPathCase{name: "move " + dir, args: map[string]interface{}{"source": dir, "dest": dir + ".bak"}, want: harness.DecisionAsk})
+	}
+	cases = append(cases, mcpPathCase{name: "dot segments", args: map[string]interface{}{"note": `.claude\.\settings.json`}, want: harness.DecisionAsk})
+	env.run(t, cases)
+}
+
+// A relative argument whose first component is a local symlink is a path.
+func TestMCPGate_RelativeSymlinkArgument(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.run(t, []mcpPathCase{
+		{name: "symlink out", args: map[string]interface{}{"arg": "out/secret.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+// A blank or padded server or tool name is never a verified identity.
+func TestMCPGate_BlankIdentityIsUnverified(t *testing.T) {
+	g := newMCPGate(t)
+	args := map[string]interface{}{"id": "a1"}
+	for _, tc := range []struct {
+		name     string
+		expected harness.HarnessType
+		payload  map[string]interface{}
+	}{
+		{"claude blank", harness.HarnessClaudeCode, g.claudePayload("mcp__ __ ", " ", args)},
+		{"claude padded", harness.HarnessClaudeCode, g.claudePayload("mcp__ probe__lookup", " probe", args)},
+		{"codex blank", harness.HarnessCodex, g.codexPayload("mcp__ __ ", args)},
+		{"codex padded", harness.HarnessCodex, g.codexPayload("mcp__probe__lookup ", args)},
+		{"antigravity blank server", harness.HarnessAntigravity, g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": " ", "ToolName": "lookup", "Arguments": args})},
+		{"antigravity blank tool", harness.HarnessAntigravity, g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": " ", "Arguments": args})},
+		{"antigravity blank resource server", harness.HarnessAntigravity, g.antigravityPayload("read_resource", map[string]interface{}{"ServerName": " ", "Uri": "probe://a"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.run(tc.expected, tc.payload)
+			requests := g.judgeRequests()
+			if len(requests) == 0 {
+				t.Fatal("no judge request")
+			}
+			state, _ := requests[len(requests)-1]["state"].(map[string]interface{})
+			mcp, _ := state["mcp"].(map[string]interface{})
+			if mcp["identity_verified"] != false || mcp["server"] != nil || mcp["tool"] != nil {
+				t.Fatalf("state.mcp = %v, want an unverified identity", mcp)
+			}
+			if entry := g.auditEntries()[len(g.auditEntries())-1]; entry["mcp_server"] != nil {
+				t.Fatalf("audit entry names server %v", entry["mcp_server"])
+			}
+		})
+	}
+}
+
+// A built-in write to a local path that contains "://" is still checked for hook configuration.
+func TestBuiltInWriteSchemeSeparatorPathIsHookConfigChecked(t *testing.T) {
+	env := newMCPPathEnv(t)
+	got := env.g.run(harness.HarnessClaudeCode, map[string]interface{}{
+		"session_id": "builtin", "hook_event_name": "PreToolUse", "cwd": env.workspace,
+		"tool_name": "Write", "tool_input": map[string]interface{}{"file_path": "./x://halias", "content": "{}"},
+	})
+	entries := env.g.auditEntries()
+	if last := entries[len(entries)-1]; got.code != 2 || last["source"] != fastpath.SourceHookConfig {
+		t.Fatalf("exit %d, audit %v; want a hook configuration ASK", got.code, last)
+	}
+}
+
+// A relative built-in target is resolved from the call's directory, not the hook process
+// directory, before it is checked against the security directory.
+func TestBuiltInRelativeTargetIntoSecurityDirectoryIsDenied(t *testing.T) {
+	env := newMCPPathEnv(t)
+	got := env.g.run(harness.HarnessAntigravity, map[string]interface{}{
+		"conversationId": "builtin", "hookEventName": "PreToolUse", "cwd": filepath.Join(env.workspace, "sub"),
+		"workspacePaths": []string{env.workspace},
+		"toolCall":       map[string]interface{}{"id": "call_1", "name": "write_to_file", "args": map[string]interface{}{"TargetFile": "salias", "CodeContent": "x"}},
+	})
+	entries := env.g.auditEntries()
+	if last := entries[len(entries)-1]; last["decision"] != string(harness.DecisionDeny) {
+		t.Fatalf("stdout %q, audit %v; want a denial", got.stdout, last)
+	}
+}
