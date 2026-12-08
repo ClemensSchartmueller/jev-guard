@@ -67,7 +67,7 @@ jobs:
           CGO_ENABLED: 0
           OUTPUT: ${{ matrix.output }}
         run: |
-          build_date="$(git log -1 --format=%cI)"
+          build_date="$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"
           go build -trimpath -ldflags="-s -w -X jev-guard/pkg/cli.Version=${RELEASE_TAG} -X jev-guard/pkg/cli.Commit=${GITHUB_SHA} -X jev-guard/pkg/cli.Date=${build_date}" -o "dist/${OUTPUT}" .
 
       - name: Upload Build Artifact

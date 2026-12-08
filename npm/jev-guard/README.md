@@ -17,7 +17,7 @@ The `release.yml` workflow publishes this package after uploading the matching G
 ### Manual first publication
 
 1. Sign in to npm as a publisher for the package's scope. Use an unpublished npm version whose matching GitHub Release already serves the binaries built from the same tag.
-2. Extract all five binaries from that tag's `build` job artifacts into one directory. From `npm/jev-guard`, generate the embedded manifest and inspect the package.
+2. Extract all five binaries from that tag's `build` job artifacts into one directory (they expire after one day; otherwise download them from the GitHub Release and check each against its `checksums.txt`). From `npm/jev-guard`, generate the embedded manifest and inspect the package.
 
    ```sh
    node scripts/write-checksums.js /path/to/build-artifacts checksums.json
