@@ -91,7 +91,7 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
 ### Other installation methods
 
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/ClemensSchartmueller/jev-guard/releases) (checksums in `checksums.txt`), then run `jev-guard init` in your project.
-- **From source:** clone this repository and run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows). Both install to `~/.jevguard/bin`. `install.sh` builds from source if Go is available, otherwise it downloads the latest release binary, and it only prints a reminder to add `~/.jevguard/bin` to your shell profile. `install.ps1` adds it to your user `PATH`. Then run `jev-guard init`.
+- **From source:** clone this repository and run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows). Both install to `~/.jevguard/bin`. They build from source if Go is available; otherwise they download a release binary, verify its SHA-256 against the release's `checksums.txt`, and refuse to install it if the check fails or no SHA-256 tool is available. Set `JEV_GUARD_VERSION` to pin a release tag such as `v0.6.0` (default: `latest`; `install.ps1` also takes `-Version`), or `JEV_GUARD_REPO` to download from another repository (`owner/name`). `install.sh` only prints a reminder to add `~/.jevguard/bin` to your shell profile. `install.ps1` adds it to your user `PATH` unless you pass `-NoPathUpdate`. Then run `jev-guard init`.
 - **Manual hook files:** see [docs/hooks.md](docs/hooks.md).
 
 ## How it works
