@@ -185,9 +185,11 @@ func quoteHookExecutable(agent, exe string) (string, error) {
 //   - Windows, Codex, any other path: Codex runs hooks in PowerShell (cmd.exe
 //     only when no PowerShell is installed), so the path follows PowerShell's
 //     call operator as a single-quoted string.
-//   - Windows, Antigravity, any other path: it documents cmd /c but not how it
-//     quotes the command there, so the path is double-quoted, which cmd.exe
-//     reads only if the string reaches it unchanged. doctor warns about this.
+//   - Windows, Antigravity, any other path: Antigravity runs hooks as
+//     cmd /s /c "<command>", setting the command line itself, so cmd.exe gets
+//     the command unchanged and the path is double-quoted. A path with a
+//     character cmd.exe could still expand, or a quote, is rejected.
+//     The unquoted and short forms come first because they need no quoting.
 func quoteHookExecutableForOS(agent, exe, goos string, short func(string) string) (string, error) {
 	if strings.ContainsAny(exe, "\r\n\x00") {
 		return "", fmt.Errorf("path contains a control character")
