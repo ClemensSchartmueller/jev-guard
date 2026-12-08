@@ -86,17 +86,9 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	}
 
 	expected := protocol.Load().(harness.HarnessType)
-	call, post, err := harness.ParseHookPayload(input, expected == harness.HarnessUnknown)
+	call, post, err := harness.ParseGatePayload(input, expected)
 	if err != nil {
 		return failure("Failed to parse tool call payload: " + err.Error())
-	}
-	// The explicit Codex entry point handles missing or unusable turn IDs.
-	// Codex reports the tool's workdir in cwd and sets the hook process
-	// directory to the workspace root.
-	if expected == harness.HarnessCodex && call.Harness == harness.HarnessClaudeCode {
-		call.Harness = harness.HarnessCodex
-		call.BoundaryCwd = ""
-		call.AgentCwd = call.Cwd != ""
 	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
@@ -440,10 +432,16 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 			trace.Final = applyAuditMode(applyTaintWithLookups(call, fastResult, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
-	} else if cfg.IsAntigravityTranscriptIntentEnabled() {
+	} else {
 		// With the opt-in on, the transcript is an authorization input whether or not the fast path runs.
-		if result := e.CheckTranscriptTampering(call); result != nil {
-			trace.Final = applyAuditMode(result, mode)
+		if cfg.IsAntigravityTranscriptIntentEnabled() {
+			if result := e.CheckTranscriptTampering(call); result != nil {
+				trace.Final = applyAuditMode(result, mode)
+				return trace
+			}
+		}
+		if hold := fastpath.CheckUnverifiedArguments(call); hold != nil {
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, hold, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
 	}
@@ -468,7 +466,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.PatchTargetsUnverified {
+	if call.ConflictingCommands || call.PatchTargetsUnverified {
 		return false
 	}
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {

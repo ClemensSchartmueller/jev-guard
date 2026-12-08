@@ -567,7 +567,7 @@ func TestParsePayload_ClaudeNotebookEdit(t *testing.T) {
 }
 
 func TestExtractCommandAndTarget_NotebookPath(t *testing.T) {
-	cmd, target := extractCommandAndTarget(map[string]interface{}{"notebook_path": "/repo/nb.ipynb"})
+	cmd, target, _ := extractCommandAndTarget(map[string]interface{}{"notebook_path": "/repo/nb.ipynb"})
 	if cmd != "" {
 		t.Errorf("expected empty command, got '%s'", cmd)
 	}

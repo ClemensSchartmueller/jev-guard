@@ -23,18 +23,32 @@ func TestHookRoundFiveDirectoryScopes(t *testing.T) {
 }
 
 func TestHookRoundFiveReadersAndContinuations(t *testing.T) {
-	for _, tool := range []string{"Bash", "exec_command"} {
+	for _, tool := range []struct {
+		harness harness.HarnessType
+		name    string
+	}{
+		{harness.HarnessClaudeCode, "Bash"},
+		{harness.HarnessCodex, "Bash"},
+		{harness.HarnessCodex, "exec_command"},
+	} {
 		for _, command := range []string{
 			`python3 -m json.tool --indent 2 .claude/settings.json`,
 			`python3 -m json.tool --sort-keys .claude/settings.json`,
 			`python3 -m json.tool --json-lines --no-ensure-ascii --compact --tab .claude/settings.json`,
-			"rm -rf * \\\n  && echo ok", "rm -f * \\\n ; ls",
 		} {
-			t.Run(tool+command, func(t *testing.T) {
-				if got := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: tool, Command: command, Cwd: t.TempDir()}); got != nil {
+			t.Run(string(tool.harness)+tool.name+command, func(t *testing.T) {
+				if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: tool.harness, ToolName: tool.name, Command: command, Cwd: t.TempDir()}); got != nil {
 					t.Fatalf("unexpected verdict: %+v", got)
 				}
 			})
+		}
+		for _, command := range []string{"rm -rf * \\\n  && echo ok", "rm -f * \\\n ; ls"} {
+			call := &harness.NormalizedToolCall{Harness: tool.harness, ToolName: tool.name, Command: command, Cwd: t.TempDir()}
+			if tool.harness == harness.HarnessCodex {
+				assertHookConfigAsk(t, call)
+			} else if got := CheckAntiTampering(call); got != nil {
+				t.Fatalf("unexpected Bash verdict: %+v", got)
+			}
 		}
 	}
 	for _, command := range []string{`python3 -m json.tool x .claude/settings.json`, `python3 -m json.tool --indent 2 x .claude/settings.json`} {
@@ -44,7 +58,7 @@ func TestHookRoundFiveReadersAndContinuations(t *testing.T) {
 
 func TestHookRoundFiveBashUsesPOSIXGlobs(t *testing.T) {
 	for _, command := range []string{`Remove-Item *`, `rm -rf * ordinary\text`, `(cd .claude); rm settings.json`, `((cd .claude)); rm settings.json`, `pushd src; (pushd .claude); popd; rm settings.json`} {
-		if got := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: t.TempDir()}); got != nil {
+		if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: command, Cwd: t.TempDir()}); got != nil {
 			t.Fatalf("%s: %+v", command, got)
 		}
 	}

@@ -3,6 +3,8 @@ package fastpath
 import (
 	"os"
 	"strings"
+
+	"jev-guard/internal/shell"
 )
 
 func hookExpandPath(word, dir string) string {
@@ -16,19 +18,19 @@ func hookExpandPath(word, dir string) string {
 }
 
 // Keep find itself visible so its file-output actions can be inspected.
-func hookUnwrap(words []string, reader *shellReader) []string {
+func hookUnwrap(words []string, reader *shell.Reader) []string {
 	for len(words) > 0 && words[0] == "}" {
 		words = words[1:]
 	}
-	if len(words) > 0 && programName(words[0]) == "find" {
+	if len(words) > 0 && shell.ProgramName(words[0]) == "find" {
 		return words
 	}
-	return unwrapInvocation(words, reader)
+	return shell.UnwrapInvocation(words, reader)
 }
 
-func hookDotglob(command string, e *Evaluation) bool {
+func hookDotglob(command string, cache *shell.LexCache) bool {
 	for _, segment := range hookSegments(command) {
-		w := e.lex(segment, lexPOSIX).words
+		w := cache.Lex(segment, shell.LexPOSIX).Words
 		if len(w) > 2 && w[0] == "shopt" && w[1] == "-s" {
 			for _, v := range w[2:] {
 				if v == "dotglob" {
@@ -36,7 +38,7 @@ func hookDotglob(command string, e *Evaluation) bool {
 				}
 			}
 		}
-		if len(w) > 0 && shellPrograms[programName(w[0])] {
+		if len(w) > 0 && shell.IsShellProgram(shell.ProgramName(w[0])) {
 			for i, v := range w {
 				if (v == "-O" || v == "+O") && i+1 < len(w) && w[i+1] == "dotglob" {
 					return true
@@ -68,7 +70,7 @@ func hookHasBackslash(s string) bool {
 			if i+1 < len(s) && (s[i+1] == '\n' || s[i+1] == '\r') {
 				continue
 			}
-			if i == 0 || isShellSpace(s[i-1]) || i+1 == len(s) || isShellSpace(s[i+1]) {
+			if i == 0 || shell.IsSpace(s[i-1]) || i+1 == len(s) || shell.IsSpace(s[i+1]) {
 				continue
 			}
 			return true
@@ -81,7 +83,7 @@ func hookStdinInterpreter(words []string) bool {
 	if len(words) == 0 {
 		return false
 	}
-	switch programName(words[0]) {
+	switch shell.ProgramName(words[0]) {
 	case "python", "python3", "node", "perl", "ruby", "php", "deno":
 	default:
 		return false

@@ -18,6 +18,11 @@ const (
 	HarnessUnknown     HarnessType = "unknown"
 )
 
+// UsesBash reports whether the harness guarantees Bash for this tool.
+func (h HarnessType) UsesBash(tool string) bool {
+	return h == HarnessClaudeCode && tool == "Bash"
+}
+
 // IsMCPTool reports whether the tool name has the MCP namespace prefix.
 func IsMCPTool(toolName string) bool {
 	return strings.HasPrefix(strings.ToLower(toolName), "mcp__")
@@ -39,6 +44,8 @@ type NormalizedToolCall struct {
 	ToolName   string
 	Command    string
 	TargetPath string
+	// ConflictingCommands means non-empty command aliases disagree, so no command is selected.
+	ConflictingCommands bool
 	// AdditionalTargets are the other paths the call may open: every further path argument,
 	// and the files an apply_patch body names. Each must pass the same checks as TargetPath.
 	AdditionalTargets []string

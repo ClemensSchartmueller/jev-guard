@@ -2,16 +2,101 @@ package fastpath
 
 import (
 	"net/url"
+	"path"
+	"slices"
 	"strings"
+	"unicode"
 
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/policy"
 )
 
+// CheckUnverifiedArguments holds calls with ambiguous commands, unverified
+// patches, or local paths without a workspace. It also runs without fastpath.
+func CheckUnverifiedArguments(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	var reason string
+	if call.ConflictingCommands {
+		reason = "Command cannot be verified: tool arguments specify different commands"
+	} else if call.PatchTargetsUnverified {
+		reason = "Patch targets cannot be verified at the working directory"
+	} else if call.NoWorkspaceRoot {
+		if contained, local := rootlessBoundary(call); local || !contained && hasLocalPathArgument(call.RawArgs, false) {
+			reason = "Workspace boundaries cannot be resolved: the harness reported no workspace root"
+		}
+	}
+	if reason == "" {
+		return nil
+	}
+	return &harness.EvaluationResult{
+		Decision:   harness.DecisionAsk,
+		Reason:     reason,
+		Source:     "fastpath_boundary",
+		Confidence: 1.0,
+	}
+}
+
+// rootlessBoundary classifies known tools and normalized local arguments.
+// Other calls need the raw argument check before they can reach the judge.
+func rootlessBoundary(call *harness.NormalizedToolCall) (contained, local bool) {
+	if call.AgentCwd || strings.TrimSpace(call.Command) != "" {
+		return false, true
+	}
+	for _, target := range call.Targets() {
+		if !IsNetworkTarget(call.ToolName, target) {
+			return false, true
+		}
+	}
+	return policy.IsOutboundTool(call.ToolName) || call.ToolName == "search_web" || call.ToolName == "task_boundary", false
+}
+
+func hasLocalPathArgument(value interface{}, pathField bool) bool {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, item := range v {
+			// A basename also looks like a path when the field names one.
+			namedPath := slices.Contains(harness.PathArgKeys, key)
+			switch strings.ToLower(key) {
+			case "file", "files", "paths", "directories", "targetdirectories":
+				namedPath = true
+			}
+			if hasLocalPathArgument(item, namedPath) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if hasLocalPathArgument(item, pathField) {
+				return true
+			}
+		}
+	case []string:
+		for _, item := range v {
+			if hasLocalPathArgument(item, pathField) {
+				return true
+			}
+		}
+	case string:
+		p := strings.TrimSpace(v)
+		if strings.HasPrefix(strings.ToLower(p), "file:") || strings.HasPrefix(p, "~") ||
+			len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' {
+			return true
+		}
+		if strings.Contains(p, "://") && strings.IndexFunc(p, unicode.IsSpace) == -1 {
+			if u, err := url.Parse(p); err == nil && u.Scheme != "" && u.Host != "" {
+				return false
+			}
+		}
+		ext := path.Ext(p)
+		return pathField && p != "" || strings.ContainsAny(p, "/\\") || p == "." || p == ".." ||
+			len(ext) > 1 && strings.IndexFunc(ext, unicode.IsSpace) == -1
+	}
+	return false
+}
+
 // IsNetworkTarget reports whether an outbound-only tool names a network URL.
-// Surrounding whitespace leaves the target unverifiable.
+// Unescaped whitespace leaves the target unverifiable.
 func IsNetworkTarget(tool, target string) bool {
-	return policy.IsOutboundTool(tool) && target == strings.TrimSpace(target) && isURL(target)
+	return policy.IsOutboundTool(tool) && isURL(target) && strings.IndexFunc(target, unicode.IsSpace) == -1
 }
 
 // unverifiableTargetReason is reported when a tool target cannot be tied to the one path the
@@ -26,6 +111,7 @@ const unverifiableTargetReason = "Target path cannot be verified: it does not na
 //
 // ok is false when the target cannot be tied to the path the tool opens: leading or trailing
 // whitespace (Unicode included, on any target, since " file:///x" is a relative name), a
+// network URL with unescaped whitespace, a
 // "file:" URI without "//", or a file URI that does not parse, names a host other than
 // "localhost", carries user info, a port, a query, a fragment or a NUL, decodes to an empty
 // path or one with surrounding whitespace, or names a drive without a separator ("C:x" is
@@ -36,7 +122,10 @@ func LocalTargetPaths(target string) ([]string, bool) {
 		return nil, false
 	}
 	if isURL(target) {
-		return []string{target}, true
+		if strings.IndexFunc(target, unicode.IsSpace) == -1 {
+			return []string{target}, true
+		}
+		return nil, false
 	}
 	if !isFileURI(target) {
 		// "file:/x" is a file URI to RFC 8089 parsers but a relative name to the resolver.

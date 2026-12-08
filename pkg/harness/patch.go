@@ -1,17 +1,28 @@
 package harness
 
 import (
+	"path"
 	"regexp"
 	"strings"
+
+	"jev-guard/internal/shell"
 )
 
 // patchFileMarkers are the apply_patch headers that name a file. Each is followed by the path.
 var patchFileMarkers = []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "}
 
-var shellPatchName = regexp.MustCompile(`\bapply_patch\b`)
 var patchDelimiter = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
-func toolPatchTargets(tool string, args map[string]interface{}, command string) ([]string, bool) {
+// powerShellQuoteChars are the typographic characters PowerShell treats as
+// single (U+2018, U+2019, U+201A, U+201B) or double (U+201C, U+201D, U+201E) quotes.
+const powerShellQuoteChars = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+
+var powerShellQuotes = strings.NewReplacer(
+	"\u2018", "'", "\u2019", "'", "\u201a", "'", "\u201b", "'",
+	"\u201c", `"`, "\u201d", `"`, "\u201e", `"`,
+)
+
+func toolPatchTargets(h HarnessType, tool string, args map[string]interface{}, command string) ([]string, bool) {
 	if strings.EqualFold(tool, "apply_patch") {
 		var targets []string
 		for _, text := range []string{command, stringArg(args, "input"), stringArg(args, "patch")} {
@@ -21,15 +32,47 @@ func toolPatchTargets(tool string, args map[string]interface{}, command string) 
 		}
 		return targets, false
 	}
-	if !shellPatchName.MatchString(command) && !strings.Contains(command, "*** Begin Patch") {
+	if command == "" {
 		return nil, false
 	}
-	body, ok := bareShellPatch(command)
-	if !ok || !hasPatchBegin(body) {
+	if len(command) > shell.MaxCommandBytes {
 		return nil, true
+	}
+	bash := h.UsesBash(tool)
+	body, ok := bareShellPatch(command, bash)
+	if !ok || !hasPatchBegin(body) {
+		return nil, invokesShellPatch(command, bash)
 	}
 	targets := PatchFileTargets(body)
 	return targets, len(targets) == 0
+}
+
+// invokesShellPatch distinguishes executable positions from patch names or
+// markers passed as data. It shares the guard's shell wrapper and heredoc rules.
+func invokesShellPatch(command string, bash bool) bool {
+	reader := shell.NewReader()
+	found := false
+	visit := func(words []string) {
+		if found {
+			return
+		}
+		words = shell.UnwrapInvocation(words, reader)
+		if len(words) == 0 {
+			return
+		}
+		// An expanded suffix may leave just the literal command name.
+		name, _, _ := strings.Cut(shell.ProgramName(words[0]), "$")
+		switch ext := path.Ext(name); ext {
+		case ".exe", ".cmd", ".bat", ".ps1":
+			name = strings.TrimSuffix(name, ext)
+		}
+		found = name == "apply_patch" || name == "applypatch"
+	}
+	reader.VisitInvocations(command, 0, bash, visit)
+	if !found && !bash && reader.Incomplete() == "" && strings.ContainsAny(command, powerShellQuoteChars) {
+		reader.VisitInvocations(powerShellQuotes.Replace(command), 0, false, visit)
+	}
+	return found || reader.Incomplete() != ""
 }
 
 func stringArg(args map[string]interface{}, key string) string {
@@ -39,9 +82,13 @@ func stringArg(args map[string]interface{}, key string) string {
 
 // bareShellPatch only accepts a patch whose literal body is fed directly to
 // apply_patch by the shell, so its relative paths start at the call's workdir.
-func bareShellPatch(command string) (string, bool) {
+func bareShellPatch(command string, bash bool) (string, bool) {
 	suffix, ok := strings.CutPrefix(strings.TrimLeft(command, " \t\n"), "apply_patch")
 	if !ok || suffix == "" {
+		return "", false
+	}
+	// PowerShell recognizes typographic quotes as shell syntax.
+	if !bash && strings.ContainsAny(command, powerShellQuoteChars) {
 		return "", false
 	}
 	arg := strings.TrimLeft(suffix, " \t")
@@ -58,6 +105,12 @@ func bareShellPatch(command string) (string, bool) {
 	body := arg[1 : len(arg)-1]
 	switch arg[0] {
 	case '\'':
+		if !strings.ContainsRune(body, '\'') {
+			return body, true
+		}
+		if !bash && strings.ContainsRune(body, '`') {
+			return "", false
+		}
 		// joinArgv writes an embedded apostrophe as a double-quoted word
 		// fragment between two single-quoted fragments.
 		parts := strings.Split(body, `'"'"'`)

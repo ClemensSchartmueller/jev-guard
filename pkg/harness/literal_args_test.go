@@ -8,7 +8,7 @@ func TestPathArgumentsAreNotTrimmed(t *testing.T) {
 	if got := extractCwd(map[string]interface{}{"cwd": "/ws/sub "}); got != "/ws/sub " {
 		t.Fatalf("cwd = %q, want the raw argument", got)
 	}
-	if _, got := extractCommandAndTarget(map[string]interface{}{"file_path": " "}); got != " " {
+	if _, got, _ := extractCommandAndTarget(map[string]interface{}{"file_path": " "}); got != " " {
 		t.Fatalf("target = %q, want the whitespace-only argument kept", got)
 	}
 	call := &NormalizedToolCall{TargetPath: "a ", RawArgs: map[string]interface{}{"file_path": "a "}}
