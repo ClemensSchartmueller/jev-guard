@@ -37,7 +37,7 @@ if ($env:FAKE_SOURCE_TREE) {
 # Windows PowerShell may derive its automatic HOME variable from the account profile.
 Set-Variable -Name HOME -Value $env:USERPROFILE -Scope Script -Force
 
-if ($env:FAKE_NO_HASH_TOOL) {
+if ($env:FAKE_HIDE_FILE_HASH) {
     # Keep the commands the installer needs available without autoloading Get-FileHash.
     Import-Module Microsoft.PowerShell.Management
     Remove-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
@@ -70,6 +70,14 @@ public static class ReplaceFileFixture {
     $source = [IO.File]::ReadAllText($env:FAKE_SCRIPT)
     if (!$source.Contains('[System.IO.File]::Replace(')) { throw 'install.ps1 no longer calls [System.IO.File]::Replace(' }
     [IO.File]::WriteAllText($script, $source.Replace('[System.IO.File]::Replace(', '[ReplaceFileFixture]::Replace('))
+}
+if ($env:FAKE_NO_HASH_TOOL) {
+    # Fail only the SHA-256 provider initialization so the installer handles the failure.
+    $source = [IO.File]::ReadAllText($script)
+    $factory = '[System.Security.Cryptography.SHA256]::Create()'
+    if (!$source.Contains($factory)) { throw 'install.ps1 no longer uses the SHA-256 factory.' }
+    $script = Join-Path $env:USERPROFILE 'hash-fixture.ps1'
+    [IO.File]::WriteAllText($script, $source.Replace($factory, '$(throw "Simulated unavailable SHA-256 provider")'))
 }
 
 function Get-RealInstallSnapshot {
@@ -145,7 +153,17 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = append(scrubbedEnv(),
+	cmd.Env = scrubbedEnv()
+	// Let each shell construct its own module path. Running under pwsh can otherwise
+	// make powershell.exe discover incompatible PowerShell 7 modules through Go.
+	for i, entry := range cmd.Env {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(name, "PSModulePath") {
+			cmd.Env = append(cmd.Env[:i], cmd.Env[i+1:]...)
+			break
+		}
+	}
+	cmd.Env = append(cmd.Env,
 		"HOME="+home,
 		"USERPROFILE="+home,
 		"FAKE_REAL_HOME="+realHome,
@@ -163,6 +181,9 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 	if sc.noHashTool {
 		cmd.Env = append(cmd.Env, "FAKE_NO_HASH_TOOL=1")
 	}
+	if sc.psHideFileHash {
+		cmd.Env = append(cmd.Env, "FAKE_HIDE_FILE_HASH=1")
+	}
 	if sc.psReplaceError != "" {
 		cmd.Env = append(cmd.Env, "FAKE_REPLACE_ERROR="+sc.psReplaceError)
 	}
@@ -178,6 +199,25 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 	}
 	requests, builds := readLog(t, logPath)
 	return result{err: err, output: string(out), requests: requests, builds: builds, installDir: installDir, target: target}
+}
+
+func TestInstallPs1VerifiesChecksumWithoutGetFileHash(t *testing.T) {
+	t.Parallel()
+	for _, in := range installers(t) {
+		ps, ok := in.(*psInstaller)
+		if !ok {
+			continue
+		}
+		t.Run(ps.exe, func(t *testing.T) {
+			t.Parallel()
+			res := ps.run(t, scenario{
+				releases:       goodRelease(ps, defaultRepo, "latest", releaseBinary),
+				psHideFileHash: true,
+			})
+			requireSuccess(t, res)
+			requireInstalled(t, ps, res, releaseBinary)
+		})
+	}
 }
 
 func TestInstallPs1HandlesReplacementFailure(t *testing.T) {
