@@ -182,13 +182,19 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall) (string, error
 		return reason, nil
 	}
 
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
+	if len(call.Targets()) == 0 {
+		// The command's arguments are still checked against the sensitive patterns.
+		return f.checkSensitiveTarget(call, "")
 	}
-	for _, targetRaw := range targets {
-		if reason, err := f.checkSensitiveTarget(call, targetRaw); reason != "" || err != nil {
-			return reason, err
+	for _, target := range call.Targets() {
+		paths, ok := LocalTargetPaths(target)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, targetRaw := range paths {
+			if reason, err := f.checkSensitiveTarget(call, targetRaw); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil
@@ -549,16 +555,18 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 	if reason, err := f.checkWorkingDirectory(call); reason != "" || err != nil {
 		return reason, err
 	}
-	if call.TargetPath == "" || isURL(call.TargetPath) {
-		return "", nil
-	}
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
-	}
-	for _, target := range targets {
-		if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
-			return reason, err
+	for _, raw := range call.Targets() {
+		if isURL(raw) {
+			continue
+		}
+		targets, ok := LocalTargetPaths(raw)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, target := range targets {
+			if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil

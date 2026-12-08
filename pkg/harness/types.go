@@ -35,12 +35,15 @@ const (
 
 // NormalizedToolCall provides a unified abstraction over varying agent input shapes.
 type NormalizedToolCall struct {
-	Harness        HarnessType
-	ToolName       string
-	Command        string
-	TargetPath     string
-	Cwd            string
-	WorkspaceRoots []string
+	Harness    HarnessType
+	ToolName   string
+	Command    string
+	TargetPath string
+	// AdditionalTargets are the other paths the call may open: every further path argument,
+	// and the files an apply_patch body names. Each must pass the same checks as TargetPath.
+	AdditionalTargets []string
+	Cwd               string
+	WorkspaceRoots    []string
 	// BoundaryCwd is the directory the harness itself reported for the call. Without
 	// WorkspaceRoots the workspace root is discovered from it, and an empty value means the
 	// hook process directory. It never comes from a tool argument.
@@ -67,6 +70,15 @@ type NormalizedToolCall struct {
 	HookEvent string
 	// Taint is copied from the session when untrusted tool output entered it.
 	Taint *session.TaintSource
+}
+
+// Targets returns TargetPath (when set) followed by AdditionalTargets.
+func (c *NormalizedToolCall) Targets() []string {
+	var targets []string
+	if c.TargetPath != "" {
+		targets = append(targets, c.TargetPath)
+	}
+	return append(targets, c.AdditionalTargets...)
 }
 
 // RootBase returns the directory the workspace root is discovered from when no root is

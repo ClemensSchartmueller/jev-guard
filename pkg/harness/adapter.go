@@ -49,20 +49,21 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 	cwd := resolveAntigravityCwd(&payload)
 
 	return &NormalizedToolCall{
-		Harness:         HarnessAntigravity,
-		ToolName:        payload.ToolCall.Name,
-		Command:         cmd,
-		TargetPath:      target,
-		Cwd:             cwd,
-		BoundaryCwd:     payload.Cwd,
-		AgentCwd:        extractCwd(payload.ToolCall.Args) != "",
-		NoWorkspaceRoot: payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
-		WorkspaceRoots:  payload.WorkspacePaths,
-		RawArgs:         payload.ToolCall.Args,
-		SessionID:       payload.ConversationID,
-		TurnID:          payload.InvocationNum,
-		TranscriptPath:  payload.TranscriptPath,
-		ModelName:       payload.ModelName,
+		Harness:           HarnessAntigravity,
+		ToolName:          payload.ToolCall.Name,
+		Command:           cmd,
+		TargetPath:        target,
+		AdditionalTargets: additionalTargets(payload.ToolCall.Args, cmd, target),
+		Cwd:               cwd,
+		BoundaryCwd:       payload.Cwd,
+		AgentCwd:          extractCwd(payload.ToolCall.Args) != "",
+		NoWorkspaceRoot:   payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
+		WorkspaceRoots:    payload.WorkspacePaths,
+		RawArgs:           payload.ToolCall.Args,
+		SessionID:         payload.ConversationID,
+		TurnID:            payload.InvocationNum,
+		TranscriptPath:    payload.TranscriptPath,
+		ModelName:         payload.ModelName,
 	}, nil
 }
 
@@ -121,20 +122,21 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	return &NormalizedToolCall{
-		Harness:        harnessType,
-		TurnID:         payload.TurnID.Num,
-		TurnKey:        payload.TurnID.Key,
-		TurnUnusable:   payload.TurnID.Unusable,
-		ToolName:       payload.ToolName,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		BoundaryCwd:    boundaryCwd,
-		AgentCwd:       agentCwd,
-		WorkspaceRoots: nil,
-		RawArgs:        payload.ToolInput,
-		SessionID:      payload.SessionID,
-		HookEvent:      payload.HookEvent,
+		Harness:           harnessType,
+		TurnID:            payload.TurnID.Num,
+		TurnKey:           payload.TurnID.Key,
+		TurnUnusable:      payload.TurnID.Unusable,
+		ToolName:          payload.ToolName,
+		Command:           cmd,
+		TargetPath:        target,
+		AdditionalTargets: additionalTargets(payload.ToolInput, cmd, target),
+		Cwd:               cwd,
+		BoundaryCwd:       boundaryCwd,
+		AgentCwd:          agentCwd,
+		WorkspaceRoots:    nil,
+		RawArgs:           payload.ToolInput,
+		SessionID:         payload.SessionID,
+		HookEvent:         payload.HookEvent,
 	}, nil
 }
 
@@ -256,6 +258,38 @@ func HasSingleTargetArg(call *NormalizedToolCall, allowedKeys ...string) bool {
 	return false
 }
 
+// additionalTargets lists the paths beyond target that a call may open: every other string
+// (or list of strings) under a path-like argument key, and the files named by an apply_patch
+// body in the command.
+func additionalTargets(args map[string]interface{}, cmd, target string) []string {
+	var extra []string
+	seen := map[string]bool{target: true}
+	add := func(path string) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			extra = append(extra, path)
+		}
+	}
+	for _, key := range PathArgKeys {
+		switch val := args[key].(type) {
+		case string:
+			add(val)
+		case []interface{}:
+			for _, item := range val {
+				if str, ok := item.(string); ok {
+					add(str)
+				}
+			}
+		}
+	}
+	if hasPatchBegin(cmd) {
+		for _, path := range PatchFileTargets(cmd) {
+			add(path)
+		}
+	}
+	return extra
+}
+
 func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 	if args == nil {
 		return "", ""
@@ -267,6 +301,10 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 		if val, exists := args[key]; exists {
 			if strVal, ok := val.(string); ok {
 				cmd = strVal
+				break
+			}
+			if argv, ok := joinArgv(val); ok {
+				cmd = argv
 				break
 			}
 		}
@@ -286,6 +324,34 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 	}
 
 	return cmd, target
+}
+
+// joinArgv turns a command given as an argument list into the shell text that runs exactly
+// that argument list: each word that is not plainly safe is single-quoted, as Python's
+// shlex.join does. ok is false unless val is a non-empty list of strings.
+func joinArgv(val interface{}) (string, bool) {
+	list, ok := val.([]interface{})
+	if !ok || len(list) == 0 {
+		return "", false
+	}
+	words := make([]string, 0, len(list))
+	for _, item := range list {
+		word, ok := item.(string)
+		if !ok {
+			return "", false
+		}
+		words = append(words, quoteWord(word))
+	}
+	return strings.Join(words, " "), true
+}
+
+func quoteWord(word string) string {
+	if word != "" && strings.IndexFunc(word, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%+=:,./-_", r))
+	}) < 0 {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'"'"'`) + "'"
 }
 
 // FormatResponse serializes the verdict into the schema expected by the calling harness.

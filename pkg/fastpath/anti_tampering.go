@@ -672,11 +672,8 @@ func expandBraceSequences(pattern string) string {
 func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
-		if !strings.Contains(text, "*** ") {
-			continue
-		}
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			target := strings.TrimSpace(match[1])
+		for _, header := range harness.PatchFileTargets(text) {
+			target := strings.TrimSpace(header)
 			if target == "" {
 				continue
 			}

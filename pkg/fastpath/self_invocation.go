@@ -18,6 +18,11 @@ const commandSeparator = "\x00command-boundary\x00"
 // It shares the shell reader's bounds and nested-payload recognition. It only sees
 // agent tool calls; starting the real hook process never goes through this rule.
 func checkSelfInvocation(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	if call.ToolName == "apply_patch" {
+		// Codex applies the patch body itself; no shell runs it, so it invokes no program.
+		// The files it names are checked as targets.
+		return nil
+	}
 	return checkSelfInvocationUntil(call, newAntiTamperingDeadline())
 }
 
