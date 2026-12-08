@@ -59,7 +59,7 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPath(call.TargetPath) || hasJevguardArg(call) || patchTargetsJevguard(call) {
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -675,30 +675,32 @@ func expandBraceSequences(pattern string) string {
 	})
 }
 
-// patchTargetsJevguard reports whether an apply_patch body in any argument adds, updates,
-// deletes or moves a file into the security directory. Relative headers are resolved against
-// each working directory.
-func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
+// patchTargetsJevguard checks normalized targets and patch headers found in raw
+// arguments. Relative targets are resolved against each working directory.
+func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
+	targets := append([]string(nil), call.AdditionalTargets...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
-		if !strings.Contains(text, "*** ") {
-			continue
-		}
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			target := strings.TrimSpace(match[1])
-			if target == "" {
-				continue
-			}
-			if mentionsJevguard(target) || session.IsJevguardPath(target) {
+		for _, target := range harness.PatchFileTargets(text) {
+			target = strings.TrimSpace(target)
+			if mentionsJevguard(target) {
 				return true
 			}
-			if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
-				continue
+			if target != "" {
+				targets = append(targets, target)
 			}
-			for _, dir := range dirs {
-				if session.IsJevguardPath(boundary.JoinPath(dir, target)) {
-					return true
-				}
+		}
+	}
+	for _, target := range targets {
+		if session.IsJevguardPathWithLookups(target, e.Paths) {
+			return true
+		}
+		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
+			continue
+		}
+		for _, dir := range dirs {
+			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
+				return true
 			}
 		}
 	}
@@ -713,10 +715,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // TargetPath, so a second path (such as "source" next to "dest") cannot slip through.
 // File-name patterns are checked with patternTargetsJevguard, because a glob need not
 // name the file exactly.
-func hasJevguardArg(call *harness.NormalizedToolCall) bool {
+func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(call.RawArgs[key]) {
-			if session.IsJevguardPath(value) {
+			if session.IsJevguardPathWithLookups(value, e.Paths) {
 				return true
 			}
 		}

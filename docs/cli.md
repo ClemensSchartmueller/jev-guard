@@ -49,6 +49,8 @@ On Unix, `doctor` opens an existing audit log to verify it is writable and remov
 
 For each registered jev-guard hook (the gate, and Claude Code's `PostToolUse`, `UserPromptSubmit` and `Stop` hooks), `doctor` checks that the hook command starts an existing jev-guard binary. An exec-form hook (`command` plus an `args` array, which `init` writes for Claude Code) starts that executable directly, with no shell, so its `command` must be the binary's path as written. A shell-form command is read the way the harness's shell will read it. On macOS and Linux that is a POSIX shell, which expands `$HOME`, `${HOME}` and a leading `~`. On Windows, Claude Code uses the hook's `shell` field, or else Git Bash when it is installed, or else PowerShell. Codex uses PowerShell, and runs `commandWindows` instead of `command` when it is set. PowerShell runs a quoted path only after the call operator `&` and expands `$HOME` and `$env:NAME`. Antigravity uses `cmd /s /c "<command>"`, which runs a double-quoted path as is and expands `%NAME%`. Other variables are not resolved, and the check fails. A Claude Code hook that still starts but is written as a shell command gets a `[WARN]`, since it depends on which shell Claude Code finds; run `jev-guard init` again to switch it to exec form.
 
+A Codex `PreToolUse` hook that runs jev-guard without `--codex-hook`, in `command` or `commandWindows`, gets a `[WARN]` on every platform: an earlier version wrote it that way, and its holds rely on exit code 2, which older Codex releases on Windows lose. Run `jev-guard init --agent codex` to migrate it in place, then re-approve it in `/hooks`. `doctor` does not run `codex --version`.
+
 When an agent has a registered gate, `doctor` also reports where it gets prompt intent, and warns if Claude Code or Codex is missing the `UserPromptSubmit` or `Stop` hook, which older setups can be. It always reports `antigravity_transcript_intent`: `[OK]` when off, and `[WARN]` when on, because an agent with shell access can still forge a transcript.
 
 `doctor` warns when `JEV_GUARD_HOME` is set. Session state lives in `~/.jevguard/sessions` under the OS account home, alongside the user config and trust registry. These paths are independent of `JEV_GUARD_HOME` and `HOME`. On Linux, release builds require a usable home for the current UID in `/etc/passwd`. If the account home is unavailable, the PreToolUse gate holds tool calls. `doctor` reports a `[FAIL]` and `status` reports that session state is unavailable. Both exit 1. `help` and `version` still work. `ingest` and `end-turn` exit 1 so Claude Code can continue the prompt submission or stop.
@@ -80,7 +82,7 @@ ASK: Access to sensitive file or credential pattern: .env (source: fastpath_sens
 - `--cmd CMD` simulates a Claude Code `Bash` call.
 - `--tool NAME --target PATH` simulates any other tool in a Claude Code-shaped payload, passing the target under the tool's canonical path argument (`TargetFile` for `write_to_file`/`replace_file_content`, `AbsolutePath` for `view_file`, `notebook_path` for `NotebookEdit`, `path` for Glob/Grep/LS, otherwise `file_path`).
 - `--payload FILE` uses a raw hook JSON payload of any harness. Use it to reproduce an exact Antigravity or Codex call.
-- `--cwd DIR` sets the working directory (default: current directory).
+- `--cwd DIR` sets the working directory (default: current directory for synthesized calls). With `--payload`, it supplies the harness working directory. Any declared workspace roots still apply.
 - `--intent TEXT` simulates the user's prompt for intent-aware decisions, for example `--cmd "rm -rf build" --intent "Delete the build folder"`. It sets the intent exactly as the hook does, so the fast path defers intent-covered sensitive access to TypeSafe. A stop/cancel prompt (such as `--intent stop`) reproduces the hook's aborted-session hold. It is ignored when `context_awareness_enabled` is false (reported in `--explain` and `--json` as `intent_applied: false`). The session cache is never read or written and the Antigravity transcript is never read, so a cached intent, an abort, or a live conversation never affects `eval`, even with a `--payload` that has a `transcriptPath`. `--explain` and `--json` report `antigravity_transcript_intent`, and with it on, `eval` applies the transcript guard as the hook does.
 - `--offline` skips the TypeSafe network call. If the fast path has no verdict, the result says the call "would be sent to TypeSafe".
 - `--explain` prints the user config and applied trusted project config paths, mode and rule sources, normalized tool call, anti-tampering result, boundary result, fast path result, TypeSafe judgments, final decision, harness-specific output, and the exit code the hook would return.
@@ -102,9 +104,10 @@ Flags take values as `--flag value` or `--flag=value`. Boolean flags accept expl
 
 | `boundary_status` | Meaning | `boundary_contained` |
 | :--- | :--- | :--- |
-| `contained` | The target resolved inside the workspace. | `true` |
-| `escaped` | The target is outside the workspace or could not be resolved. | `false` |
-| `no_target` | The call has no target path (such as a shell command); treated as contained, as in the hook. | `true` |
+| `contained` | The call passed the workspace check for its targets, including additional path arguments and patch targets. | `true` |
+| `escaped` | A target or working directory is outside the workspace or could not be verified. | `false` |
+| `no_workspace_root` | The call requires a workspace root and the harness did not supply one. | `false` |
+| `no_target` | There are no targets to check and the call passed the workspace check. | `true` |
 | `skipped` | The boundary stage did not run, either because a stop/cancel `--intent` held the call as an aborted session or because anti-tampering denied it (`tampering_denied: true`). | `null` |
 
 Use `boundary_status` to tell a skipped check from an uncontained target. `boundary_contained` is kept for compatibility and is `null` only when the stage was skipped.
