@@ -3,6 +3,7 @@ package fastpath
 import (
 	"errors"
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestCheckAntiTampering_ShellEscapes(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for _, tc := range []struct {
 		name    string
 		command string
@@ -53,7 +54,7 @@ func TestCheckAntiTampering_ShellEscapes(t *testing.T) {
 }
 
 func TestCheckAntiTampering_CommandArguments(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for name, raw := range map[string]interface{}{
 		"string":           `cat ~/.jev\guard/state`,
 		"list payload":     []interface{}{"bash", "-lc", `cat ~/.jev\guard/state`},
@@ -83,7 +84,7 @@ func TestCheckAntiTampering_ExpiredReadDeadlineAsks(t *testing.T) {
 }
 
 func TestCheckAntiTampering_Limits(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	huge := "echo " + strings.Repeat("a", maxGuardCommandBytes)
 	res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: huge})
 	if res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit || IsTamperingDenial(res) {
@@ -153,7 +154,7 @@ func TestPatternTargetsJevguard(t *testing.T) {
 }
 
 func TestCheckAntiTampering_WildcardFileFilters(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for _, tc := range []struct {
 		name string
 		call *harness.NormalizedToolCall
@@ -178,7 +179,7 @@ func TestCheckAntiTampering_WildcardFileFilters(t *testing.T) {
 
 // Bash drops the rest of an ANSI-C quoted segment after a decoded NUL, then reads on.
 func TestCheckAntiTampering_ANSICNul(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for _, command := range []string{
 		`cat ~/.jev$'\0'guard/state`,
 		`cat ~/.jev$'\x00ignored'guard/state`,
@@ -196,7 +197,7 @@ func TestCheckAntiTampering_ANSICNul(t *testing.T) {
 // Shell glob and brace patterns that single out a protected name are denied; quoted
 // metacharacters are literal, and broad or ordinary patterns pass.
 func TestCheckAntiTampering_ShellPatterns(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	for _, tc := range []struct {
 		command string
@@ -260,7 +261,8 @@ func TestCheckAntiTampering_CustomSecurityDirectory(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
+	t.Setenv("STATE_DIR", home)
 	ws := filepath.Join(root, "ws")
 	if err := os.MkdirAll(ws, 0o700); err != nil {
 		t.Fatal(err)
@@ -275,7 +277,7 @@ func TestCheckAntiTampering_CustomSecurityDirectory(t *testing.T) {
 		{"absolute", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat " + filepath.Join(home, "state"), Cwd: ws}, true},
 		{"quoted", &harness.NormalizedToolCall{ToolName: "Bash", Command: `cat "` + home + `/state"`, Cwd: ws}, true},
 		{"directory itself", &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm -rf " + home, Cwd: ws}, true},
-		{"variable", &harness.NormalizedToolCall{ToolName: "Bash", Command: `cat "$JEV_GUARD_HOME/state"`, Cwd: ws}, true},
+		{"variable", &harness.NormalizedToolCall{ToolName: "Bash", Command: `cat "$STATE_DIR/state"`, Cwd: ws}, true},
 		{"relative", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat ../jevguard-home/state", Cwd: ws}, true},
 		{"redirect", &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo {} >" + filepath.Join(home, "config.json"), Cwd: ws}, true},
 		{"nested", &harness.NormalizedToolCall{ToolName: "Bash", Command: `bash -c "cat ` + home + `/state"`, Cwd: ws}, true},
@@ -298,7 +300,7 @@ func TestCheckAntiTampering_CustomSecurityDirectory(t *testing.T) {
 func TestCheckAntiTampering_ApplyPatchHeaders(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "jevguard-home")
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	ws := filepath.Join(root, "ws")
 	patch := func(header string) string {
 		return "*** Begin Patch\n" + header + "\n@@\n-a\n+b\n*** End Patch\n"
@@ -334,7 +336,7 @@ func TestCheckAntiTampering_ApplyPatchHeaders(t *testing.T) {
 
 // The guards report when a command exceeds their deterministic shell-reading limits.
 func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	t.Cleanup(SetAntiTamperingDeadlineForTesting(time.Time{}))
 	nestedShells := "x"
 	for range 12 {
@@ -393,7 +395,7 @@ func encodeShellLayers(command string, layers int) string {
 // A command nested deeper than the reader goes is never reported as clean: both guards give
 // their limit ASK, and a denial found in what was read still wins.
 func TestCheckAntiTampering_EncodedNestingDepth(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	const transcript = `cat ~/.gemini/antigravity/brain/x/.system_generated/logs/transcript.jsonl`
 	// At one layer past the limit, the innermost command is still read as a single word, which
@@ -435,7 +437,7 @@ func TestCheckAntiTampering_EncodedNestingDepth(t *testing.T) {
 }
 
 // Targeted globs and brace alternatives are checked against the configured security directory
-// itself, so a custom JEV_GUARD_HOME whose name says nothing is protected like ~/.jevguard.
+// itself, so a security directory whose name says nothing is protected like ~/.jevguard.
 // Broad patterns stay allowed.
 func TestCheckAntiTampering_CustomSecurityDirectoryPatterns(t *testing.T) {
 	root := t.TempDir()
@@ -449,7 +451,8 @@ func TestCheckAntiTampering_CustomSecurityDirectoryPatterns(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "state"), []byte("SENTINEL"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
+	t.Setenv("STATE_DIR", home)
 	r := filepath.ToSlash(root)
 	parent, base := path.Split(r)
 	for _, tc := range []struct {
@@ -467,8 +470,8 @@ func TestCheckAntiTampering_CustomSecurityDirectoryPatterns(t *testing.T) {
 		{"cat " + parent + "{" + base + ",x}/secure-store/state", true},
 		{"cat ../secure-stor?/state", true},
 		{"cat ../secure-{store,x}/state", true},
-		{`cat "$JEV_GUARD_HOME"/stat?`, true},
-		{`cat "$JEV_GUARD_HOME"/{state,x}`, true},
+		{`cat "$STATE_DIR"/stat?`, true},
+		{`cat "$STATE_DIR"/{state,x}`, true},
 		{"Get-Content " + r + "/secure-stor?/state", true},
 		{`bash -c 'cat ` + r + `/secure-stor?/state'`, true},
 		{"ls " + r + "/*", false},
@@ -477,7 +480,7 @@ func TestCheckAntiTampering_CustomSecurityDirectoryPatterns(t *testing.T) {
 		{"cat " + r + "/secure-stor?x/state", false},
 		{"cat " + r + "/other-{a,b}/state", false},
 		{"cat '" + r + "/secure-stor?/state'", false},
-		{`cat '$JEV_GUARD_HOME'/stat?`, false},
+		{`cat '$STATE_DIR'/stat?`, false},
 		{"ls *.go", false},
 		{"cat ./src/*.go ../ws/{a,b}.txt", false},
 	} {
@@ -497,7 +500,7 @@ func TestCheckAntiTampering_VariableQuoting(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, "$REVIEW_PATH"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	t.Setenv("REVIEW_PATH", home)
 	for _, tc := range []struct {
 		command string
@@ -535,7 +538,8 @@ func TestCheckAntiTampering_VariableQuoting(t *testing.T) {
 // budget runs out the result is the anti_tampering_limit ASK floor, never clean and never a
 // denial for words that only might be paths.
 func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	stateDir := t.TempDir()
+	testprofile.UseStateDir(t, stateDir)
 	// Leave room for "/f2047" below the deepest directory.
 	deep, depth := testpaths.DeepDirs(t, t.TempDir(), 1024, 16)
 	if depth < 64 {
@@ -586,7 +590,7 @@ func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
 	restore()
 	shallow := t.TempDir()
 	defer boundary.SetWorkBudgetForTesting(64 << 10)()
-	home := os.Getenv("JEV_GUARD_HOME")
+	home := stateDir
 	words := strings.TrimPrefix(b.String(), "cat ")
 	// Use one quoted path spelling across shell readers. An unquoted Windows path is
 	// stripped of backslashes by the POSIX reader, which can exhaust this deliberately
@@ -613,7 +617,7 @@ func TestCheckAntiTampering_BareWords(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "state"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	ws := filepath.Join(root, "ws")
 	if err := os.MkdirAll(filepath.Join(ws, "src"), 0o700); err != nil {
 		t.Fatal(err)
@@ -694,7 +698,7 @@ func TestComponentTooLongFor(t *testing.T) {
 // A word with a name the file system rejects as too long (but under the skip bound) is looked
 // up, and the OS's name-too-long shows the command cannot open it: no ASK floor, no denial.
 func TestCheckAntiTampering_OSRejectedLongNameIsClean(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", filepath.Join(t.TempDir(), "secure-store"))
+	testprofile.UseStateDir(t, filepath.Join(t.TempDir(), "secure-store"))
 	ws := t.TempDir()
 	long := strings.Repeat("a", 300)
 	if err := os.WriteFile(filepath.Join(ws, long), nil, 0o600); err == nil {

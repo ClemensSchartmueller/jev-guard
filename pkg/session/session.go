@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jev-guard/internal/accountprofile"
 	"jev-guard/pkg/boundary"
 )
 
@@ -99,17 +100,12 @@ type TaintSource struct {
 	At       time.Time `json:"at"`
 }
 
-// GetJevguardDir returns the unified ~/.jevguard home directory.
+// GetJevguardDir returns the jev-guard directory, ~/.jevguard under the OS account
+// home, the same home that holds the user config and trust registry. HOME and
+// JEV_GUARD_HOME are deliberately ignored, so a repository or hook process cannot
+// redirect session state (see accountprofile.StateDir).
 func GetJevguardDir() string {
-	if custom := os.Getenv("JEV_GUARD_HOME"); custom != "" {
-		return filepath.Clean(custom)
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.TempDir()
-	}
-	return filepath.Join(home, ".jevguard")
+	return accountprofile.StateDir()
 }
 
 // GetSessionsDir returns the directory where session intent cache files reside.

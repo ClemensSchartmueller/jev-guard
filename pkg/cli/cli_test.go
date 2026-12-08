@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,7 +139,7 @@ func TestEvaluateArgs_PipeNoArgs(t *testing.T) {
 }
 
 func TestEvaluateArgs_IngestFlags(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -159,7 +160,7 @@ func TestEvaluateArgs_IngestFlags(t *testing.T) {
 }
 
 func TestEvaluateArgs_IngestEqualsSyntax(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -180,7 +181,7 @@ func TestEvaluateArgs_IngestEqualsSyntax(t *testing.T) {
 }
 
 func TestEvaluateArgs_IngestStdin(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -202,7 +203,7 @@ func TestEvaluateArgs_IngestStdin(t *testing.T) {
 }
 
 func TestEvaluateArgs_IngestAbort(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -223,7 +224,7 @@ func TestEvaluateArgs_IngestAbort(t *testing.T) {
 }
 
 func TestEvaluateArgs_IngestTerminalWithoutPrompt(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return true }) // interactive terminal
@@ -241,7 +242,7 @@ func TestEvaluateArgs_IngestTerminalWithoutPrompt(t *testing.T) {
 }
 
 func TestEvaluateArgs_ClearIntent(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -261,7 +262,7 @@ func TestEvaluateArgs_ClearIntent(t *testing.T) {
 }
 
 func TestEvaluateArgs_ClearIntentEqualsSyntax(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -281,7 +282,7 @@ func TestEvaluateArgs_ClearIntentEqualsSyntax(t *testing.T) {
 }
 
 func TestEvaluateArgs_CacheClearAlias(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -296,7 +297,7 @@ func TestEvaluateArgs_CacheClearAlias(t *testing.T) {
 }
 
 func TestEvaluateArgs_CacheNoArgs(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -311,7 +312,7 @@ func TestEvaluateArgs_CacheNoArgs(t *testing.T) {
 }
 
 func TestEvaluateArgs_CacheStatus(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -326,7 +327,7 @@ func TestEvaluateArgs_CacheStatus(t *testing.T) {
 }
 
 func TestEvaluateArgs_CacheUnknown(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -341,7 +342,7 @@ func TestEvaluateArgs_CacheUnknown(t *testing.T) {
 }
 
 func TestEvaluateArgs_Status(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -360,7 +361,7 @@ func TestEvaluateArgs_Status(t *testing.T) {
 }
 
 func TestEvaluateArgs_StatusReportsUnreadableSessions(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := os.MkdirAll(session.GetSessionsDir(), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +410,7 @@ func TestEvaluateArgs_StatusReportsUnreadableSessions(t *testing.T) {
 }
 
 func TestHandleDoctorUsesHomeSeam(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	fakeHome := t.TempDir()
 	called := false
 	originalHome := userHomeDir
@@ -438,7 +439,7 @@ func newStdinRunner(stdin string) (*Runner, *bytes.Buffer, *bytes.Buffer) {
 }
 
 func TestEndTurn_ClearsOnlyNamedSession(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for _, id := range []string{"a", "b"} {
 		if err := session.SaveSession(&session.SessionState{SessionID: id, Prompt: "do it"}); err != nil {
 			t.Fatal(err)
@@ -461,7 +462,7 @@ func TestEndTurn_ClearsOnlyNamedSession(t *testing.T) {
 }
 
 func TestEndTurn_ExplicitSessionFlagKeepsAbort(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	_ = session.SaveSession(&session.SessionState{SessionID: "x", Prompt: "stop"})
 	_ = session.SaveSession(&session.SessionState{SessionID: "y", Prompt: "keep"})
 	runner, stdout, _ := newStdinRunner("")
@@ -489,7 +490,7 @@ func TestEndTurn_ExplicitSessionFlagKeepsAbort(t *testing.T) {
 }
 
 func TestEndTurn_PayloadWithoutSessionIDUsesDefault(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	_ = session.SaveSession(&session.SessionState{SessionID: "default", Prompt: "p"})
 	_ = session.SaveSession(&session.SessionState{SessionID: "other", Prompt: "p"})
 	runner, stdout, _ := newStdinRunner(`{"hook_event_name":"Stop"}`)
@@ -512,7 +513,7 @@ func TestEndTurn_PayloadWithoutSessionIDUsesDefault(t *testing.T) {
 // EOF, with a short read timeout restored after the test.
 func neverClosedStdinRunner(t *testing.T) (*Runner, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	oldTimeout := stdinReadTimeout
 	stdinReadTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { stdinReadTimeout = oldTimeout })
@@ -566,7 +567,7 @@ func TestClearIntent_NeverClosedStdinDoesNotHang(t *testing.T) {
 }
 
 func TestEndTurn_EmptyStdinIsNoOp(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	_ = session.SaveSession(&session.SessionState{SessionID: "keep", Prompt: "p"})
 	_ = session.SaveSession(&session.SessionState{SessionID: "default", Prompt: "p"})
 	for _, in := range []string{"", "  \n", "not json"} {
@@ -587,7 +588,7 @@ func TestEndTurn_EmptyStdinIsNoOp(t *testing.T) {
 }
 
 func TestClearIntent_NoFlagsDoesNotClearAll(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	_ = session.SaveSession(&session.SessionState{SessionID: "s1", Prompt: "p"})
 	runner, stdout, stderr := newStdinRunner("")
 	_, code := runner.EvaluateArgs([]string{"clear-intent"})
@@ -628,7 +629,7 @@ func TestEndTurn_UnreadableSessionIsKept(t *testing.T) {
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if err := os.MkdirAll(session.GetSessionsDir(), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -688,7 +689,7 @@ func TestEvaluateArgs_EvalAndExplainDelegate(t *testing.T) {
 }
 
 func TestIngestCodexStringTurnID(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -714,7 +715,7 @@ func TestIngestCodexStringTurnID(t *testing.T) {
 }
 
 func TestIngestTurnKeyFlag(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -729,7 +730,7 @@ func TestIngestTurnKeyFlag(t *testing.T) {
 }
 
 func TestIngestClaudeNumericPayloadUnchanged(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -745,7 +746,7 @@ func TestIngestClaudeNumericPayloadUnchanged(t *testing.T) {
 }
 
 func TestEndTurnCodexPayloadPrintsNothing(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := session.SaveSession(&session.SessionState{SessionID: "codex-s", TurnKey: "t1", Prompt: "do it"}); err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +763,7 @@ func TestEndTurnCodexPayloadPrintsNothing(t *testing.T) {
 }
 
 func TestEndTurn_SweepsAbandonedSessionFiles(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	_ = session.SaveSession(&session.SessionState{SessionID: "cur", Prompt: "p"})
 	dir := session.GetSessionsDir()
 	old := time.Now().Add(-30 * 24 * time.Hour)

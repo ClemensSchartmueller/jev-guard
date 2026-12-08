@@ -24,8 +24,8 @@ import (
 // that runs eval must go through newEvalEnv, which injects temp paths. Without this, a test
 // would read (and the trust-registry helpers would write) the real ~/.jevguard, because
 // config paths come from the OS account (user.Current), not from $HOME. testprofile.Run also
-// makes config's account-backed loaders panic, runs the whole binary in a temp
-// HOME/JEV_GUARD_HOME, and fails if the real user config or trust registry changed.
+// makes config's account-backed loaders panic, runs the whole binary in a temp HOME and
+// session state directory, and fails if the real user config or trust registry changed.
 func TestMain(m *testing.M) {
 	os.Exit(testprofile.Run(m, func(string) {
 		evalLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
@@ -70,7 +70,7 @@ func newEvalEnv(t *testing.T, userConfigJSON string) *evalEnv {
 func (e *evalEnv) activate() {
 	e.t.Setenv("HOME", e.root)
 	e.t.Setenv("USERPROFILE", e.root)
-	e.t.Setenv("JEV_GUARD_HOME", e.jevHome)
+	testprofile.UseStateDir(e.t, e.jevHome)
 	evalLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
 		cfg := config.LoadConfigForCallWithPaths(call, e.userConfig, e.trust)
 		e.requireIsolated("user config", cfg.UserConfigPath)
