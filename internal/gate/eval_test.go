@@ -1,4 +1,4 @@
-package main
+package gate
 
 import (
 	"bytes"
@@ -107,7 +107,7 @@ func (e *evalEnv) workspace() string {
 }
 
 func (e *evalEnv) run(args ...string) (int, string, string) {
-	return e.runCmd(runEval, args...)
+	return e.runCmd(RunEval, args...)
 }
 
 func (e *evalEnv) runCmd(cmd func([]string, io.Reader, io.Writer, io.Writer) int, args ...string) (int, string, string) {
@@ -217,7 +217,7 @@ func TestEvalExplainShowsStages(t *testing.T) {
 			t.Errorf("explain output missing stage %q:\n%s", stage, viaFlag)
 		}
 	}
-	code, viaCommand, errOut := e.runCmd(runExplain, "--cmd", "cat .env", "--offline", "--cwd", ws)
+	code, viaCommand, errOut := e.runCmd(RunExplain, "--cmd", "cat .env", "--offline", "--cwd", ws)
 	if code != 0 || errOut != "" || viaCommand != viaFlag {
 		t.Fatalf("explain command differs from eval --explain: code=%d stderr=%q\n%s", code, errOut, viaCommand)
 	}
@@ -226,7 +226,7 @@ func TestEvalExplainShowsStages(t *testing.T) {
 func TestExplainCommandRejectsOutputFlags(t *testing.T) {
 	e := newEvalEnv(t, "")
 	for _, flag := range []string{"--json", "--explain", "--explain=false"} {
-		code, out, errOut := e.runCmd(runExplain, "--cmd", "ls", flag)
+		code, out, errOut := e.runCmd(RunExplain, "--cmd", "ls", flag)
 		if code != 2 || out != "" || !strings.HasPrefix(errOut, "jev-guard explain: usage error: explain always prints") {
 			t.Errorf("%s: code=%d stdout=%q stderr=%q", flag, code, out, errOut)
 		}
