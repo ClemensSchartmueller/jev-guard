@@ -82,9 +82,13 @@ func dropDriveSlash(p string) (string, bool) {
 
 // hasUnverifiableTarget reports whether the call names a target that LocalTargetPaths rejects.
 func hasUnverifiableTarget(call *harness.NormalizedToolCall) bool {
-	if call == nil || call.TargetPath == "" {
+	if call == nil {
 		return false
 	}
-	_, ok := LocalTargetPaths(call.TargetPath)
-	return !ok
+	for _, target := range call.Targets() {
+		if _, ok := LocalTargetPaths(target); !ok {
+			return true
+		}
+	}
+	return false
 }
