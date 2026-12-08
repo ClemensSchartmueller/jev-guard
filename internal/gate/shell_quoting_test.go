@@ -100,6 +100,8 @@ func TestSubstitutionInsideDoubleQuotes(t *testing.T) {
 		{"substitution", "echo \"x'$(jev-guard ingest)'\"", harness.DecisionDeny, "fastpath_self_invocation"},
 		{"backticks", "echo \"x'`jev-guard ingest`'\"", harness.DecisionDeny, "fastpath_self_invocation"},
 		{"hook config", "echo \"x'$(rm .claude/settings.json)'\"", harness.DecisionAsk, "fastpath_hook_config"},
+		{"escaped quote in an ANSI-C string", "echo $'\\'' \"$(jev-guard ingest)\" $'\\''", harness.DecisionDeny, "fastpath_self_invocation"},
+		{"hook config after an ANSI-C string", "echo $'\\'' \"$(rm .claude/settings.json)\" $'\\''", harness.DecisionAsk, "fastpath_hook_config"},
 		{"quoted parenthesis inside a substitution", "echo $(echo ')') $(jev-guard ingest) \"'\"", harness.DecisionDeny, "fastpath_self_invocation"},
 	} {
 		for _, h := range []string{"Bash", "PowerShell", "Codex"} {

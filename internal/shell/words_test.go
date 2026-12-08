@@ -220,6 +220,10 @@ func TestCommandSubstitutionsInDoubleQuotes(t *testing.T) {
 		{`echo "\"'" '$(a)'`, nil},
 		{`echo $(echo ')') $(b) "'"`, []string{"echo ')'", "b"}},
 		{`echo $(echo "a)b")`, []string{`echo "a)b"`}},
+		{`echo $'\'' "$(a)" $'\''`, []string{"a"}},
+		{`echo $'\' $(a) '`, []string{"a"}},
+		{`echo \$'x\' $(a) '`, []string{"a"}},
+		{`echo $'$(a)'`, nil},
 	} {
 		if got := CommandSubstitutions(tc.input); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %q, want %q", tc.input, got, tc.want)
