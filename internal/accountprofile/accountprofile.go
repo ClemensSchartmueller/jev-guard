@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -65,12 +66,16 @@ func HomeDir() string {
 	if forbidden.Load() {
 		panic(fmt.Sprintf("accountprofile: %s resolved the real account profile in a test; use an explicit temp user config or trust registry path", caller()))
 	}
+	return osAccountHome()
+}
+
+var osAccountHome = sync.OnceValue(func() string {
 	home := accountHome()
 	if !filepath.IsAbs(home) {
 		return ""
 	}
 	return home
-}
+})
 
 // caller names HomeDir's caller and the function that called it, for example
 // "jev-guard/pkg/config.UserConfigPath, called from jev-guard/pkg/config.LoadConfig".

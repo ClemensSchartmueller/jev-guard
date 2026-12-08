@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -259,13 +260,15 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer boundary.BeginEvaluation()()
 
 	cfg := evalLoadConfig(call)
+	e := &fastpath.Evaluation{Paths: new(boundary.PathLookups)}
+	tampering := e.CheckAntiTampering(call)
 	intent := applyEvalIntent(call, cfg, o.intent)
 	var trace *gateTrace
-	// Anti-tampering outranks the aborted-session hold, as in the hook (gateHold).
-	if intent.Aborted && !fastpath.IsTamperingDenial(fastpath.CheckAntiTampering(call)) {
+	// Anti-tampering outranks the aborted-session hold, as in the hook.
+	if intent.Aborted && !fastpath.IsTamperingDenial(tampering) {
 		trace = &gateTrace{Final: applyAuditMode(abortedSessionResult(), cfg.Mode)}
 	} else {
-		trace = traceGateEvaluation(call, cfg, o.offline)
+		trace = traceAfterTampering(context.Background(), call, cfg, o.offline, tampering, e)
 	}
 	rep := buildEvalReport(call, cfg, trace, o.offline)
 	rep.Intent, rep.IntentApplied, rep.IntentNote = o.intent, intent.Applied, intent.Note

@@ -682,6 +682,12 @@ func CanonicalJevguardDir() (string, error) {
 // are resolved, and an error matching boundary.ErrResolutionLimit, with false, when the path
 // could not be resolved within a resolution limit. The caller decides how to fail closed.
 func IsJevguardPathIn(home, targetPath string) (bool, error) {
+	return IsJevguardPathInWithLookups(home, targetPath, nil)
+}
+
+// IsJevguardPathInWithLookups shares missing leaf lookups with the other checks
+// in the invocation.
+func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.PathLookups) (bool, error) {
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {
 		return false, nil
@@ -705,7 +711,7 @@ func IsJevguardPathIn(home, targetPath string) (bool, error) {
 	// CanonicalizePath makes a relative path absolute itself, keeping its ".." components
 	// for the walk to apply after the symlinks before them, as the OS does.
 	absTarget := trimmed
-	canonTarget, err := boundary.CanonicalizePath(absTarget)
+	canonTarget, err := lookups.CanonicalizePath(absTarget)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return false, err
 	}
