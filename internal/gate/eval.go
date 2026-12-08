@@ -1,4 +1,4 @@
-package main
+package gate
 
 import (
 	"encoding/json"
@@ -192,9 +192,9 @@ func synthesizePayload(o *evalOptions, cwd string) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
-// runEval implements `jev-guard eval`. It never writes session state or audit entries.
+// RunEval implements `jev-guard eval`. It never writes session state or audit entries.
 // It returns 0 whenever evaluation succeeded (regardless of decision) and 2 on usage errors.
-func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	o, err := parseEvalArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "jev-guard eval: %v\n", err)
@@ -204,8 +204,8 @@ func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return evaluate(o, stdin, stdout, stderr)
 }
 
-// runExplain implements `jev-guard explain`, shorthand for `jev-guard eval --explain`.
-func runExplain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// RunExplain implements `jev-guard explain`, shorthand for `jev-guard eval --explain`.
+func RunExplain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	o, err := parseEvalArgs(args)
 	for _, a := range args {
 		if name, _, _ := strings.Cut(a, "="); err == nil && (name == "--json" || name == "--explain") {

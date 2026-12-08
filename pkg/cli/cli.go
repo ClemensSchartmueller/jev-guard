@@ -39,7 +39,7 @@ type Runner struct {
 	Stderr     io.Writer
 	Stdin      io.Reader
 	IsTerminal func() bool
-	// Eval implements the eval subcommand; it lives in package main because it reuses the gate pipeline.
+	// Eval implements the eval subcommand; it is provided by internal/gate (wired in main) because it reuses the gate pipeline.
 	Eval func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	// Explain implements the explain subcommand (shorthand for eval --explain).
 	Explain func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
