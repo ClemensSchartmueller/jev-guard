@@ -964,7 +964,7 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 	case "view_file":
 		return harness.HasSingleTargetArg(call, "AbsolutePath")
 	case "read_file", "readlocalfile":
-		return harness.HasSingleTargetArg(call, "file_path", "path")
+		return harness.HasSingleTargetArg(call, "file_path", "path", "Path")
 	case "read_resource":
 		return harness.HasSingleTargetArg(call, "Uri", "uri")
 	default:
