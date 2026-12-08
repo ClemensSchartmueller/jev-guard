@@ -117,8 +117,14 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 		reader.TooDeep = true
 		return nil
 	}
-	command = shell.MaskComments(command, powerShell || !strictPOSIX, !powerShell && !strictPOSIX)
 	var targets []string
+	if !strictPOSIX {
+		// The scanners below know only ASCII quoting; also read the quoting only PowerShell has.
+		if respelled := shell.PowerShellSpelling(command); respelled != command {
+			targets = append(targets, hookCommandTargetsMode(respelled, dirs, reader, depth, inheritedGlob, powerShell, strictPOSIX)...)
+		}
+	}
+	command = shell.MaskComments(command, powerShell || !strictPOSIX, !powerShell && !strictPOSIX)
 	if hookHasBackslash(command) {
 		targets = append(targets, hookCommandTargetsMode(hookPowerShellPaths(command), dirs, reader, depth, inheritedGlob, powerShell, strictPOSIX)...)
 	}

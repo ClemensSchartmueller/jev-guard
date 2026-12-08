@@ -13,15 +13,6 @@ var patchFileMarkers = []string{"*** Add File: ", "*** Delete File: ", "*** Upda
 
 var patchDelimiter = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
-// powerShellQuoteChars are the typographic characters PowerShell treats as
-// single (U+2018, U+2019, U+201A, U+201B) or double (U+201C, U+201D, U+201E) quotes.
-const powerShellQuoteChars = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
-
-var powerShellQuotes = strings.NewReplacer(
-	"\u2018", "'", "\u2019", "'", "\u201a", "'", "\u201b", "'",
-	"\u201c", `"`, "\u201d", `"`, "\u201e", `"`,
-)
-
 func toolPatchTargets(h HarnessType, tool string, args map[string]interface{}, command string) ([]string, bool) {
 	if strings.EqualFold(tool, "apply_patch") {
 		var targets []string
@@ -68,10 +59,8 @@ func invokesShellPatch(command string, bash bool) bool {
 		}
 		found = name == "apply_patch" || name == "applypatch"
 	}
+	// VisitInvocations also reads PowerShell's own quoting where PowerShell may run the text.
 	reader.VisitInvocations(command, 0, bash, visit)
-	if !found && !bash && reader.Incomplete() == "" && strings.ContainsAny(command, powerShellQuoteChars) {
-		reader.VisitInvocations(powerShellQuotes.Replace(command), 0, false, visit)
-	}
 	return found || reader.Incomplete() != ""
 }
 
@@ -88,7 +77,7 @@ func bareShellPatch(command string, bash bool) (string, bool) {
 		return "", false
 	}
 	// PowerShell recognizes typographic quotes as shell syntax.
-	if !bash && strings.ContainsAny(command, powerShellQuoteChars) {
+	if !bash && strings.ContainsAny(command, shell.PowerShellQuoteChars) {
 		return "", false
 	}
 	arg := strings.TrimLeft(suffix, " \t")
