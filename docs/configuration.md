@@ -104,7 +104,7 @@ The default `model` is `jev-latest`, a floating alias: TypeSafe moves it to newe
 }
 ```
 
-A pinned version gives deterministic evaluation behavior and provenance, but TypeSafe retires old versions after a deprecation window. Once a pinned version is retired, every call the fast path cannot decide fails safe to confirmation until you change `model`. Run `jev-guard doctor` after pinning and from time to time: it labels the model as floating or pinned and checks that TypeSafe still offers it (see [Setup and diagnostics](cli.md#setup-and-diagnostics)).
+A pinned version tells you which model version was asked to evaluate each call (provenance). TypeSafe retires old versions after a deprecation window. Once a pinned version is retired, every call the fast path cannot decide fails safe to confirmation until you change `model`. Run `jev-guard doctor` after pinning and from time to time: it labels the model as floating or pinned and checks it against TypeSafe's model listing. That listing currently names aliases only, so a pinned version it does not list is reported as `[WARN]` (not verified) rather than `[FAIL]` (see [Setup and diagnostics](cli.md#setup-and-diagnostics)).
 
 `model` can be set only in the user config. No environment variable sets it, and project configs, trusted or not, cannot change it.
 

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,11 +587,20 @@ func modelsURL(baseURL string) string {
 		return ""
 	}
 	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || !strings.HasSuffix(u.Path, "/v1/systemone") {
+	if err != nil {
 		return ""
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/systemone") + "/models"
-	u.RawPath = ""
+	// Work on the escaped path so an encoded prefix such as %2F is kept as sent.
+	escaped := u.EscapedPath()
+	if !strings.HasSuffix(escaped, "/v1/systemone") {
+		return ""
+	}
+	escaped = strings.TrimSuffix(escaped, "/systemone") + "/models"
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return ""
+	}
+	u.Path, u.RawPath = path, escaped
 	return u.String()
 }
 
@@ -603,20 +614,35 @@ func (r *Runner) probeModel(cfg *config.Config, model, baseURL string, offline b
 		return doctorOK, "; availability not checked (--offline)"
 	case cfg.APIKey == "":
 		return doctorOK, "; availability not checked (no API key)"
+	case cfg.BaseURLRejected:
+		return doctorOK, "; availability not checked (user config base_url was rejected)"
 	default:
 		if target = modelsURL(baseURL); target == "" {
 			return doctorOK, "; availability not checked (base_url is not a validated /v1/systemone endpoint)"
 		}
 	}
-	client, _ := r.doctorClient(cfg)
-	req, err := http.NewRequest(http.MethodGet, target, nil)
+	// The request goes straight to the transport, so no redirect is followed
+	// or parsed: a redirect, malformed or not, is reported by its status.
+	client, timeout := r.doctorClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return doctorWarn, fmt.Sprintf("; could not check availability at %s", target)
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	resp, err := client.Do(req)
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		return doctorWarn, fmt.Sprintf("; could not check availability at %s: %s", target, doctorTransportFailure(err))
+		// Error text can carry server-controlled data, so only a fixed message is printed.
+		failure := "request failed"
+		if ctx.Err() != nil {
+			failure = "timed out"
+		}
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: %s", target, failure)
 	}
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
@@ -630,25 +656,25 @@ func (r *Runner) probeModel(cfg *config.Config, model, baseURL string, offline b
 	case len(body) > maxModelsResponseBytes:
 		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response larger than 1 MiB", target)
 	}
-	var listing struct {
-		Models []struct {
-			Name string `json:"name"`
-		} `json:"models"`
-	}
-	if json.Unmarshal(body, &listing) != nil {
+	listed, ok := parseModelListing(body)
+	if !ok {
 		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response is not a model list", target)
 	}
 	var names []string
 	hidden := 0
-	for _, m := range listing.Models {
-		if m.Name == model {
+	for _, name := range listed {
+		if name == model {
 			return doctorOK, "; available at " + target
 		}
-		if listedModelPattern.MatchString(m.Name) && len(names) < maxListedModels {
-			names = append(names, m.Name)
+		if listedModelPattern.MatchString(name) && !strings.Contains(name, cfg.APIKey) && len(names) < maxListedModels {
+			names = append(names, name)
 		} else {
 			hidden++
 		}
+	}
+	if modelPinning(model) == "pinned version" {
+		// The provider accepts versioned IDs that its listing omits.
+		return doctorWarn, fmt.Sprintf("; not listed by %s; could not verify (the listing may name aliases only)", target)
 	}
 	available := "none"
 	if len(names) > 0 {
@@ -660,15 +686,26 @@ func (r *Runner) probeModel(cfg *config.Config, model, baseURL string, offline b
 	return doctorFail, fmt.Sprintf("; not offered by %s; available: %s", target, available)
 }
 
-// doctorTransportFailure describes a failed request without the request URL,
-// which the caller already prints.
-func doctorTransportFailure(err error) string {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		if urlErr.Timeout() {
-			return "timed out"
-		}
-		return urlErr.Err.Error()
+// parseModelListing reads a {"models":[{"name":"..."}]} listing. It reports
+// false unless the response has a models array whose entries all carry a
+// string name; an explicit empty array is a valid, empty listing.
+func parseModelListing(body []byte) ([]string, bool) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return nil, false
 	}
-	return err.Error()
+	var entries []map[string]json.RawMessage
+	if json.Unmarshal(top["models"], &entries) != nil || entries == nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		raw := bytes.TrimSpace(entry["name"])
+		var name string
+		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &name) != nil {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return names, true
 }

@@ -48,11 +48,12 @@ Without `--agent`, `init` prints the agents it detected. With `--scope user`, it
 The `Model:` line names the configured model and whether it is a floating alias (`jev-latest`, `jev-preview`) or a pinned version (any other name, such as `jev-1.14.0`). Without `--offline`, with an API key configured, and with a `base_url` that passes endpoint validation and ends in `/v1/systemone`, `doctor` also sends `GET /v1/models` to the same host (for example `https://api.typesafe.ai/v1/models`) with the API key, to check that the model is offered:
 
 - `[OK]` when the model is listed.
-- `[FAIL]` when the listing does not include it, for example a mistyped or retired version, and the names it does include. With that model, every call the fast path cannot decide would fail safe to confirmation.
+- `[FAIL]` when a floating alias is not listed, for example a mistyped alias, and the names the listing does include. With that model, every call the fast path cannot decide would fail safe to confirmation.
+- `[WARN]` when a pinned version is not listed. TypeSafe's listing currently names aliases only and accepts versioned IDs whether or not they are listed, so `doctor` cannot verify the version this way.
 - `[FAIL]` when the endpoint rejects the API key (HTTP 401 or 403).
-- `[WARN]` for any other HTTP status, a network error or timeout, a response that is not a model list, or one larger than 1 MiB.
+- `[WARN]` for any other HTTP status (including a redirect), a network error or timeout, a response that is not a model list (a `models` array of entries with string `name`s), or one larger than 1 MiB.
 
-The request uses the same isolated transport and timeout as the network check and does not follow redirects. Errors report the HTTP status only; the response body and the API key are never printed. When any condition above is not met, `doctor` skips the request and reports `[OK]` with the floating or pinned label and the reason the check was skipped. Feature flags are reported on a separate `Features:` line.
+The request uses the same isolated transport and timeout as the network check and does not follow redirects. Errors report the HTTP status or a fixed message only; the response body, transport error text, and the API key are never printed, and listed names that contain the API key are not shown. When any condition above is not met, or the user config's `base_url` was rejected (so the API key is not sent to the default endpoint instead), `doctor` skips the request and reports `[OK]` with the floating or pinned label and the reason the check was skipped. Feature flags are reported on a separate `Features:` line.
 
 On Unix, `doctor` opens an existing audit log to verify it is writable and removes permission bits outside `0600`. An audit log that is a link, or has more than one hard link, is reported as `[FAIL]`; so is a log on a filesystem that reports an unusual link count.
 

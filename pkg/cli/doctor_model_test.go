@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 
 	"jev-guard/pkg/config"
@@ -83,17 +87,42 @@ func TestDoctorModelListedIsOK(t *testing.T) {
 	}
 }
 
-func TestDoctorModelMissingFailsAndListsAvailable(t *testing.T) {
+func TestDoctorModelUnlistedAliasFailsAndListsAvailable(t *testing.T) {
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"jev-1.15.0"},{"name":"line\nbreak"}]}`))
 	})
-	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-1.14.0"), t.TempDir(), t.TempDir(), false)
-	want := "[FAIL] Model: jev-1.14.0 (pinned version); not offered by " + srv.URL + "/v1/models; available: jev-latest, jev-1.15.0 (and 1 more not shown)"
+	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-preview"), t.TempDir(), t.TempDir(), false)
+	want := "[FAIL] Model: jev-preview (floating alias); not offered by " + srv.URL + "/v1/models; available: jev-latest, jev-1.15.0 (and 1 more not shown)"
 	if line := modelLine(out); line != want {
 		t.Fatalf("model line\n got %q\nwant %q", line, want)
 	}
 	if code != 1 {
 		t.Fatalf("exit %d, want 1", code)
+	}
+}
+
+// The provider's listing currently names aliases only and accepts versioned
+// IDs whether or not they are listed, so an unlisted pinned version is unverified.
+func TestDoctorModelUnlistedPinnedVersionWarns(t *testing.T) {
+	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"jev-preview"}]}`))
+	})
+	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-1.14.0"), t.TempDir(), t.TempDir(), false)
+	want := "[WARN] Model: jev-1.14.0 (pinned version); not listed by " + srv.URL + "/v1/models; could not verify"
+	if line := modelLine(out); !strings.HasPrefix(line, want) {
+		t.Fatalf("model line\n got %q\nwant prefix %q", line, want)
+	}
+	if code != 0 {
+		t.Fatalf("exit %d, want 0:\n%s", code, out)
+	}
+}
+
+func TestDoctorModelEmptyListing(t *testing.T) {
+	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"models":[]}`)) })
+	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-latest"), t.TempDir(), t.TempDir(), false)
+	want := "[FAIL] Model: jev-latest (floating alias); not offered by " + srv.URL + "/v1/models; available: none"
+	if line := modelLine(out); line != want || code != 1 {
+		t.Fatalf("exit %d, model line\n got %q\nwant %q", code, line, want)
 	}
 }
 
@@ -133,8 +162,15 @@ func TestDoctorModelProbeStatusErrors(t *testing.T) {
 
 func TestDoctorModelProbeUnreadableResponseWarns(t *testing.T) {
 	for name, body := range map[string]string{
-		"not json":   "upstream-detail-text",
-		"wrong type": `{"models":"upstream-detail-text"}`,
+		"not json":        "upstream-detail-text",
+		"wrong type":      `{"models":"upstream-detail-text"}`,
+		"no models array": `{"status":"upstream-detail-text"}`,
+		"null models":     `{"models":null}`,
+		"numeric name":    `{"models":[{"name":7}]}`,
+		"null name":       `{"models":[{"name":null}]}`,
+		"missing name":    `{"models":[{"description":"upstream-detail-text"}]}`,
+		"non-object":      `{"models":["upstream-detail-text"]}`,
+		"top-level array": `[{"name":"jev-latest"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) })
@@ -149,24 +185,91 @@ func TestDoctorModelProbeUnreadableResponseWarns(t *testing.T) {
 	}
 }
 
+// roundTripFunc lets a test stand in for the network.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func okResponse(req *http.Request, body io.Reader) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: req}
+}
+
 func TestDoctorModelProbeNetworkErrorWarns(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	base := srv.URL + "/v1/systemone"
-	srv.Close()
-	out, _ := doctorRun(t, &Runner{}, modelsConfig(t, base, "jev-latest"), t.TempDir(), t.TempDir(), false)
-	if line := modelLine(out); !strings.HasPrefix(line, "[WARN] Model: jev-latest (floating alias); could not check availability at "+strings.TrimSuffix(base, "systemone")+"models: ") {
-		t.Fatalf("model line %q", line)
+	const base = "https://api.example.test/v1/systemone"
+	runner := &Runner{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/models" {
+			return nil, errors.New("dial failed: upstream-detail-text sk-modelprobe")
+		}
+		return okResponse(req, strings.NewReader("")), nil
+	})}}
+	out, code := doctorRun(t, runner, modelsConfig(t, base, "jev-latest"), t.TempDir(), t.TempDir(), false)
+	want := "[WARN] Model: jev-latest (floating alias); could not check availability at https://api.example.test/v1/models: request failed"
+	if line := modelLine(out); line != want {
+		t.Fatalf("model line\n got %q\nwant %q", line, want)
+	}
+	if strings.Contains(out, "upstream-detail-text") || strings.Contains(out, "modelprobe") {
+		t.Fatalf("transport error text echoed:\n%s", out)
+	}
+	if code != 0 {
+		t.Fatalf("exit %d, want 0:\n%s", code, out)
 	}
 }
 
-func TestDoctorModelProbeResponseCap(t *testing.T) {
+func TestDoctorModelProbeMalformedRedirectReportsStatus(t *testing.T) {
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		padding := strings.Repeat("x", 1<<20)
-		w.Write([]byte(`{"models":[{"name":"jev-latest"}],"padding":"` + padding + `"}`))
+		w.Header().Set("Location", "http://[sk-modelprobe")
+		w.WriteHeader(http.StatusFound)
 	})
 	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-latest"), t.TempDir(), t.TempDir(), false)
-	if line := modelLine(out); line != "[WARN] Model: jev-latest (floating alias); could not check availability at "+srv.URL+"/v1/models: response larger than 1 MiB" {
+	if line := modelLine(out); line != "[WARN] Model: jev-latest (floating alias); could not check availability at "+srv.URL+"/v1/models (HTTP 302)" {
 		t.Fatalf("model line %q", line)
+	}
+	if strings.Contains(out, "modelprobe") || code != 0 {
+		t.Fatalf("exit %d, redirect target echoed:\n%s", code, out)
+	}
+}
+
+func TestDoctorModelProbeHidesNamesContainingAPIKey(t *testing.T) {
+	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"echo-sk-modelprobe"}]}`))
+	})
+	out, _ := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-preview"), t.TempDir(), t.TempDir(), false)
+	if line := modelLine(out); !strings.HasSuffix(line, "available: jev-latest (and 1 more not shown)") {
+		t.Fatalf("model line %q", line)
+	}
+	if strings.Contains(out, "modelprobe") {
+		t.Fatalf("API key echoed:\n%s", out)
+	}
+}
+
+// countingBody is an endless JSON-looking body that records how much was read.
+type countingBody struct{ read int }
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	b.read += len(p)
+	return len(p), nil
+}
+
+func (b *countingBody) Close() error { return nil }
+
+func TestDoctorModelProbeResponseCap(t *testing.T) {
+	const base = "https://api.example.test/v1/systemone"
+	body := &countingBody{}
+	runner := &Runner{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/models" {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body, Request: req}, nil
+		}
+		return okResponse(req, strings.NewReader("")), nil
+	})}}
+	out, code := doctorRun(t, runner, modelsConfig(t, base, "jev-latest"), t.TempDir(), t.TempDir(), false)
+	if line := modelLine(out); line != "[WARN] Model: jev-latest (floating alias); could not check availability at https://api.example.test/v1/models: response larger than 1 MiB" {
+		t.Fatalf("model line %q", line)
+	}
+	if body.read > 1<<20+1 {
+		t.Fatalf("read %d bytes, want at most 1 MiB + 1", body.read)
 	}
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -227,5 +330,51 @@ func TestDoctorModelProbeGating(t *testing.T) {
 				t.Fatalf("model line\n got %q\nwant %q", line, want)
 			}
 		})
+	}
+}
+
+func TestDoctorModelProbeKeepsEscapedPathPrefix(t *testing.T) {
+	var probed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "" {
+			probed = append(probed, req.URL.EscapedPath())
+			w.Write([]byte(`{"models":[{"name":"jev-latest"}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	out, _ := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/tenant%2Fa/v1/systemone", "jev-latest"), t.TempDir(), t.TempDir(), false)
+	if len(probed) != 1 || probed[0] != "/tenant%2Fa/v1/models" {
+		t.Fatalf("probed %q, want [/tenant%%2Fa/v1/models]", probed)
+	}
+	if line := modelLine(out); line != "[OK]   Model: jev-latest (floating alias); available at "+srv.URL+"/tenant%2Fa/v1/models" {
+		t.Fatalf("model line %q", line)
+	}
+}
+
+// A user base_url that fails validation is dropped by the loader while its API
+// key is kept; doctor must not then send that key to the default endpoint.
+func TestDoctorModelProbeSkippedWhenUserBaseURLRejected(t *testing.T) {
+	dir := t.TempDir()
+	userPath := filepath.Join(dir, ".jevguard.json")
+	if err := os.WriteFile(userPath, []byte(`{"api_key":"sk-modelprobe","base_url":"http://example.invalid/v1/systemone"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.LoadConfigWithPaths(nil, userPath, filepath.Join(dir, "trust.json"))
+	if cfg.APIKey != "sk-modelprobe" {
+		t.Fatalf("setup: API key not loaded: %q", cfg.APIKey)
+	}
+	var authenticated []string
+	runner := &Runner{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "" || req.URL.Path == "/v1/models" {
+			authenticated = append(authenticated, req.URL.String())
+		}
+		return okResponse(req, strings.NewReader("")), nil
+	})}}
+	out, _ := doctorRun(t, runner, cfg, t.TempDir(), t.TempDir(), false)
+	if len(authenticated) != 0 {
+		t.Fatalf("API key sent despite rejected base_url: %q", authenticated)
+	}
+	if line, want := modelLine(out), "[OK]   Model: jev-latest (floating alias); availability not checked (user config base_url was rejected)"; line != want {
+		t.Fatalf("model line\n got %q\nwant %q", line, want)
 	}
 }
