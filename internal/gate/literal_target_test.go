@@ -2,6 +2,7 @@ package gate
 
 import (
 	"encoding/json"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,7 +17,7 @@ import (
 // a dummy key and a dummy plain file.
 func literalTargetTree(t *testing.T) (ws, key, plain string) {
 	t.Helper()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

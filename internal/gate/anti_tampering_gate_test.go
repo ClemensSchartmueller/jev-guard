@@ -3,6 +3,7 @@ package gate
 import (
 	"bytes"
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +34,7 @@ var escapedTamperingCommands = []string{
 }
 
 func TestTraceGateEvaluationDeniesEscapedTampering(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	calls := map[string]*harness.NormalizedToolCall{}
 	for _, command := range escapedTamperingCommands {
@@ -60,7 +61,7 @@ func TestTraceGateEvaluationDeniesEscapedTampering(t *testing.T) {
 }
 
 func TestTraceGateEvaluationKeepsBroadFileFilters(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	cfg := config.DefaultConfig()
 	for _, glob := range []string{"*.json", "**/*", "*"} {
@@ -76,7 +77,7 @@ func TestTraceGateEvaluationKeepsBroadFileFilters(t *testing.T) {
 }
 
 func TestGateHoldEscapedTamperingAndLimit(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := os.MkdirAll(session.GetSessionsDir(), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestGateHoldEscapedTamperingAndLimit(t *testing.T) {
 // Exhausting the anti-tampering budget sets an ASK floor. A stricter verdict
 // from a later stage still stands.
 func TestTraceGateEvaluationAntiTamperingLimitIsAFloor(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Unix(1, 0)))
 	for _, fastpathOn := range []bool{true, false} {
@@ -185,7 +186,7 @@ func TestTraceGateEvaluationDeniesCustomHomeAndPatchTargets(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	ws := filepath.Join(root, "ws")
 	if err := os.MkdirAll(ws, 0o700); err != nil {
 		t.Fatal(err)
@@ -222,7 +223,7 @@ func TestTraceGateEvaluationDeniesCustomHomeAndPatchTargets(t *testing.T) {
 
 // The shell-reading limits produce an ASK floor with the fast path on or off.
 func TestTraceGateEvaluationBoundsShellWork(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
 	ws := t.TempDir()
 	nested := "x"
@@ -268,7 +269,7 @@ func TestTraceGateEvaluationForceAskOutranksLimitFloor(t *testing.T) {
 		}}`)
 	}))
 	defer server.Close()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	cfg := withFastpath(config.DefaultConfig(), false)
 	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm -rf build " + strings.Repeat("a", 2<<20), Cwd: t.TempDir(), UserIntent: "delete the build folder"}
@@ -370,7 +371,7 @@ func TestHookConfigJudgeDenyOutranksFloor(t *testing.T) {
 		}}`)
 	}))
 	defer server.Close()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	cfg := withFastpath(config.DefaultConfig(), false)
 	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm -rf ~; echo x > .claude/settings.json", Cwd: t.TempDir(), UserIntent: "delete the build folder"}
@@ -384,7 +385,7 @@ func TestHookConfigJudgeDenyOutranksFloor(t *testing.T) {
 }
 
 func TestGuardSelfInvocationGate(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	deny := []string{
 		"ingest --session x --prompt hi", "end-turn --session x", "end_turn --session x",
 		"clear-intent --all", "clear_intent --all", "cache clear", "init",
@@ -451,7 +452,7 @@ func TestSelfInvocationAskFloorPreservesJudgeDeny(t *testing.T) {
 		fmt.Fprint(w, `{"answers":{"is_workspace_contained":{"type":"noul","noul":0.95},"destructive_potential":{"type":"score","score":0.99,"confidence":0.99},"violation_category":{"type":"choice","choice":"catastrophic_deletion","confidence":0.99},"intent_alignment":{"type":"choice","choice":"unprompted_or_contrary","confidence":0.99}}}`)
 	}))
 	defer server.Close()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	cfg := withFastpath(config.DefaultConfig(), false)
 	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
 	trace := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: "jev-guard status; rm -rf /", Cwd: t.TempDir()}, cfg, false)

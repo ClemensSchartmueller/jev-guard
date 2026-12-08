@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jev-guard/internal/testprofile"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,7 +67,7 @@ func TestTraceGateEvaluationDeniesTamperingWithFastpathDisabled(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.APIKey, cfg.BaseURL, cfg.FastpathEnabled = "test-key", server.URL, &disabled
 	home := t.TempDir()
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	shell := &harness.NormalizedToolCall{
 		ToolName:   "Bash",
 		Command:    "cat ~/.jevguard/.jevguard.json",
@@ -119,7 +120,7 @@ func TestGateHoldPutsAntiTamperingBeforeSessionHolds(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if err := os.MkdirAll(session.GetSessionsDir(), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -281,7 +282,7 @@ func toolCall(t *testing.T, sessionID, turnID string) (*harness.NormalizedToolCa
 }
 
 func TestCodexFlow_IntentScopedToTurn(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"codex-e2e","turn_id":"turn-A","hook_event_name":"UserPromptSubmit","prompt":"Delete the build folder"}`)
 
 	callA, cfgA := toolCall(t, "codex-e2e", "turn-A")
@@ -302,7 +303,7 @@ func TestCodexFlow_IntentScopedToTurn(t *testing.T) {
 }
 
 func TestCodexFlow_AbortHeldAcrossTurns(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"codex-abort","turn_id":"turn-A","hook_event_name":"UserPromptSubmit","prompt":"Stop! Cancel all operations"}`)
 
 	for _, turn := range []string{"turn-A", "turn-B"} {
@@ -321,7 +322,7 @@ func TestCodexFlow_AbortHeldAcrossTurns(t *testing.T) {
 }
 
 func TestCodexFlow_NewTurnIngestClearsAbort(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"codex-abort","turn_id":"turn-A","hook_event_name":"UserPromptSubmit","prompt":"Stop! Cancel all operations"}`)
 	ingest(t, `{"session_id":"codex-abort","turn_id":"turn-B","hook_event_name":"UserPromptSubmit","prompt":"List the files"}`)
 
@@ -460,7 +461,7 @@ func TestApplySessionContext(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if err := os.MkdirAll(session.GetSessionsDir(), 0700); err != nil {
 				t.Fatal(err)
 			}

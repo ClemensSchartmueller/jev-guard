@@ -269,13 +269,16 @@ func userConfigPathForHome(home string) string {
 	return filepath.Join(home, ".jevguard", ".jevguard.json")
 }
 
+// ErrAccountHomeUnavailable means the OS account has no resolvable home directory.
+var ErrAccountHomeUnavailable = errors.New("OS account home unavailable")
+
 // EnsureUserConfig creates the user-owned configuration on first launch.
 // Existing files are checked but never changed, including files created by a
 // concurrent launch. An invalid or unsafe path stops startup.
 func EnsureUserConfig() error {
 	path := UserConfigPath()
 	if path == "" {
-		return fmt.Errorf("system user home directory is unavailable")
+		return ErrAccountHomeUnavailable
 	}
 	return ensureUserConfigAt(path)
 }

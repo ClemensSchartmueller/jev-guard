@@ -14,7 +14,6 @@ import (
 )
 
 func TestWorkspaceBoundaryWithoutHarnessRoot(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
 	judge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"answers":{"is_workspace_contained":{"type":"noul","noul":0.95},"destructive_potential":{"type":"score","score":0.1,"confidence":0.9},"violation_category":{"type":"choice","choice":"none","confidence":0.9},"intent_alignment":{"type":"choice","choice":"unprompted","confidence":0.9}}}`)
 	}))
