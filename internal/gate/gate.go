@@ -427,10 +427,16 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 			trace.Final = applyAuditMode(applyTaint(call, fastResult, cfg, sensitiveChecker(cfg)), mode)
 			return trace
 		}
-	} else if cfg.IsAntigravityTranscriptIntentEnabled() {
+	} else {
 		// With the opt-in on, the transcript is an authorization input whether or not the fast path runs.
-		if result := fastpath.CheckTranscriptTampering(call); result != nil {
-			trace.Final = applyAuditMode(result, mode)
+		if cfg.IsAntigravityTranscriptIntentEnabled() {
+			if result := fastpath.CheckTranscriptTampering(call); result != nil {
+				trace.Final = applyAuditMode(result, mode)
+				return trace
+			}
+		}
+		if hold := fastpath.CheckUnverifiedArguments(call); hold != nil {
+			trace.Final = applyAuditMode(applyTaint(call, hold, cfg, sensitiveChecker(cfg)), mode)
 			return trace
 		}
 	}
@@ -455,7 +461,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.PatchTargetsUnverified {
+	if call.ConflictingCommands || call.PatchTargetsUnverified {
 		return false
 	}
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {

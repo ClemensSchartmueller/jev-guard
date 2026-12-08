@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/hookconfig"
@@ -36,11 +37,11 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 	}
 	targets := append(call.Targets(), hookConfigPathArgs(call.RawArgs)...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
-		if len(text) <= maxGuardCommandBytes {
+		if len(text) <= shell.MaxCommandBytes {
 			targets = append(targets, harness.PatchFileTargets(text)...)
 		}
 	}
-	reader := newShellReader()
+	reader := shell.NewReader()
 	var commands []string
 	commands = append(commands, call.Command)
 	for _, key := range commandArgKeys {
@@ -49,13 +50,13 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 		} else {
 			words := stringValues(call.RawArgs[key])
 			commands = append(commands, strings.Join(words, " "))
-			commands = append(commands, reader.commandPayloads(words)...)
+			commands = append(commands, reader.CommandPayloads(words)...)
 		}
 	}
 	for _, command := range commands {
 		targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, strings.EqualFold(call.ToolName, "PowerShell"), call.ToolName == "Bash")...)
 	}
-	if reader.incomplete() != "" {
+	if reader.Incomplete() != "" {
 		return hookConfigLimit()
 	}
 	roots := hookConfigRoots(dirs)

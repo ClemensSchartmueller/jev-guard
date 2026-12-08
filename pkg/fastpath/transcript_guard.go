@@ -9,19 +9,19 @@ import (
 	"runtime"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/harness"
 )
 
 // The guard's work budget, per tool call. It is sized so a call that fits finishes well under
 // a second. A call over budget gets an explicit ASK, which audit mode reports like any verdict.
 const (
-	maxGuardCommandBytes = 2 << 20 // of one command
-	maxGuardPathBytes    = 1 << 20 // of one path input
-	maxGuardWords        = 50_000  // distinct words and word parts of all commands in a call
-	maxGuardComponents   = 1_000_000
-	maxGuardLookups      = 60_000 // filesystem calls, which are the slow part on Windows
-	maxSymlinkHops       = 64     // per path; a chain this long fails in the OS too
-	maxGuardHops         = 10_000
+	maxGuardPathBytes  = 1 << 20 // of one path input
+	maxGuardWords      = 50_000  // distinct words and word parts of all commands in a call
+	maxGuardComponents = 1_000_000
+	maxGuardLookups    = 60_000 // filesystem calls, which are the slow part on Windows
+	maxSymlinkHops     = 64     // per path; a chain this long fails in the OS too
+	maxGuardHops       = 10_000
 )
 
 // maxPathLikeBytes is longer than any usable path, so a longer argument is treated as content.
@@ -139,7 +139,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	}
 
 	var words, textWords []string
-	reader := newShellReader()
+	reader := shell.NewReader()
 	seenCommands := map[string]bool{}
 	addCommand := func(command string) bool {
 		if command == "" || seenCommands[command] {
@@ -151,16 +151,16 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 		if namesTranscriptInText(command) {
 			return false
 		}
-		if len(command) > maxGuardCommandBytes {
+		if len(command) > shell.MaxCommandBytes {
 			g.exceed("a command")
 			return true
 		}
-		read, _ := reader.read(command, false)
+		read, _ := reader.Read(command, false)
 		words = append(words, read...)
 		// What a heredoc holds is data, so the spelled-out-name rule does not read it.
-		read, _ = reader.read(command, true)
+		read, _ = reader.Read(command, true)
 		textWords = append(textWords, read...)
-		if reader.exhausted {
+		if reader.Exhausted {
 			g.exceed("a command")
 		}
 		return true
@@ -182,18 +182,18 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 		for _, word := range list {
 			size += len(word)
 		}
-		if size > maxGuardCommandBytes {
+		if size > shell.MaxCommandBytes {
 			g.exceed("a command")
 			return ""
 		}
 		words = append(words, list...)
 		textWords = append(textWords, list...)
-		for _, payload := range reader.commandPayloads(list) {
+		for _, payload := range reader.CommandPayloads(list) {
 			if !addCommand(payload) {
 				return commandReason
 			}
 		}
-		if reader.exhausted {
+		if reader.Exhausted {
 			g.exceed("a command")
 		}
 	}
@@ -203,7 +203,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	// A command nested too deeply to read is reported after the words that were read, so a
 	// denial among them still wins.
 	defer func() {
-		if reader.tooDeep {
+		if reader.TooDeep {
 			g.exceed("a command nested too deeply")
 		}
 	}()
