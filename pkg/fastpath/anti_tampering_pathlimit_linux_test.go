@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ func TestCheckAntiTampering_WholePathLimitKeepsFloor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "state"), []byte("protected"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 
 	// Build a directory whose absolute path is 4,094 bytes, so deep+"/x" is 4,096.
 	base := filepath.Join(root, "d")

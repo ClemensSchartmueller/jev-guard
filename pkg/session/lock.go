@@ -32,7 +32,11 @@ var (
 // sessionLockPath is the lock file guarding a session's read-modify-write.
 // It does not end in ".json", so session scans ignore it.
 func sessionLockPath(sessionID string) string {
-	return SessionFilePath(sessionID) + ".lock"
+	path := SessionFilePath(sessionID)
+	if path == "" {
+		return ""
+	}
+	return path + ".lock"
 }
 
 // withSessionLock runs fn while holding an exclusive OS advisory lock on the
@@ -88,6 +92,9 @@ type heldLock struct {
 // already holds (those releases always run and are not charged). A caller
 // passing step (the sweep) also never creates the sessions directory.
 func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, error) {
+	if path == "" {
+		return nil, errSessionStateUnavailable
+	}
 	if step == nil {
 		if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
 			return nil, fmt.Errorf("failed to create sessions directory: %w", err)

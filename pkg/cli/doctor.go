@@ -16,6 +16,7 @@ import (
 	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
+	"jev-guard/pkg/session"
 )
 
 const (
@@ -71,7 +72,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 	switch {
 	case path == "":
-		report(doctorFail, "User config: path unavailable")
+		report(doctorFail, "User config: %v", config.ErrAccountHomeUnavailable)
 	default:
 		if _, err := os.Stat(path); err != nil {
 			report(doctorWarn, "User config: %s not found; using built-in defaults", path)
@@ -153,6 +154,14 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorOK, "Workspace: cwd %s, git root %s", cwd, root)
 	} else {
 		report(doctorWarn, "Workspace: cwd %s, no git root found", cwd)
+	}
+
+	if custom, ok := os.LookupEnv("JEV_GUARD_HOME"); ok && custom != "" {
+		if dir := session.GetSessionsDir(); dir != "" {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is set to %s but ignored; session state is stored in %s", custom, dir)
+		} else {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is ignored; the OS account home is unavailable")
+		}
 	}
 
 	// 6. Audit log target and directory.
