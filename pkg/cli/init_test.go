@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -248,6 +250,84 @@ func TestInitCommandRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
+func TestInitFromNPMLaunchRegistersInstalledBinary(t *testing.T) {
+	const childEnv = "JEV_GUARD_TEST_NPM_INIT"
+	if os.Getenv(childEnv) == "1" {
+		runner := NewRunner(os.Stdout, os.Stderr, func() bool { return false })
+		action, code := runner.EvaluateArgs([]string{"init", "--agent", "claude"})
+		if action != ActionHandled || code != 0 {
+			t.Fatalf("init: action=%v code=%d", action, code)
+		}
+		return
+	}
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(root, ".jevguard", "bin")
+	launchDir := filepath.Join(binDir, ".npm-launch-test")
+	if err := os.MkdirAll(launchDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "jev-guard"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(launchDir, name)
+	if err := os.WriteFile(exe, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestInitFromNPMLaunchRegistersInstalledBinary$")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), childEnv+"=1", "JEV_GUARD_NPM_INIT=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+
+	handlers := generatedHandlers(t, initSettingsPath("claude", "project", root, root), "claude")
+	preToolUse := handlers["PreToolUse"]
+	if len(preToolUse) != 1 {
+		t.Fatalf("got %d pre-tool hooks, want one", len(preToolUse))
+	}
+	if got, _ := handlerRuns(t, preToolUse[0]); got != filepath.Join(binDir, name) {
+		t.Fatalf("configured executable = %q, want installed binary", got)
+	}
+}
+
+func TestInitCommandWarnsCodexGateIsOffAfterMigration(t *testing.T) {
+	home := t.TempDir()
+	originalHome := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = originalHome })
+	path := initSettingsPath("codex", "user", "", home)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"}]}]}}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	runner := NewRunner(&stdout, &stderr, func() bool { return false })
+	action, code := runner.EvaluateArgs([]string{"init", "--agent", "codex", "--scope", "user"})
+	if action != ActionHandled || code != 0 {
+		t.Fatalf("action=%v code=%d stderr=%q", action, code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "gate is off until you approve it in `/hooks`") {
+		t.Fatalf("expected a gate re-approval warning, got %q", stdout.String())
+	}
+}
+
 func TestQuoteHookExecutableForOS(t *testing.T) {
 	noShort := func(string) string { return "" }
 	short := func(dir string) string {
@@ -404,7 +484,7 @@ func TestInstallAgentHooksCodexIntentHooksIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := root["hooks"].(map[string]interface{})
-	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn", "PreToolUse": ""} {
+	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn", "PreToolUse": CodexHookFlag} {
 		entries := hooks[event].([]interface{})
 		if len(entries) != 1 {
 			t.Fatalf("%s: got %d entries, want 1", event, len(entries))
@@ -453,9 +533,12 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
 			key, wantArgs := "hooks", ""
-			if agent == "antigravity" {
+			switch agent {
+			case "antigravity":
 				key = "jev-guard"
 				wantArgs = AntigravityHookFlag
+			case "codex":
+				wantArgs = CodexHookFlag
 			}
 			original := `{"` + key + `":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard","timeout":2}]}]}}`
 			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -495,6 +578,46 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 	}
 }
 
+// A v0.5.0 Codex gate hook runs bare jev-guard, which answers a block with
+// exit code 2. init rewrites it in place to run with --codex-hook, on every
+// platform's shell quoting, and leaves the user's own hooks alone.
+func TestInstallAgentHooksMigratesLegacyCodexGate(t *testing.T) {
+	for name, tc := range map[string]struct{ exe, legacy string }{
+		"posix":              {"/opt/jg/jev-guard", `'/opt/jg/jev-guard'`},
+		"windows powershell": {`C:\Program Files\jg\jev-guard.exe`, `& 'C:\Program Files\jg\jev-guard.exe'`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			legacy, _ := json.Marshal(tc.legacy)
+			var root map[string]map[string]interface{}
+			original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[` +
+				`{"type":"command","command":"my-linter"},` +
+				`{"type":"command","command":` + string(legacy) + `,"timeout":20,"onFailure":"block"}]}]}}`
+			if err := json.Unmarshal([]byte(original), &root); err != nil {
+				t.Fatal(err)
+			}
+			section := root["hooks"]
+			hook := managedHook{agent: "codex", exe: tc.exe, quoted: tc.legacy}
+			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || !changed {
+				t.Fatalf("migration: changed=%v err=%v", changed, err)
+			}
+			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || changed {
+				t.Fatalf("second init: changed=%v err=%v, want the migrated hook recognised", changed, err)
+			}
+			entries := section["PreToolUse"].([]interface{})
+			if len(entries) != 1 {
+				t.Fatalf("entries = %+v, want the legacy group upgraded in place", entries)
+			}
+			handlers := entries[0].(map[string]interface{})["hooks"].([]interface{})
+			if len(handlers) != 2 || handlers[0].(map[string]interface{})["command"] != "my-linter" {
+				t.Fatalf("handlers = %+v, want the user's hook kept and one jev-guard hook", handlers)
+			}
+			if got := handlers[1].(map[string]interface{})["command"]; got != tc.legacy+" "+CodexHookFlag {
+				t.Fatalf("command = %q, want %q", got, tc.legacy+" "+CodexHookFlag)
+			}
+		})
+	}
+}
+
 // firstHandler returns the first handler of a hook group.
 func firstHandler(group interface{}) map[string]interface{} {
 	return group.(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})
@@ -518,4 +641,121 @@ func handlerRuns(t *testing.T, handler map[string]interface{}) (string, []string
 	}
 	exe, _, _ := parseManagedShellCommand(command)
 	return exe, args
+}
+
+// runInitIn runs `jev-guard init args...` with cwd as the working directory
+// and home as the user's home directory.
+func runInitIn(t *testing.T, cwd, home string, args ...string) (int, string) {
+	t.Helper()
+	orig, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(orig); err != nil {
+			t.Fatal(err)
+		}
+	})
+	origHome := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = origHome })
+	var stdout, stderr bytes.Buffer
+	_, code := NewRunner(&stdout, &stderr, func() bool { return false }).EvaluateArgs(append([]string{"init"}, args...))
+	return code, stderr.String()
+}
+
+// In project scope, init writes hook files only into real .claude, .codex and
+// .agents directories inside the project, never through a symlink.
+func TestInitProjectScopeRejectsSymlinkedHarnessDirectory(t *testing.T) {
+	for _, tc := range []struct{ agent, dir, file string }{
+		{"claude", ".claude", "settings.json"},
+		{"codex", ".codex", "hooks.json"},
+		{"antigravity", ".agents", "hooks.json"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			project, elsewhere := t.TempDir(), t.TempDir()
+			if err := os.Symlink(elsewhere, filepath.Join(project, tc.dir)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			code, stderr := runInitIn(t, project, t.TempDir(), "--agent", tc.agent)
+			if code != 1 || !strings.Contains(stderr, tc.dir) {
+				t.Fatalf("exit %d, stderr %q; want a refusal naming %s", code, stderr, tc.dir)
+			}
+			if _, err := os.Lstat(filepath.Join(elsewhere, tc.file)); !os.IsNotExist(err) {
+				t.Fatalf("init wrote through the symlink (err=%v)", err)
+			}
+		})
+	}
+	t.Run("regular file", func(t *testing.T) {
+		project := t.TempDir()
+		if err := os.WriteFile(filepath.Join(project, ".claude"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if code, stderr := runInitIn(t, project, t.TempDir(), "--agent", "claude"); code != 1 || !strings.Contains(stderr, ".claude") {
+			t.Fatalf("exit %d, stderr %q; want a refusal naming .claude", code, stderr)
+		}
+	})
+	t.Run("missing directory is created", func(t *testing.T) {
+		project := t.TempDir()
+		if code, stderr := runInitIn(t, project, t.TempDir(), "--agent", "claude"); code != 0 {
+			t.Fatalf("exit %d, stderr %q", code, stderr)
+		}
+		if info, err := os.Lstat(filepath.Join(project, ".claude")); err != nil || !info.IsDir() {
+			t.Fatalf(".claude not created as a directory: %v", err)
+		}
+	})
+}
+
+// In user scope, dotfile managers may symlink the harness directory; init
+// still writes through it.
+func TestInitUserScopeAllowsSymlinkedHarnessDirectory(t *testing.T) {
+	home, dotfiles := t.TempDir(), t.TempDir()
+	if err := os.Symlink(dotfiles, filepath.Join(home, ".claude")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if code, stderr := runInitIn(t, t.TempDir(), home, "--agent", "claude", "--scope", "user"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dotfiles, "settings.json")); err != nil {
+		t.Fatalf("user-scope settings not written through the symlink: %v", err)
+	}
+}
+
+// Rewriting a settings file keeps at most owner read/write plus group and
+// other read, and always owner read/write; a new file is 0600.
+func TestInstallAgentHooksClampsSettingsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	for _, tc := range []struct {
+		existing, want os.FileMode
+	}{{0666, 0644}, {0777, 0644}, {0660, 0640}, {0400, 0600}, {0600, 0600}, {0644, 0644}} {
+		t.Run(tc.existing.String(), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.existing); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil || !changed {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != tc.want {
+				t.Fatalf("mode = %v (err %v), want %#o", info.Mode().Perm(), err, tc.want)
+			}
+		})
+	}
+	t.Run("new file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "new", "settings.json")
+		if _, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("mode = %v (err %v), want 0600", info.Mode().Perm(), err)
+		}
+	})
 }

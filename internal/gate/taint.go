@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,33 +39,6 @@ func isUntrustedTool(toolName string) bool {
 		return true
 	}
 	return harness.IsMCPTool(toolName)
-}
-
-// parsePostToolUseEnvelope returns a minimal call for a PostToolUse payload,
-// or nil for any other payload. It reads only the envelope fields, each
-// independently, so a malformed tool_input (or any other field) cannot turn
-// a PostToolUse event into a PreToolUse verdict. A missing or non-string
-// tool_name leaves ToolName empty, which records no taint.
-func parsePostToolUseEnvelope(raw []byte) *harness.NormalizedToolCall {
-	var envelope map[string]json.RawMessage
-	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")), &envelope) != nil {
-		return nil
-	}
-	field := func(key string) string {
-		var v string
-		_ = json.Unmarshal(envelope[key], &v)
-		return v
-	}
-	if field("hook_event_name") != hookEventPostToolUse {
-		return nil
-	}
-	return &harness.NormalizedToolCall{
-		Harness:   harness.HarnessClaudeCode,
-		HookEvent: hookEventPostToolUse,
-		ToolName:  field("tool_name"),
-		SessionID: field("session_id"),
-		Cwd:       field("cwd"),
-	}
 }
 
 // runPostToolUse handles a PostToolUse payload. It never evaluates the call
@@ -119,6 +91,10 @@ func runPostToolUse(call *harness.NormalizedToolCall, cfg *config.Config, stdout
 // mode rewrites. In enforce mode the decision becomes ask; in audit mode the
 // verdict is unchanged and only TaintNote is set, which the audit log records.
 func applyTaint(call *harness.NormalizedToolCall, result *harness.EvaluationResult, cfg *config.Config, sensitive func(*harness.NormalizedToolCall) string) *harness.EvaluationResult {
+	return applyTaintWithLookups(call, result, cfg, sensitive, nil)
+}
+
+func applyTaintWithLookups(call *harness.NormalizedToolCall, result *harness.EvaluationResult, cfg *config.Config, sensitive func(*harness.NormalizedToolCall) string, lookups *boundary.PathLookups) *harness.EvaluationResult {
 	if result == nil || result.Decision != harness.DecisionAllow || call.Taint == nil {
 		return result
 	}
@@ -126,7 +102,7 @@ func applyTaint(call *harness.NormalizedToolCall, result *harness.EvaluationResu
 	if mode == config.TaintModeOff {
 		return result
 	}
-	why := taintEscalationReason(call, result, sensitive)
+	why := taintEscalationReason(call, result, sensitive, lookups)
 	if why == "" {
 		return result
 	}
@@ -147,7 +123,7 @@ func applyTaint(call *harness.NormalizedToolCall, result *harness.EvaluationResu
 
 // taintEscalationReason returns why an allowed call is risky in a tainted
 // session, or "" if it is not.
-func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.EvaluationResult, sensitive func(*harness.NormalizedToolCall) string) string {
+func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.EvaluationResult, sensitive func(*harness.NormalizedToolCall) string, lookups *boundary.PathLookups) string {
 	switch {
 	case result.Source == sourcePolicyIntentAllow:
 		return "allowed only by the explicitly_requested intent upgrade"
@@ -155,7 +131,7 @@ func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.Eva
 		return "network egress"
 	case sensitive != nil && sensitive(call) != "":
 		return "sensitive file access"
-	case touchesExecutionSensitivePath(call):
+	case touchesExecutionSensitivePathWithLookups(call, lookups):
 		return "write to an execution-sensitive path"
 	}
 	return ""
@@ -163,8 +139,9 @@ func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.Eva
 
 // writeTools are file tools that create or modify their target.
 var writeTools = map[string]bool{
-	"Edit": true, "MultiEdit": true, "Write": true, "NotebookEdit": true,
+	"Edit": true, "MultiEdit": true, "Write": true, "NotebookEdit": true, "apply_patch": true,
 	"write_to_file": true, "replace_file_content": true, "multi_replace_file_content": true,
+	"write_file": true, "edit_file": true, "create_file": true, "delete_file": true,
 }
 
 // touchesExecutionSensitivePath reports whether a call writes to agent
@@ -173,10 +150,21 @@ var writeTools = map[string]bool{
 // Paths are checked as spelled and as resolved (see pathScope), so a symlink
 // into .claude or a relative name used from inside .claude also counts.
 func touchesExecutionSensitivePath(call *harness.NormalizedToolCall) bool {
+	return touchesExecutionSensitivePathWithLookups(call, nil)
+}
+
+func touchesExecutionSensitivePathWithLookups(call *harness.NormalizedToolCall, lookups *boundary.PathLookups) bool {
 	defer boundary.BeginEvaluation()()
-	scope := newPathScope(call)
-	if writeTools[call.ToolName] && scope.isExecutionSensitive(call.TargetPath) {
-		return true
+	scope := newPathScope(call, lookups)
+	if writeTools[call.ToolName] || call.Command != "" {
+		for _, path := range call.Targets() {
+			if scope.isExecutionSensitive(path) {
+				return true
+			}
+		}
+	}
+	if call.ToolName == "apply_patch" {
+		return false // the native patch body is data, not a shell command
 	}
 	for _, tok := range splitCommand(call.Command) {
 		if scope.isExecutionSensitive(tok) {
@@ -188,36 +176,52 @@ func touchesExecutionSensitivePath(call *harness.NormalizedToolCall) bool {
 
 // pathScope resolves paths for the execution-sensitive check: relative paths
 // against the call's cwd, then symlinks. The whole resolved path is checked,
-// so every sensitive ancestor counts, including one above a declared or
-// discovered workspace root (a root inside .claude/hooks hides nothing). The
-// one exception is a Git worktree directly under .claude/worktrees (Claude
-// Code's isolated worktrees): when that is the innermost workspace root
-// containing the path, its .claude/worktrees/<name> container is skipped and
-// only the path inside the worktree and the path above .claude are checked.
+// so every sensitive ancestor counts, including one above a declared workspace
+// root or the cwd (a root inside .claude/hooks hides nothing). The one
+// exception is a Git worktree directly under .claude/worktrees (Claude Code's
+// isolated worktrees): when the innermost workspace root containing the path
+// is that worktree or lies inside it, the worktree's .claude/worktrees/<name>
+// container is skipped and only the path inside the worktree and the path
+// above .claude are checked. Paths outside every root get no exemption, so a
+// cwd below the worktree root does not widen it to the rest of the worktree.
 type pathScope struct {
-	cwd   string
-	roots []string
+	cwd     string
+	roots   []scopeRoot
+	lookups *boundary.PathLookups
 }
 
-func newPathScope(call *harness.NormalizedToolCall) pathScope {
+// scopeRoot is a canonical workspace root and the Claude Code worktree that
+// contains it, or "" when it is not inside one.
+type scopeRoot struct {
+	path, worktree string
+}
+
+func newPathScope(call *harness.NormalizedToolCall, lookups *boundary.PathLookups) pathScope {
 	cwd := strings.TrimSpace(call.Cwd)
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	scope := pathScope{cwd: cwd}
-	for _, root := range call.WorkspaceRoots {
-		if canon, err := boundary.CanonicalizePath(root); err == nil && canon != "" {
-			scope.roots = append(scope.roots, canon)
-		}
+	scope := pathScope{cwd: cwd, lookups: lookups}
+	roots := call.WorkspaceRoots
+	if len(roots) == 0 && cwd != "" {
+		// As in the boundary resolver, discovery stops at the cwd.
+		roots = []string{cwd}
 	}
-	if len(scope.roots) == 0 && cwd != "" {
-		if canonCwd, err := boundary.CanonicalizePath(cwd); err == nil {
-			if root := boundary.FindGitRoot(canonCwd); root != "" {
-				scope.roots = append(scope.roots, root)
-			}
+	for _, root := range roots {
+		if canon, err := lookups.CanonicalizePath(root); err == nil && canon != "" {
+			scope.roots = append(scope.roots, scopeRoot{path: canon, worktree: enclosingClaudeWorktree(canon, lookups)})
 		}
 	}
 	return scope
+}
+
+// enclosingClaudeWorktree returns the Git root at or above dir when it is a
+// Claude Code worktree (see isClaudeWorktree), or "".
+func enclosingClaudeWorktree(dir string, lookups *boundary.PathLookups) string {
+	if root := lookups.FindGitRoot(dir, true); root != "" && isClaudeWorktree(root) {
+		return root
+	}
+	return ""
 }
 
 func (s pathScope) isExecutionSensitive(p string) bool {
@@ -234,25 +238,25 @@ func (s pathScope) isExecutionSensitive(p string) bool {
 		}
 		p = boundary.JoinPath(s.cwd, p) // not cleaned: ".." applies after symlinks, as in the OS
 	}
-	resolved, err := boundary.CanonicalizePath(p)
+	resolved, err := s.lookups.CanonicalizePath(p)
 	if err != nil {
 		return true // cannot be ruled out: a resolution limit, or an unresolvable path
 	}
 	if resolved == "" {
 		return false
 	}
-	root := ""
+	var root scopeRoot
 	for _, r := range s.roots {
-		if boundary.IsSubPath(r, resolved) && len(r) > len(root) {
+		if boundary.IsSubPath(r.path, resolved) && len(r.path) > len(root.path) {
 			root = r
 		}
 	}
-	if root != "" && isClaudeWorktree(root) {
-		rel, err := filepath.Rel(root, resolved)
+	if root.worktree != "" {
+		rel, err := filepath.Rel(root.worktree, resolved)
 		if err != nil {
 			return true
 		}
-		container := filepath.Dir(filepath.Dir(filepath.Dir(root)))
+		container := filepath.Dir(filepath.Dir(filepath.Dir(root.worktree)))
 		return isExecutionSensitivePath(container) || isExecutionSensitivePath(rel)
 	}
 	return isExecutionSensitivePath(resolved)
@@ -266,6 +270,8 @@ func isClaudeWorktree(root string) bool {
 	if !strings.EqualFold(filepath.Base(parent), "worktrees") || !strings.EqualFold(filepath.Base(filepath.Dir(parent)), ".claude") {
 		return false
 	}
+	// Discovering a root is only a hint. Check the marker itself before
+	// granting the worktree exception.
 	info, err := os.Lstat(filepath.Join(root, ".git"))
 	if err != nil || !info.Mode().IsRegular() {
 		return false
@@ -289,4 +295,13 @@ func splitCommand(command string) []string {
 // sensitiveChecker returns the fast-path sensitive-file check for cfg.
 func sensitiveChecker(cfg *config.Config) func(*harness.NormalizedToolCall) string {
 	return fastpath.NewFilter(nil, cfg).SensitiveReason
+}
+
+func sharedSensitiveChecker(cfg *config.Config, filter *fastpath.Filter, e *fastpath.Evaluation) func(*harness.NormalizedToolCall) string {
+	return func(call *harness.NormalizedToolCall) string {
+		if filter == nil {
+			filter = fastpath.NewFilter(nil, cfg)
+		}
+		return filter.SensitiveReasonWith(call, e)
+	}
 }

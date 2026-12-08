@@ -7,6 +7,8 @@
 - Project scope: `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`.
 - User scope (`--scope user`): `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`.
 
+In project scope, `init` refuses to write when `.claude`, `.codex`, or `.agents` in the current directory is a symbolic link, junction, or file instead of a real directory. User-scope directories may be symlinks (for example, from a dotfile manager). A new settings file is created with mode `0600`. When `init` rewrites an existing one, it keeps the owner's read and write bits and drops any group or other write and execute bits (`(mode & 0644) | 0600`).
+
 Contents:
 
 - [Claude Code](#claude-code-claudesettingsjson)
@@ -18,10 +20,10 @@ The default `PreToolUse` matchers cover the tools listed in the examples below. 
 Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The gate gives itself 10 seconds and caps each hook payload at 8 MiB. Deadline, input, and recoverable evaluation failures return the harness's hold response.
 
 - Claude Code blocks `PreToolUse` on exit code 2. With the installed `onFailure: "block"` setting, Claude Code 2.1.295 and later also blocks when a command hook fails to start, crashes, or times out. [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#exit-code-output)
-- Codex blocks `PreToolUse` on exit code 2. Its documented default timeout for most command hooks is 600 seconds. With the installed `onFailure: "block"` setting, Codex 0.173.0 and later also block when the hook fails to start, crashes or times out; older versions ignore the setting and let the tool run. [Codex hooks reference](https://developers.openai.com/codex/hooks) · [Codex 0.173.0 change](https://github.com/openai/codex/pull/62831)
+- Codex CLI 0.117.0 and later honor `PreToolUse` JSON `permissionDecision: "deny"` on stdout with exit code 0. Version 0.117.0 introduced `PreToolUse` for shell tools, but disabled hooks on Windows; Codex runs hooks on Windows only from 0.120.0 ([openai/codex#17268](https://github.com/openai/codex/pull/17268)), so on Windows the gate needs Codex 0.120.0 or later. `jev-guard` uses this response because older Codex releases on Windows lose exit code 2 under PowerShell. Codex documents a default timeout of 600 seconds for most command hooks. With the installed `onFailure: "block"` setting, Codex 0.173.0 and later also block when the hook fails to start, crashes or times out. Older versions ignore the setting and let the tool run. [Codex 0.117.0 release](https://github.com/openai/codex/releases/tag/rust-v0.117.0) · [Exit-0 deny test in Codex 0.117.0](https://github.com/openai/codex/blob/rust-v0.117.0/codex-rs/hooks/src/events/pre_tool_use.rs#L246-L274) · [Codex hooks reference](https://developers.openai.com/codex/hooks) · [Codex 0.173.0 change](https://github.com/openai/codex/pull/62831)
 - Antigravity uses a JSON decision on stdout. Its native hook reference describes a 30-second default timeout. Its plugin hook documentation says it treats nonzero exits as hook errors and ignores them. The native reference does not specify a blocking guarantee for a crashed or timed-out process. [Antigravity hooks reference](https://antigravity.google/docs/hooks#hook-handler-configuration) · [Antigravity plugin development](https://antigravity.google/docs/build-plugins#lifecycle-hooks)
 
-Run `jev-guard init` again to update existing managed hook commands and timeouts. In Codex, approve the updated hook in `/hooks`.
+Run `jev-guard init` again to update existing managed hook commands and timeouts. In Codex, approve the updated hook in `/hooks`. `init` also adds `--codex-hook` to a Codex `PreToolUse` hook that an earlier version wrote as bare `jev-guard`, editing it in place, and `jev-guard doctor` warns while a registered Codex `PreToolUse` hook lacks the flag.
 
 ## Claude Code (`.claude/settings.json`)
 
@@ -93,7 +95,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
 ```
 
 > [!NOTE]
-> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex behaves the same). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` that tells the model to treat the output as data.
+> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` that tells the model to treat the output as data.
 
 ## Codex CLI (`.codex/hooks.json`)
 
@@ -133,7 +135,7 @@ The hooks do the same jobs as in Claude Code:
         "hooks": [
           {
             "type": "command",
-            "command": "jev-guard",
+            "command": "jev-guard --codex-hook",
             "timeout": 20,
             "onFailure": "block"
           }
@@ -144,9 +146,19 @@ The hooks do the same jobs as in Claude Code:
 }
 ```
 
-Codex intent does not depend on `antigravity_transcript_intent`. Codex loads project hooks only when the project is trusted. Run `/hooks` in the Codex CLI to review and trust the hooks before they can run. Any hook that is new or edited needs a new review, including the `UserPromptSubmit` and `Stop` hooks that `init` adds to an existing setup. Until then the gate still works, but without prompt intent. `jev-guard doctor` warns if these hooks are missing from the file, but it cannot tell whether Codex has trusted them.
+Codex intent does not depend on `antigravity_transcript_intent`. Codex loads project hooks only when the project is trusted. When `init` migrates a bare `jev-guard` command to `jev-guard --codex-hook` in place, the gate is off until you review and re-approve the changed `PreToolUse` hook in `/hooks`. Review and approve any new or changed `UserPromptSubmit` and `Stop` hooks there too. `jev-guard doctor` checks whether hooks are registered. Use `/hooks` to check their trust status.
 
-`ingest` and `end-turn` print nothing to stdout, because Codex would inject that text into the model's context. Every `ASK`, `force_ask`, and `DENY` exits with code 2 and the reason on stderr, because `jev-guard` never emits `permissionDecision: "ask"`.
+`ingest` and `end-turn` print nothing to stdout, because Codex would inject that text into the model's context.
+
+Every `ASK`, `force_ask`, and `DENY`, and every hold when the gate cannot finish, returns a JSON deny on stdout with exit code 0 on every platform. Codex CLI 0.117.0 and later honor this response (0.120.0 and later on Windows, where earlier releases do not run hooks at all).
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"<reason>"}}
+```
+
+The reason is never empty, because Codex rejects a deny without one. `jev-guard` never emits `permissionDecision: "ask"`. `ALLOW` is `permissionDecision: "allow"`, as in Claude Code. An exit code alone is not used, because Codex releases before 0.174.0 lose exit code 2 under PowerShell on Windows.
+
+`--codex-hook` tells `jev-guard` it runs as a Codex `PreToolUse` hook before it reads the payload, like `--antigravity-hook`. Input that cannot be read or parsed, an oversized payload, a deadline, and an internal error are then answered with the same JSON deny. A payload without a usable `turn_id` is still answered in the Codex protocol, and an Antigravity payload is held. Without the flag, such failures exit with code 2, which older Codex releases on Windows can lose.
 
 On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShell), and in cmd.exe only when no PowerShell is installed. Codex has no exec form, so `init` writes a command string that PowerShell runs. A path with only letters, digits and `.`, `_`, `-`, `~` is written unquoted, which also works in cmd.exe. Otherwise `init` uses the 8.3 short form of the binary's directory when the volume has one. Any other path is written as `& 'C:\path with spaces\jev-guard.exe'`, because PowerShell prints a quoted path instead of running it unless it follows the call operator `&`. `init` also removes a jev-guard `commandWindows` left by an earlier setup, since Codex would run it instead.
 
@@ -159,7 +171,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
   "jev-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
         "hooks": [
           {
             "type": "command",
@@ -173,9 +185,9 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
 }
 ```
 
-If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`.
+If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The matcher covers both the Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) and the Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`).
 
-On Windows, Antigravity documents running hook commands with `cmd /c`, but not how it quotes the command there. So `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, which works only if Antigravity passes the command to cmd.exe unchanged; `jev-guard doctor` warns about that case.
+On Windows, Antigravity runs hook commands as `cmd /s /c "<command>"`, passing the command to cmd.exe unchanged. `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, such as `"C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe"`, which cmd.exe runs as is. For that quoted fallback, `init` refuses a path that contains `%`, `!`, `^`, `$`, a backtick or a double quote, conservatively excluding characters cmd.exe could expand or read as the end of the quotes. `doctor` warns when an Antigravity command contains `!`, which cmd.exe rewrites when delayed expansion is enabled.
 
 Antigravity only needs `PreToolUse`. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
 

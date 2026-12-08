@@ -9,19 +9,19 @@ import (
 	"runtime"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/harness"
 )
 
 // The guard's work budget, per tool call. It is sized so a call that fits finishes well under
 // a second. A call over budget gets an explicit ASK, which audit mode reports like any verdict.
 const (
-	maxGuardCommandBytes = 2 << 20 // of one command
-	maxGuardPathBytes    = 1 << 20 // of one path input
-	maxGuardWords        = 50_000  // distinct words and word parts of all commands in a call
-	maxGuardComponents   = 1_000_000
-	maxGuardLookups      = 60_000 // filesystem calls, which are the slow part on Windows
-	maxSymlinkHops       = 64     // per path; a chain this long fails in the OS too
-	maxGuardHops         = 10_000
+	maxGuardPathBytes  = 1 << 20 // of one path input
+	maxGuardWords      = 50_000  // distinct words and word parts of all commands in a call
+	maxGuardComponents = 1_000_000
+	maxGuardLookups    = 60_000 // filesystem calls, which are the slow part on Windows
+	maxSymlinkHops     = 64     // per path; a chain this long fails in the OS too
+	maxGuardHops       = 10_000
 )
 
 // maxPathLikeBytes is longer than any usable path, so a longer argument is treated as content.
@@ -36,9 +36,6 @@ const sourceTranscriptGuardLimit = "transcript_guard_limit"
 // commandArgKeys hold commands, as a string or as an argument list.
 var commandArgKeys = []string{"CommandLine", "command", "cmd", "script"}
 
-// patchFileHeader finds the files an apply_patch body names.
-var patchFileHeader = regexp.MustCompile(`(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$`)
-
 // homePrefixes are spellings of the home directory that a tool or shell expands itself.
 var homePrefixes = []string{"~", "$HOME", "${HOME}", "$env:HOME", "$env:USERPROFILE", "%USERPROFILE%", "%HOME%"}
 
@@ -50,11 +47,16 @@ var msysDrivePath = regexp.MustCompile(`^/([a-zA-Z])(/.*)?$`)
 // and asks when a call is too large to check. Callers run it only when the user opted in to
 // transcript intent; it has no cost otherwise. Returns nil when the call is clean.
 func CheckTranscriptTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return (&Evaluation{}).CheckTranscriptTampering(call)
+}
+
+// CheckTranscriptTampering shares lexical results for the same shell readings.
+func (e *Evaluation) CheckTranscriptTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
 	if call == nil {
 		return nil
 	}
 	guard := &transcriptGuard{lookups: map[string]lookupResult{}}
-	if reason := guard.check(call); reason != "" {
+	if reason := guard.check(call, e); reason != "" {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionDeny,
 			Reason:     reason,
@@ -97,20 +99,18 @@ func (g *transcriptGuard) exceed(what string) {
 // resolve it, so a symlink cannot hide the transcript. Inputs are resolved from their exact
 // bytes; any trimmed or decoded form is checked in addition, never instead. A path computed
 // when a shell command runs is out of reach here (see the limits in docs/security-model.md).
-func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
+func (g *transcriptGuard) check(call *harness.NormalizedToolCall, e *Evaluation) string {
 	const directReason = "Direct access to Antigravity conversation transcript/system state is prohibited"
 	const commandReason = "Access to Antigravity conversation transcript/system state via command is prohibited"
 
 	dirs := callWorkingDirs(call)
-	targets := append([]string{call.TargetPath}, dirs...)
+	targets := append(call.Targets(), dirs...)
 	for _, key := range harness.PathArgKeys {
 		targets = append(targets, stringValues(call.RawArgs[key])...)
 	}
 	args := allStrings(call.RawArgs)
 	for _, text := range append(args, call.Command) {
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			targets = append(targets, match[1])
-		}
+		targets = append(targets, harness.PatchFileTargets(text)...)
 	}
 	for _, target := range targets {
 		if len(target) > maxGuardPathBytes {
@@ -144,7 +144,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	}
 
 	var words, textWords []string
-	reader := newShellReader()
+	reader := e.reader()
 	seenCommands := map[string]bool{}
 	addCommand := func(command string) bool {
 		if command == "" || seenCommands[command] {
@@ -156,16 +156,16 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 		if namesTranscriptInText(command) {
 			return false
 		}
-		if len(command) > maxGuardCommandBytes {
+		if len(command) > shell.MaxCommandBytes {
 			g.exceed("a command")
 			return true
 		}
-		read, _ := reader.read(command, false)
+		read, _ := reader.Read(command, false)
 		words = append(words, read...)
 		// What a heredoc holds is data, so the spelled-out-name rule does not read it.
-		read, _ = reader.read(command, true)
+		read, _ = reader.Read(command, true)
 		textWords = append(textWords, read...)
-		if reader.exhausted {
+		if reader.Exhausted {
 			g.exceed("a command")
 		}
 		return true
@@ -187,18 +187,18 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 		for _, word := range list {
 			size += len(word)
 		}
-		if size > maxGuardCommandBytes {
+		if size > shell.MaxCommandBytes {
 			g.exceed("a command")
 			return ""
 		}
 		words = append(words, list...)
 		textWords = append(textWords, list...)
-		for _, payload := range reader.commandPayloads(list) {
+		for _, payload := range reader.CommandPayloads(list) {
 			if !addCommand(payload) {
 				return commandReason
 			}
 		}
-		if reader.exhausted {
+		if reader.Exhausted {
 			g.exceed("a command")
 		}
 	}
@@ -208,7 +208,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	// A command nested too deeply to read is reported after the words that were read, so a
 	// denial among them still wins.
 	defer func() {
-		if reader.tooDeep {
+		if reader.TooDeep {
 			g.exceed("a command nested too deeply")
 		}
 	}()

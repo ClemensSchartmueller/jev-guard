@@ -1,12 +1,13 @@
 {
   "name": "@clemensschartmueller/jev-guard",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Install and initialize jev-guard for your coding agents",
   "bin": {
     "jev-guard": "bin/jev-guard.js"
   },
   "files": [
     "bin/jev-guard.js",
+    "checksums.json",
     "LICENSE.md",
     "README.md"
   ],

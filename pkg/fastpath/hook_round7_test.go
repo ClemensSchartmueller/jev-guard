@@ -46,7 +46,7 @@ func TestHookRoundSevenDirectorySaturation(t *testing.T) {
 	commands = append(commands, saturated+"rm build.log", saturated+"rm /tmp/settings.json", saturated+"rm *log", saturated+"rm -rf .*unrelated", saturated+"cat settings.json", saturated+"rm ~/settings.json", saturated+"rm $HOME/settings.json", saturated+"rm -rf ?claude", saturated+"rm -rf [.]claude", saturated+"Remove-Item C:/tmp/settings.json")
 	for _, cmd := range commands {
 		t.Run(cmd, func(t *testing.T) {
-			if got := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: cmd, Cwd: t.TempDir()}); got != nil {
+			if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: cmd, Cwd: t.TempDir()}); got != nil {
 				t.Fatalf("unexpected verdict: %+v", got)
 			}
 		})

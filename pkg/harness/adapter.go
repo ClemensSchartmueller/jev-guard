@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"jev-guard/pkg/session"
 )
@@ -17,51 +20,49 @@ var (
 
 // ParsePayload inspects raw JSON and normalizes it into a unified tool call representation.
 func ParsePayload(raw []byte) (*NormalizedToolCall, error) {
-	clean := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
-	if len(strings.TrimSpace(string(clean))) == 0 {
-		return nil, ErrEmptyPayload
-	}
-
-	var root map[string]interface{}
-	if err := json.Unmarshal(clean, &root); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
-	}
-
-	if _, ok := root["toolCall"]; ok {
-		return parseAntigravityPayload(clean)
-	}
-
-	if _, ok := root["tool_name"]; ok {
-		return parseClaudePayload(clean)
-	}
-
-	return nil, ErrUnknownPayload
+	call, _, err := ParseHookPayload(raw, false)
+	return call, err
 }
 
-func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
-	var payload AntigravityPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
-	}
-
-	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
-	cwd := resolveAntigravityCwd(&payload)
+func normalizeAntigravityPayload(payload *AntigravityPayload) *NormalizedToolCall {
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolCall.Args)
+	extra, patchUnverified := additionalTargets(HarnessAntigravity, payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
+	cwd := resolveAntigravityCwd(payload)
 
 	return &NormalizedToolCall{
-		Harness:        HarnessAntigravity,
-		ToolName:       payload.ToolCall.Name,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		WorkspaceRoots: payload.WorkspacePaths,
-		RawArgs:        payload.ToolCall.Args,
-		SessionID:      payload.ConversationID,
-		TurnID:         payload.InvocationNum,
-		TranscriptPath: payload.TranscriptPath,
-		ModelName:      payload.ModelName,
-	}, nil
+		Harness:                HarnessAntigravity,
+		ToolName:               payload.ToolCall.Name,
+		Command:                cmd,
+		ConflictingCommands:    conflict,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            payload.Cwd,
+		AgentCwd:               extractCwd(payload.ToolCall.Args) != "",
+		NoWorkspaceRoot:        payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
+		WorkspaceRoots:         payload.WorkspacePaths,
+		RawArgs:                payload.ToolCall.Args,
+		SessionID:              payload.ConversationID,
+		TurnID:                 payload.InvocationNum,
+		TranscriptPath:         payload.TranscriptPath,
+		ModelName:              payload.ModelName,
+	}
 }
 
+// hasDeclaredRoot reports whether roots names at least one root, as the boundary resolver
+// counts them: blank entries declare nothing.
+func hasDeclaredRoot(roots []string) bool {
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveAntigravityCwd returns the directory relative paths start from. A tool-argument Cwd
+// takes precedence here, but it never defines the workspace root (see BoundaryCwd).
 func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	if cwd := extractCwd(payload.ToolCall.Args); cwd != "" {
 		return cwd
@@ -75,44 +76,49 @@ func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	return ""
 }
 
-func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
-	var payload ClaudePayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
-	}
-
-	cmd, target := extractCommandAndTarget(payload.ToolInput)
-	cwd := resolveClaudeCwd(&payload)
-
-	sid := payload.SessionID
-	if sid == "" && payload.ToolInput != nil {
-		if val, exists := payload.ToolInput["session_id"]; exists {
-			if strVal, ok := val.(string); ok {
-				sid = strVal
-			}
-		}
-	}
+func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *NormalizedToolCall {
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolInput)
+	cwd := resolveClaudeCwd(payload)
 
 	// Codex sends turn_id as a string on turn-scoped events; Claude Code does not send it.
 	harnessType := HarnessClaudeCode
-	if payload.TurnID.Key != "" {
+	if expected == HarnessCodex || payload.TurnID.Key != "" {
 		harnessType = HarnessCodex
+	}
+	extra, patchUnverified := additionalTargets(harnessType, payload.ToolName, payload.ToolInput, cmd, target)
+
+	// The session is named only by the envelope. A session_id inside tool_input is an agent
+	// argument; with none in the envelope the gate uses the default session.
+	//
+	// Claude Code reports the session directory as cwd. Codex reports the call's resolved
+	// workdir there, a tool argument, so its workspace root is discovered from the hook
+	// process directory, which Codex sets to the session directory.
+	boundaryCwd := payload.Cwd
+	agentCwd := payload.Cwd == "" && cwd != ""
+	if harnessType == HarnessCodex {
+		boundaryCwd = ""
+		agentCwd = cwd != ""
 	}
 
 	return &NormalizedToolCall{
-		Harness:        harnessType,
-		TurnID:         payload.TurnID.Num,
-		TurnKey:        payload.TurnID.Key,
-		TurnUnusable:   payload.TurnID.Unusable,
-		ToolName:       payload.ToolName,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		WorkspaceRoots: nil,
-		RawArgs:        payload.ToolInput,
-		SessionID:      sid,
-		HookEvent:      payload.HookEvent,
-	}, nil
+		Harness:                harnessType,
+		TurnID:                 payload.TurnID.Num,
+		TurnKey:                payload.TurnID.Key,
+		TurnUnusable:           payload.TurnID.Unusable,
+		ToolName:               payload.ToolName,
+		Command:                cmd,
+		ConflictingCommands:    conflict,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            boundaryCwd,
+		AgentCwd:               agentCwd,
+		WorkspaceRoots:         nil,
+		RawArgs:                payload.ToolInput,
+		SessionID:              payload.SessionID,
+		HookEvent:              payload.HookEvent,
+	}
 }
 
 // ParseIngestPayload parses prompt-bearing hook payloads or explicit ingest JSON.
@@ -192,7 +198,7 @@ var PathArgKeys = []string{
 	"TargetFile", "AbsolutePath", "file_path", "filePath", "notebook_path",
 	"SearchPath", "search_path", "SearchDirectory",
 	"DirectoryPath", "dir_path", "directory",
-	"path", "target_path", "targetPath", "target",
+	"Path", "path", "target_path", "targetPath", "target",
 	"file", "filename", "Uri", "uri", "Url", "url",
 	"dest", "destination", "source", "src",
 }
@@ -233,20 +239,57 @@ func HasSingleTargetArg(call *NormalizedToolCall, allowedKeys ...string) bool {
 	return false
 }
 
-func extractCommandAndTarget(args map[string]interface{}) (string, string) {
-	if args == nil {
-		return "", ""
+// additionalTargets lists the paths beyond target that a call may open: every other string
+// (or list of strings) under a path-like argument key, and the files named by an apply_patch
+// body. The second result reports shell patch targets whose base or body is unverified.
+func additionalTargets(h HarnessType, tool string, args map[string]interface{}, cmd, target string) ([]string, bool) {
+	var extra []string
+	seen := map[string]bool{target: true}
+	add := func(path string) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			extra = append(extra, path)
+		}
 	}
-
-	var cmd string
-	cmdKeys := []string{"CommandLine", "command", "cmd", "script"}
-	for _, key := range cmdKeys {
-		if val, exists := args[key]; exists {
-			if strVal, ok := val.(string); ok {
-				cmd = strVal
-				break
+	for _, key := range PathArgKeys {
+		switch val := args[key].(type) {
+		case string:
+			add(val)
+		case []interface{}:
+			for _, item := range val {
+				if str, ok := item.(string); ok {
+					add(str)
+				}
 			}
 		}
+	}
+	patchTargets, unverified := toolPatchTargets(h, tool, args, cmd)
+	for _, path := range patchTargets {
+		add(path)
+	}
+	return extra, unverified
+}
+
+// extractCommandAndTarget returns no command when multiple non-empty aliases
+// disagree. A shell string and an argument list are different command forms.
+func extractCommandAndTarget(args map[string]interface{}) (string, string, bool) {
+	var cmd string
+	var commandIsString, conflict bool
+	cmdKeys := []string{"CommandLine", "command", "cmd", "script"}
+	for _, key := range cmdKeys {
+		val := args[key]
+		command, isString := val.(string)
+		if !isString {
+			command, _ = joinArgv(val)
+		}
+		if strings.TrimSpace(command) == "" {
+			continue
+		}
+		if cmd != "" && (cmd != command || commandIsString != isString) {
+			cmd, conflict = "", true
+			break
+		}
+		cmd, commandIsString = command, isString
 	}
 
 	var target string
@@ -262,7 +305,35 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 		}
 	}
 
-	return cmd, target
+	return cmd, target, conflict
+}
+
+// joinArgv turns a command given as an argument list into the shell text that runs exactly
+// that argument list: each word that is not plainly safe is single-quoted, as Python's
+// shlex.join does. ok is false unless val is a non-empty list of strings.
+func joinArgv(val interface{}) (string, bool) {
+	list, ok := val.([]interface{})
+	if !ok || len(list) == 0 {
+		return "", false
+	}
+	words := make([]string, 0, len(list))
+	for _, item := range list {
+		word, ok := item.(string)
+		if !ok {
+			return "", false
+		}
+		words = append(words, quoteWord(word))
+	}
+	return strings.Join(words, " "), true
+}
+
+func quoteWord(word string) string {
+	if word != "" && strings.IndexFunc(word, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%+=:,./-_", r))
+	}) < 0 {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'"'"'`) + "'"
 }
 
 // FormatResponse serializes the verdict into the schema expected by the calling harness.
@@ -283,8 +354,10 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 	switch harnessType {
 	case HarnessAntigravity:
 		code, output, err = formatAntigravityResponse(call, result)
-	case HarnessClaudeCode, HarnessCodex:
+	case HarnessClaudeCode:
 		code, output, err = formatClaudeResponse(result)
+	case HarnessCodex:
+		code, output, err = formatCodexResponse(result)
 	default:
 		code, output, err = formatDefaultResponse(result)
 	}
@@ -296,8 +369,11 @@ func holdOnFormatError(harnessType HarnessType, code int, output []byte, err err
 	if err == nil {
 		return code, output, nil
 	}
-	if harnessType == HarnessAntigravity {
+	switch harnessType {
+	case HarnessAntigravity:
 		return 0, []byte(`{"decision":"force_ask","reason":"Failed to format hook response"}`), err
+	case HarnessCodex:
+		return 0, []byte(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Failed to format hook response"}}`), err
 	}
 	return 2, []byte("Failed to format hook response"), err
 }
@@ -328,17 +404,30 @@ func resolveAntigravityDecision(decision Decision) string {
 	return string(decision)
 }
 
+// shouldApplyCommandOverride emits permissionOverrides only for an allowed command
+// without pattern-like syntax, surrounding whitespace, or control characters.
+// Antigravity matches command(<cmd>) as a prefix (e.g. command(echo one) also matches
+// "echo one two"), but the hook still runs on every call and jev-guard answers every
+// ASK with force_ask, which overrides allow rules so a prefix match cannot approve a
+// later command the gate asks about. An approval prompt (ask, force_ask) carries no
+// override. In headless agy -p mode, overrides do not suppress agy's own confirmation.
 func shouldApplyCommandOverride(call *NormalizedToolCall, decision Decision) bool {
-	if call == nil || strings.TrimSpace(call.Command) == "" {
+	if call == nil || decision != DecisionAllow {
 		return false
 	}
-	return decision == DecisionAllow || decision == DecisionAsk || decision == DecisionForceAsk
+	command := call.Command
+	if command == "" || command != strings.TrimSpace(command) {
+		return false
+	}
+	return !strings.ContainsFunc(command, func(r rune) bool {
+		return strings.ContainsRune("*?[](){},", r) || unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ')
+	})
 }
 
 func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
 	if isBlockedDecision(result.Decision) {
-		// Claude Code and Codex reject tools when hook exits with non-zero (code 2) and prints message to stderr.
-		// Since Claude Code and Codex bypass interactive prompts in autonomous/headless modes (--dangerously-skip-permissions, --yolo, -p),
+		// Claude Code rejects tools when the hook exits with code 2 and prints the message to stderr.
+		// Since Claude Code can bypass interactive prompts in autonomous/headless modes (--dangerously-skip-permissions, -p),
 		// any escalation (Ask / ForceAsk) defaults to a fail-safe block (exit code 2).
 		return 2, []byte(result.Reason), nil
 	}
@@ -355,6 +444,58 @@ func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
 		return 1, nil, fmt.Errorf("failed to marshal claude hook response: %w", err)
 	}
 	return 0, bytes, nil
+}
+
+// codexFallbackDenyReason stands in for a blank reason: Codex rejects a deny
+// without a non-empty permissionDecisionReason.
+const codexFallbackDenyReason = "Blocked by jev-guard"
+
+// formatCodexResponse blocks with a JSON deny on exit 0 rather than exit 2:
+// PowerShell, which runs Codex hooks on Windows, loses exit code 2 in older
+// Codex releases. Codex runs headless with no prompt to escalate to, so ASK
+// and FORCE_ASK deny too. ALLOW is answered as for Claude Code.
+func formatCodexResponse(result EvaluationResult) (int, []byte, error) {
+	decision := "allow"
+	reason := result.Reason
+	if isBlockedDecision(result.Decision) {
+		decision = "deny"
+		if strings.TrimSpace(reason) == "" {
+			reason = codexFallbackDenyReason
+		}
+	}
+	output, err := json.Marshal(ClaudeHookOutput{
+		HookSpecificOutput: ClaudeHookAction{
+			HookEventName:            "PreToolUse",
+			PermissionDecision:       decision,
+			PermissionDecisionReason: reason,
+		},
+	})
+	if err != nil {
+		return 1, nil, fmt.Errorf("failed to marshal codex hook response: %w", err)
+	}
+	return 0, escapeCodexJSON(output), nil
+}
+
+// Keep marshaled JSON ASCII so PowerShell can relay it across code pages.
+func escapeCodexJSON(output []byte) []byte {
+	first := bytes.IndexFunc(output, func(r rune) bool { return r >= utf8.RuneSelf })
+	if first == -1 {
+		return output
+	}
+	escaped := make([]byte, 0, len(output))
+	escaped = append(escaped, output[:first]...)
+	for _, r := range string(output[first:]) {
+		switch {
+		case r < utf8.RuneSelf:
+			escaped = append(escaped, byte(r))
+		case r <= 0xffff:
+			escaped = fmt.Appendf(escaped, `\u%04x`, r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			escaped = fmt.Appendf(escaped, `\u%04x\u%04x`, high, low)
+		}
+	}
+	return escaped
 }
 
 func isBlockedDecision(decision Decision) bool {

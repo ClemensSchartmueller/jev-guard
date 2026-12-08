@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jev-guard/internal/accountprofile"
 	"jev-guard/pkg/boundary"
 )
 
@@ -60,11 +61,17 @@ const (
 )
 
 var (
-	abortPattern       = regexp.MustCompile(abortAffirmative + `|` + abortNegatedLegacy + `|` + abortNegatedImperative + `|` + abortNeverMind)
-	safeSessionIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
+	abortPattern = regexp.MustCompile(abortAffirmative + `|` + abortNegatedLegacy + `|` + abortNegatedImperative + `|` + abortNeverMind)
+	// safeSessionIDRegex admits the IDs stored under their own name. Lowercase only, so
+	// IDs that differ only by letter case cannot share a file on a case-insensitive file system.
+	safeSessionIDRegex = regexp.MustCompile(`^[a-z0-9_\-]+$`)
+	// Older releases put hashes in the verbatim namespace. Reserve those names
+	// so an old cache file or marker cannot be mistaken for a different session.
+	legacySessionHash = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 	reservedWindowsNames = map[string]bool{
 		"CON": true, "PRN": true, "AUX": true, "NUL": true,
+		"COM0": true, "LPT0": true,
 		"COM1": true, "COM2": true, "COM3": true, "COM4": true,
 		"COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
 		"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true,
@@ -74,6 +81,11 @@ var (
 
 func isReservedWindowsName(name string) bool {
 	return reservedWindowsNames[strings.ToUpper(name)]
+}
+
+// isLegacySessionFile reports whether a session filename is in the old bare hash namespace.
+func isLegacySessionFile(name string) bool {
+	return legacySessionHash.MatchString(strings.TrimSuffix(name, ".json"))
 }
 
 // SessionState records the active user prompt and turn context for a session.
@@ -99,44 +111,60 @@ type TaintSource struct {
 	At       time.Time `json:"at"`
 }
 
-// GetJevguardDir returns the unified ~/.jevguard home directory.
+// GetJevguardDir returns the jev-guard directory, ~/.jevguard under the OS account
+// home, the same home that holds the user config and trust registry. HOME and
+// JEV_GUARD_HOME are deliberately ignored, so a repository or hook process cannot
+// redirect session state (see accountprofile.StateDir). It returns "" when the
+// account home is unavailable.
 func GetJevguardDir() string {
-	if custom := os.Getenv("JEV_GUARD_HOME"); custom != "" {
-		return filepath.Clean(custom)
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.TempDir()
-	}
-	return filepath.Join(home, ".jevguard")
+	return accountprofile.StateDir()
 }
 
-// GetSessionsDir returns the directory where session intent cache files reside.
+// GetSessionsDir returns the directory where session intent cache files reside,
+// or "" when the account home is unavailable.
 func GetSessionsDir() string {
-	return filepath.Join(GetJevguardDir(), "sessions")
+	dir := GetJevguardDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "sessions")
 }
 
-// SafeSessionFileName generates a sanitized filename for a session ID.
+var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
+
+// hashedSessionPrefix starts the file name of every session ID that is not stored
+// under its own name.
+const hashedSessionPrefix = "h_"
+
+// SafeSessionFileName generates a sanitized filename for a session ID. A lowercase ID
+// of letters, digits, '_' and '-' (at most 64 bytes) is used directly unless it is
+// a Windows device name, starts with the hash prefix, or looks like a legacy bare
+// hash. Every other ID maps to h_<32 lowercase hex>.json, the first 16 bytes of
+// its SHA-256, so IDs that differ only by case stay distinct on disk.
 func SafeSessionFileName(sessionID string) string {
 	cleaned := strings.TrimSpace(sessionID)
 	if cleaned == "" {
 		cleaned = "default"
 	}
 
-	// If the session ID has safe chars (alphanumeric, dash, underscore) and is not a Windows reserved device name, use it directly.
-	if safeSessionIDRegex.MatchString(cleaned) && len(cleaned) <= 64 && !isReservedWindowsName(cleaned) {
+	if len(cleaned) <= 64 && safeSessionIDRegex.MatchString(cleaned) && !isReservedWindowsName(cleaned) &&
+		!strings.HasPrefix(cleaned, hashedSessionPrefix) && !legacySessionHash.MatchString(cleaned) {
 		return cleaned + ".json"
 	}
 
-	// Otherwise hash the session ID to prevent path traversal, filesystem issues, or Windows reserved device collisions.
+	// Hashing also prevents path traversal and Windows reserved device names.
 	h := sha256.Sum256([]byte(cleaned))
-	return hex.EncodeToString(h[:16]) + ".json"
+	return hashedSessionPrefix + hex.EncodeToString(h[:16]) + ".json"
 }
 
-// SessionFilePath returns the absolute file path for a session's cache file.
+// SessionFilePath returns the absolute file path for a session's cache file,
+// or "" when the account home is unavailable.
 func SessionFilePath(sessionID string) string {
-	return filepath.Join(GetSessionsDir(), SafeSessionFileName(sessionID))
+	dir := GetSessionsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, SafeSessionFileName(sessionID))
 }
 
 // IsNegativeIntent checks if a prompt expresses an explicit command to abort, cancel, or stop.
@@ -345,6 +373,29 @@ func decodeSession(data []byte) (*SessionState, error) {
 	return &state, nil
 }
 
+// ClearPositiveIntent removes a session's prompt and turn (Prompt, TurnID, TurnKey)
+// after a failed or empty ingest, so an earlier prompt's intent never approves calls
+// made for a prompt that was not recorded. Everything else is kept: an abort, a taint,
+// and their markers. An absent or expired session needs nothing. An unreadable session
+// file is left in place and its error returned; the gate already fails closed for it.
+func ClearPositiveIntent(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		sessionID = "default"
+	}
+	return withSessionLock(sessionID, func() error {
+		state, _, err := readSession(sessionID)
+		if err != nil || state == nil {
+			return err
+		}
+		if state.Prompt == "" && state.TurnID == 0 && state.TurnKey == "" {
+			return nil
+		}
+		state.SessionID = sessionID
+		state.Prompt, state.TurnID, state.TurnKey = "", 0, ""
+		return saveSessionLocked(state)
+	})
+}
+
 // ErrTaintNotRecorded marks a MarkTainted failure in which neither the taint
 // marker nor the session state could be written.
 var ErrTaintNotRecorded = errors.New("taint not recorded")
@@ -462,9 +513,12 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files.
+// ClearAllSessions deletes all cached session files, including legacy files and markers.
 func ClearAllSessions() error {
 	sessionsDir := GetSessionsDir()
+	if sessionsDir == "" {
+		return errSessionStateUnavailable
+	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -519,6 +573,9 @@ func ListSessions() ([]*SessionState, error) {
 func ScanSessions() (*SessionScan, error) {
 	scan := &SessionScan{}
 	sessionsDir := GetSessionsDir()
+	if sessionsDir == "" {
+		return nil, errSessionStateUnavailable
+	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -548,7 +605,7 @@ func ScanSessions() (*SessionScan, error) {
 			}
 			continue
 		}
-		if strings.HasSuffix(name, ".json") && markers[name] == nil {
+		if strings.HasSuffix(name, ".json") && !isLegacySessionFile(name) && markers[name] == nil {
 			markers[name] = &sessionMarkers{}
 		}
 	}
@@ -589,6 +646,11 @@ func ScanSessions() (*SessionScan, error) {
 // an unverifiable path must not downgrade it to an ASK the user could approve. A path over
 // the OS limit cannot be opened anyway, so denying it blocks nothing that could have run.
 func IsJevguardPath(targetPath string) bool {
+	return IsJevguardPathWithLookups(targetPath, nil)
+}
+
+// IsJevguardPathWithLookups checks a direct target within the invocation's path scope.
+func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups) bool {
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
@@ -596,7 +658,7 @@ func IsJevguardPath(targetPath string) bool {
 	if err != nil {
 		return true
 	}
-	in, err := IsJevguardPathIn(home, targetPath)
+	in, err := IsJevguardPathInWithLookups(home, targetPath, lookups)
 	return in || err != nil
 }
 
@@ -607,6 +669,9 @@ func IsJevguardPath(targetPath string) bool {
 // IsJevguardPathIn.
 func CanonicalJevguardDir() (string, error) {
 	cleanHome := GetJevguardDir()
+	if cleanHome == "" {
+		return "", nil
+	}
 	canonHome, err := boundary.CanonicalizePath(cleanHome)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err
@@ -622,6 +687,12 @@ func CanonicalJevguardDir() (string, error) {
 // are resolved, and an error matching boundary.ErrResolutionLimit, with false, when the path
 // could not be resolved within a resolution limit. The caller decides how to fail closed.
 func IsJevguardPathIn(home, targetPath string) (bool, error) {
+	return IsJevguardPathInWithLookups(home, targetPath, nil)
+}
+
+// IsJevguardPathInWithLookups shares missing leaf lookups with the other checks
+// in the invocation.
+func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.PathLookups) (bool, error) {
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {
 		return false, nil
@@ -645,7 +716,7 @@ func IsJevguardPathIn(home, targetPath string) (bool, error) {
 	// CanonicalizePath makes a relative path absolute itself, keeping its ".." components
 	// for the walk to apply after the symlinks before them, as the OS does.
 	absTarget := trimmed
-	canonTarget, err := boundary.CanonicalizePath(absTarget)
+	canonTarget, err := lookups.CanonicalizePath(absTarget)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return false, err
 	}

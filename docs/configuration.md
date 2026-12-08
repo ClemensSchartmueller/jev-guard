@@ -99,7 +99,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 - **`enforcing`** (default) actively gates tool calls.
   - Catastrophic operations or security violations are blocked (`DENY` / exit code 2).
   - Sensitive file access, boundary escapes, and moderate-risk operations are escalated:
-    - **Antigravity**: emits `"force_ask"` with `permissionOverrides`, which guarantees an approval prompt even in Turbo mode.
+    - **Antigravity**: emits `"force_ask"`, which guarantees an approval prompt even in Turbo mode.
     - **Claude Code and Codex**: exit with **code 2** (blocked, reason on stderr), so bypass flags (`--dangerously-skip-permissions`, `--yolo`, headless `-p`) cannot run unconfirmed actions.
   - Safe, contained operations are allowed (`ALLOW` / exit code 0).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.
@@ -191,6 +191,8 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
 ```
 
 While a session is tainted by untrusted tool output, entries for decisions that `taint_mode` checks also carry a `taint` field, for example `"taint": "audit: enforce would ask (network egress); session tainted by WebFetch at 2026-09-18T11:59:30Z"`. In `audit` taint mode this field is the only record, so set `audit_log_path` if you want to measure the effect. See [Tool-output taint](security-model.md#tool-output-taint).
+
+The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` opens the log the same way (without creating it) and reports such a target as `[FAIL]`.
 
 When TypeSafe answered the call, the entry also has `"model"`: the model id TypeSafe reported, for example a specific Jev version behind `jev-latest`. Comparing it across entries shows when the model behind a floating alias changed. Fast-path and fail-safe entries have no `model`.
 

@@ -2,17 +2,22 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
+	"jev-guard/pkg/session"
 )
 
 const (
@@ -68,7 +73,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 	switch {
 	case path == "":
-		report(doctorFail, "User config: path unavailable")
+		report(doctorFail, "User config: %v", config.ErrAccountHomeUnavailable)
 	default:
 		if _, err := os.Stat(path); err != nil {
 			report(doctorWarn, "User config: %s not found; using built-in defaults", path)
@@ -152,6 +157,14 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorWarn, "Workspace: cwd %s, no git root found", cwd)
 	}
 
+	if custom, ok := os.LookupEnv("JEV_GUARD_HOME"); ok && custom != "" {
+		if dir := session.GetSessionsDir(); dir != "" {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is set to %s but ignored; session state is stored in %s", custom, dir)
+		} else {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is ignored; the OS account home is unavailable")
+		}
+	}
+
 	// 6. Audit log target and directory.
 	if cfg.AuditLogPath == "" {
 		report(doctorOK, "Audit log: not configured")
@@ -187,7 +200,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		var checked []string
 		for _, s := range scopes {
 			checked = append(checked, s.path)
-			entry, status := findHookEntry(s.path, agent, "PreToolUse", "gate")
+			entries, status := findHookEntries(s.path, agent, "PreToolUse", "gate")
 			switch status {
 			case "invalid":
 				found = true
@@ -197,8 +210,11 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				level, detail := checkHookLaunch(agent, entry, home)
+				level, detail := checkHookLaunch(agent, entries[0], home)
 				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
+				if agent == "codex" && slices.ContainsFunc(entries, codexGateLacksFlag) {
+					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
+				}
 			}
 		}
 		if registered {
@@ -270,12 +286,25 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 	}
 }
 
+// codexGateLacksFlag reports whether a Codex gate hook starts jev-guard
+// without CodexHookFlag on some platform, through command or the Windows
+// override. It reads the settings only, so it does not depend on which Codex
+// version is installed.
+func codexGateLacksFlag(entry hookEntry) bool {
+	for _, command := range []string{entry.command, entry.commandWindows} {
+		if args, ok := readManagedShellCommand(command); ok && (len(args) != 1 || args[0] != CodexHookFlag) {
+			return true
+		}
+	}
+	return false
+}
+
 // findManagedHook returns the first settings file, in order, that registers a
 // jev-guard hook with role for event, and that hook.
 func findManagedHook(paths []string, agent, event, role string) (string, hookEntry, bool) {
 	for _, path := range paths {
-		if entry, status := findHookEntry(path, agent, event, role); status == "found" {
-			return path, entry, true
+		if entries, status := findHookEntries(path, agent, event, role); status == "found" {
+			return path, entries[0], true
 		}
 	}
 	return "", hookEntry{}, false
@@ -297,8 +326,8 @@ func checkHookLaunch(agent string, entry hookEntry, home string) (level, detail 
 		return doctorFail, fmt.Sprintf("command %q not found or not executable", exe)
 	case hookExecForm[agent] && !entry.execForm:
 		return doctorWarn, fmt.Sprintf("command %s runs as a shell command, which depends on the shell; run `jev-guard init --agent %s` to start it directly", resolved, agent)
-	case agent == "antigravity" && sh == shellCmd && strings.HasPrefix(strings.TrimSpace(command), `"`):
-		return doctorWarn, fmt.Sprintf("command %s is quoted, and it is unverified that Antigravity passes a quoted path to cmd.exe intact; install jev-guard in a path without spaces", resolved)
+	case agent == "antigravity" && sh == shellCmd && strings.Contains(command, "!"):
+		return doctorWarn, fmt.Sprintf("command %q contains \"!\", which cmd.exe rewrites when delayed expansion is enabled; install jev-guard in a path without \"!\" and run `jev-guard init --agent antigravity`", command)
 	}
 	return doctorOK, "command " + resolved
 }
@@ -334,19 +363,14 @@ func checkDirWritable(dir string) error {
 	return os.Remove(name)
 }
 
-// Check existing targets without creating the log or writing audit data.
+// checkAuditTargetWritable opens an existing log the way audit logging does
+// (no-follow, regular file, Unix mode clamped to 0600) without creating the
+// log or its directory and without writing audit data.
 func checkAuditTargetWritable(path string) error {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	f, err := auditlog.OpenExisting(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("target is not a regular file")
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -368,17 +392,17 @@ func nearestExistingDir(dir string) string {
 	}
 }
 
-// findHookEntry returns the first jev-guard hook with role (see hookRole) for
+// findHookEntries returns all jev-guard hooks with role (see hookRole) for
 // event in a settings file, and a status of "found", "missing" (no file),
 // "invalid" (bad JSON), "disabled" or "none" (no such jev-guard hook).
-func findHookEntry(path, agent, event, role string) (hookEntry, string) {
+func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return hookEntry{}, "missing"
+		return nil, "missing"
 	}
 	var root map[string]interface{}
 	if json.Unmarshal(data, &root) != nil || root == nil {
-		return hookEntry{}, "invalid"
+		return nil, "invalid"
 	}
 	key := "hooks"
 	if agent == "antigravity" {
@@ -386,8 +410,9 @@ func findHookEntry(path, agent, event, role string) (hookEntry, string) {
 	}
 	section, _ := root[key].(map[string]interface{})
 	if agent == "antigravity" && section["enabled"] == false {
-		return hookEntry{}, "disabled"
+		return nil, "disabled"
 	}
+	var foundEntries []hookEntry
 	entries, _ := section[event].([]interface{})
 	for _, entry := range entries {
 		item, ok := entry.(map[string]interface{})
@@ -416,10 +441,13 @@ func findHookEntry(path, agent, event, role string) (hookEntry, string) {
 					}
 				}
 			}
-			return found, "found"
+			foundEntries = append(foundEntries, found)
 		}
 	}
-	return hookEntry{}, "none"
+	if len(foundEntries) == 0 {
+		return nil, "none"
+	}
+	return foundEntries, "found"
 }
 
 // hookExecutable extracts the first shell word of a hook command. It handles

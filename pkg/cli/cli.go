@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,7 +19,7 @@ import (
 
 // Version information configured at compile-time or defaulted.
 var (
-	Version = "0.5.0"
+	Version = "0.6.0"
 	Commit  = "none"
 	Date    = "unknown"
 )
@@ -39,6 +40,8 @@ type Runner struct {
 	Stderr     io.Writer
 	Stdin      io.Reader
 	IsTerminal func() bool
+	// EnsureUserConfig initializes CLI invocations when provided by the executable.
+	EnsureUserConfig func() error
 	// Eval implements the eval subcommand; it is provided by internal/gate (wired in main) because it reuses the gate pipeline.
 	Eval func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	// Explain implements the explain subcommand (shorthand for eval --explain).
@@ -83,16 +86,51 @@ func DefaultIsTerminal() bool {
 }
 
 // EvaluateArgs examines command line arguments and terminal state to determine CLI workflow.
+// EnsureUserConfig must be set in production (main.go does); a nil value skips
+// the startup check entirely.
 func (r *Runner) EvaluateArgs(args []string) (Action, int) {
+	isTerminal := len(args) == 0 && r.IsTerminal != nil && r.IsTerminal()
+	if r.EnsureUserConfig != nil && (len(args) > 0 || isTerminal) {
+		if err := r.EnsureUserConfig(); err != nil {
+			if len(args) == 0 {
+				fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
+			} else {
+				return r.handleStartupError(args, err)
+			}
+		}
+	}
 	if len(args) > 0 {
 		return r.handleArgs(args)
 	}
 
-	if r.IsTerminal != nil && r.IsTerminal() {
+	if isTerminal {
 		return r.handleTerminal()
 	}
 
 	return ActionExecuteGate, 0
+}
+
+func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
+	code := 2
+	switch strings.ToLower(args[0]) {
+	case "ingest", "end-turn", "end_turn":
+		// Claude Code treats exit 2 from these hooks as a blocking error, and
+		// the gate's own config check already holds tool calls on any startup
+		// error, so these hooks never block on one.
+		code = 1
+	}
+	if errors.Is(err, config.ErrAccountHomeUnavailable) {
+		switch strings.ToLower(args[0]) {
+		case "doctor", "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
+			return r.handleArgs(args)
+		case "cache":
+			if len(args) == 1 || strings.EqualFold(args[1], "status") {
+				return r.handleArgs(args)
+			}
+		}
+	}
+	fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
+	return ActionHandled, code
 }
 
 func (r *Runner) handleArgs(args []string) (Action, int) {
@@ -412,8 +450,7 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	// If prompt not provided in CLI flags, attempt to read piped JSON from Stdin
 	if prompt == "" && r.Stdin != nil {
 		if r.IsTerminal != nil && r.IsTerminal() {
-			fmt.Fprintln(r.Stderr, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
-			return ActionHandled, 1
+			return r.failIngest(sessionID, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
 		}
 		stdinBytes, err := io.ReadAll(r.Stdin)
 		if err != nil {
@@ -441,8 +478,7 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	}
 
 	if strings.TrimSpace(prompt) == "" {
-		fmt.Fprintln(r.Stderr, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
-		return ActionHandled, 1
+		return r.failIngest(sessionID, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
 	}
 
 	if sessionID == "" {
@@ -474,6 +510,22 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	}
 
 	return ActionHandled, 0
+}
+
+// failIngest reports an ingest that recorded no prompt and returns exit code 1. When
+// the target session is known (from -s, the parsed payload, or "default" for a valid
+// payload without a session ID), it first clears that session's positive intent, so
+// the previous prompt's intent does not carry over to the prompt that was lost. An
+// abort, a taint, and an unreadable session file are kept.
+func (r *Runner) failIngest(sessionID, message string) (Action, int) {
+	fmt.Fprintln(r.Stderr, message)
+	if sessionID == "" {
+		return ActionHandled, 1
+	}
+	if err := session.ClearPositiveIntent(sessionID); err != nil {
+		fmt.Fprintf(r.Stderr, "Error: failed to clear previous intent for session '%s': %v\n", sessionID, err)
+	}
+	return ActionHandled, 1
 }
 
 func (r *Runner) handleClearIntent(args []string) (Action, int) {
@@ -566,8 +618,7 @@ func (r *Runner) sessionFromStdin() string {
 // handleEndTurn clears the stored prompt intent of exactly one session but
 // leaves an aborted session (abort flag) in place so background work stays
 // held. It is meant for Claude Code's Stop hook: stdout stays empty,
-// diagnostics go to stderr, and it always exits 0 so it can never keep the
-// agent from stopping.
+// diagnostics go to stderr, and failures here do not block stopping.
 func (r *Runner) handleEndTurn(args []string) (Action, int) {
 	var sessionID string
 	for i := 0; i < len(args); i++ {

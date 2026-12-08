@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,22 +74,25 @@ var errEvalUsage = errors.New("usage error")
 
 // Boundary stage outcomes reported as boundary_status in --json and in --explain.
 const (
-	boundaryStatusSkipped   = "skipped"   // the stage did not run (aborted session)
-	boundaryStatusNoTarget  = "no_target" // nothing to resolve; treated as contained
-	boundaryStatusContained = "contained" // target resolved inside the workspace
-	boundaryStatusEscaped   = "escaped"   // target outside the workspace or unresolvable
+	boundaryStatusSkipped   = "skipped"
+	boundaryStatusNoTarget  = "no_target"
+	boundaryStatusNoRoot    = "no_workspace_root"
+	boundaryStatusContained = "contained"
+	boundaryStatusEscaped   = "escaped"
 )
 
 func boundaryStatus(call *harness.NormalizedToolCall, t *gateTrace) string {
 	switch {
 	case !t.BoundaryRan:
 		return boundaryStatusSkipped
-	case strings.TrimSpace(call.TargetPath) == "":
-		return boundaryStatusNoTarget
-	case t.Contained:
-		return boundaryStatusContained
-	default:
+	case !t.Contained && call.NoWorkspaceRoot:
+		return boundaryStatusNoRoot
+	case !t.Contained:
 		return boundaryStatusEscaped
+	case call.NoWorkspaceRoot || len(call.Targets()) == 0:
+		return boundaryStatusNoTarget
+	default:
+		return boundaryStatusContained
 	}
 }
 
@@ -252,20 +256,24 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.cwd != "" && o.payloadFile != "" {
-		call.Cwd = o.cwd
+		// The user's --cwd stands in for the directory the harness reports.
+		call.Cwd, call.BoundaryCwd, call.AgentCwd = o.cwd, o.cwd, false
+		call.NoWorkspaceRoot = false
 	}
 
 	// One path resolution budget for the whole evaluation, as in the hook (runGate).
 	defer boundary.BeginEvaluation()()
 
 	cfg := evalLoadConfig(call)
+	e := &fastpath.Evaluation{Paths: new(boundary.PathLookups)}
+	tampering := e.CheckAntiTampering(call)
 	intent := applyEvalIntent(call, cfg, o.intent)
 	var trace *gateTrace
-	// Anti-tampering outranks the aborted-session hold, as in the hook (gateHold).
-	if intent.Aborted && !fastpath.IsTamperingDenial(fastpath.CheckAntiTampering(call)) {
+	// Anti-tampering outranks the aborted-session hold, as in the hook.
+	if intent.Aborted && !fastpath.IsTamperingDenial(tampering) {
 		trace = &gateTrace{Final: applyAuditMode(abortedSessionResult(), cfg.Mode)}
 	} else {
-		trace = traceGateEvaluation(call, cfg, o.offline)
+		trace = traceAfterTampering(context.Background(), call, cfg, o.offline, tampering, e)
 	}
 	rep := buildEvalReport(call, cfg, trace, o.offline)
 	rep.Intent, rep.IntentApplied, rep.IntentNote = o.intent, intent.Applied, intent.Note
@@ -398,6 +406,9 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 	hdr("Normalized tool call")
 	fmt.Fprintf(w, "    harness: %s\n    tool:    %s\n    command: %s\n    target:  %s\n    cwd:     %s\n",
 		call.Harness, call.ToolName, call.Command, call.TargetPath, call.Cwd)
+	if len(call.AdditionalTargets) > 0 {
+		fmt.Fprintf(w, "    additional targets: %q\n", call.AdditionalTargets)
+	}
 	if len(call.WorkspaceRoots) > 0 {
 		fmt.Fprintf(w, "    roots:   %s\n", strings.Join(call.WorkspaceRoots, ", "))
 	}
@@ -428,10 +439,22 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 		fmt.Fprintln(w, "    skipped (anti-tampering decided)")
 	case rep.BoundaryStatus == boundaryStatusSkipped:
 		fmt.Fprintln(w, "    skipped (session aborted)")
+	case rep.BoundaryStatus == boundaryStatusNoRoot:
+		fmt.Fprintln(w, "    no workspace root reported by the harness")
+	case rep.BoundaryStatus == boundaryStatusNoTarget && call.NoWorkspaceRoot:
+		fmt.Fprintln(w, "    no local target or command requires a workspace root")
 	case rep.BoundaryStatus == boundaryStatusNoTarget:
 		fmt.Fprintln(w, "    no target path: treated as contained")
+	case rep.BoundaryStatus == boundaryStatusContained && len(call.AdditionalTargets) > 0:
+		fmt.Fprintln(w, "    all targets are inside the workspace")
 	case rep.BoundaryStatus == boundaryStatusContained:
 		fmt.Fprintln(w, "    target is inside the workspace")
+	case call.PatchTargetsUnverified:
+		fmt.Fprintln(w, "    patch targets could not be verified at the working directory")
+	case len(call.Targets()) == 0:
+		fmt.Fprintln(w, "    working directory is OUTSIDE the workspace (or could not be resolved)")
+	case len(call.AdditionalTargets) > 0:
+		fmt.Fprintln(w, "    a target or the working directory is OUTSIDE the workspace (or could not be resolved)")
 	default:
 		fmt.Fprintln(w, "    target is OUTSIDE the workspace (or could not be resolved)")
 	}

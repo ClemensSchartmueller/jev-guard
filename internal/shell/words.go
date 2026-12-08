@@ -1,13 +1,19 @@
-package fastpath
+package shell
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
-// maxShellNesting bounds how deep strings that a program will run are read as commands.
-const maxShellNesting = 3
+// MaxNesting bounds how deep strings that a program will run are read as commands.
+const MaxNesting = 3
+
+// MaxCommandBytes bounds the size of one input command.
+const MaxCommandBytes = 2 << 20
 
 // The shell reader's cumulative work budget for one tool call, across every command, reading
 // and nested payload. It is checked before text is read, copied or recursed into, so hostile
@@ -15,95 +21,97 @@ const maxShellNesting = 3
 // of growing with the square or cube of its length. A reader over budget stops reading; its
 // caller reports the call as too large to check, never as clean.
 const (
-	maxShellReadBytes = 16 * maxGuardCommandBytes // text read and payload text copied
-	maxShellTokens    = 8 << 20                   // words, word forms and scan steps
-	maxShellPayloads  = 4096                      // nested commands read
+	maxShellReadBytes = 16 * MaxCommandBytes // text read and payload text copied
+	maxShellTokens    = 8 << 20              // words, word forms and scan steps
+	maxShellPayloads  = 4096                 // nested commands read
 )
 
-// shellReader reads commands under one work budget. The zero value is not ready; use
-// newShellReader.
-type shellReader struct {
+// Reader reads commands under one work budget. The zero value is not ready; use
+// NewReader.
+type Reader struct {
+	*LexCache
 	bytes, tokens, payloads int
-	deadline                time.Time
-	exhausted               bool
-	// tooDeep is set when a command a program will run was not read because it is nested
-	// deeper than maxShellNesting. Reading goes on, so a protected name found elsewhere is
+	Deadline                time.Time
+	Exhausted               bool
+	// TooDeep is set when a command a program will run was not read because it is nested
+	// deeper than MaxNesting. Reading goes on, so a protected name found elsewhere is
 	// still reported, but the caller must not report the call as clean.
-	tooDeep bool
-	// expands holds the words (and word forms) holding a $ or % that some shell would expand:
+	TooDeep bool
+	// Expands holds the words (and word forms) holding a $ or % that some shell would expand:
 	// one that was not single-quoted or escaped (see wordBuilder.expands). Only these words get
 	// the hook's environment variables filled in, so '$X/state' stays the literal name it is.
-	expands map[string]bool
+	Expands map[string]bool
 }
 
-func newShellReader() *shellReader { return &shellReader{expands: map[string]bool{}} }
+// NewReader starts a fresh shell analysis budget.
+func NewReader() *Reader { return &Reader{Expands: map[string]bool{}} }
 
-// incomplete reports why part of what the reader was given was not read, or "" when all of it was.
-func (r *shellReader) incomplete() string {
+// Incomplete reports why part of what the reader was given was not read, or "" when all of it was.
+func (r *Reader) Incomplete() string {
 	switch {
-	case r.exhausted:
+	case r.Exhausted:
 		return "a command needs more work to read than the check will do"
-	case r.tooDeep:
+	case r.TooDeep:
 		return "a command nests commands a program will run deeper than the check will read"
 	}
 	return ""
 }
 
-// spend charges work to the budget and reports whether it is still within it.
-func (r *shellReader) spend(bytes, tokens int) bool {
-	if !r.deadline.IsZero() && time.Now().After(r.deadline) {
-		r.exhausted = true
+// Spend charges work to the budget and reports whether it is still within it.
+func (r *Reader) Spend(bytes, tokens int) bool {
+	if !r.Deadline.IsZero() && time.Now().After(r.Deadline) {
+		r.Exhausted = true
 	}
-	if r.exhausted {
+	if r.Exhausted {
 		return false
 	}
 	r.bytes += bytes
 	r.tokens += tokens
 	if r.bytes > maxShellReadBytes || r.tokens > maxShellTokens {
-		r.exhausted = true
+		r.Exhausted = true
 	}
-	return !r.exhausted
+	return !r.Exhausted
 }
 
-// spendPayload charges one nested command of the given size before it is built.
-func (r *shellReader) spendPayload(size int) bool {
+// SpendPayload charges one nested command of the given size before it is built.
+func (r *Reader) SpendPayload(size int) bool {
 	r.payloads++
 	if r.payloads > maxShellPayloads {
-		r.exhausted = true
+		r.Exhausted = true
 	}
-	return r.spend(size, 1)
+	return r.Spend(size, 1)
 }
 
-// shellWords lists what a command's words may mean. The shell that will run the command is
+// Words lists what a command's words may mean. The shell that will run the command is
 // unknown and the shells disagree: a backslash escapes in POSIX shells and separates paths on
 // Windows, while PowerShell escapes with a backtick and cmd.exe with a caret. So the command is
 // read under each set of rules and all results are kept. This is deliberately not a shell
 // parser: it adds spellings and never decides between them. Quoted text stays text unless a
-// recognized program will run it (see commandPayloads) or it is a substitution. It cannot see
+// recognized program will run it (see Reader.CommandPayloads) or it is a substitution. It cannot see
 // variables or anything else the shell computes; globs and brace expansion are reported
-// separately as patterns (see shellReader.read). It reads with a fresh budget; callers that
-// must report an exhausted budget use a shellReader.
-func shellWords(command string) []string {
-	words, _ := newShellReader().read(command, false)
+// separately as patterns (see Reader.Read). It reads with a fresh budget; callers that
+// must report an exhausted budget use a Reader.
+func Words(command string) []string {
+	words, _ := NewReader().Read(command, false)
 	return words
 }
 
-// read returns a command's words (see shellWords) and its glob patterns: the words a POSIX
+// Read returns a command's words (see Words) and its glob patterns: the words a POSIX
 // shell or PowerShell would expand as a glob or brace pattern because they hold an unquoted
 // *, ?, [ or (POSIX only) {. In a pattern, quoted and escaped characters are escaped with a
 // backslash, so a quoted '*' stays literal. Reading stops once the budget is spent; check
-// r.incomplete. A command a program will run that is nested deeper than maxShellNesting is
-// not read and sets r.tooDeep; the rest is still read. With skipHeredocs set, heredoc bodies are left out: they are data unless a shell
-// reads them. Only the transcript guard's spelled-out-name rule uses that; path resolution still
+// r.Incomplete. A command a program will run that is nested deeper than MaxNesting is
+// not read and sets r.TooDeep. The rest is still read. With skipHeredocs set, heredoc bodies are left out
+// because they are data unless a shell reads them. Only the transcript guard's spelled-out-name rule uses that; path resolution still
 // sees those words, so a heredoc that a shell runs, or a marker misread as a heredoc, cannot
 // hide a real path.
-func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns []string) {
+func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []string) {
 	seen := map[string]bool{}
 	seenPatterns := map[string]bool{}
 	nested := map[string]bool{}
 	var visit func(text string, depth int)
 	visit = func(text string, depth int) {
-		if !r.spend(len(text), 0) {
+		if !r.Spend(len(text), 0) {
 			return
 		}
 		if skipHeredocs {
@@ -113,16 +121,16 @@ func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns [
 			if nested[payload] {
 				return
 			}
-			if depth >= maxShellNesting {
-				r.tooDeep = true
+			if depth >= MaxNesting {
+				r.TooDeep = true
 				return
 			}
 			nested[payload] = true
 			visit(payload, depth+1)
 		}
-		posix, posixPatterns, posixExpands := posixRead(text, true)
-		ps, psPatterns, psExpands := powerShellRead(text, true)
-		cmd, cmdExpands := cmdRead(text)
+		posix := r.Lex(text, LexPOSIX)
+		ps := r.Lex(text, LexPowerShell)
+		cmd := r.Lex(text, LexCmd)
 		fields := strings.Fields(text)
 		// Raw text: a $ in it is unquoted unless the word also holds a single quote.
 		fieldExpands := make([]bool, len(fields))
@@ -131,36 +139,46 @@ func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns [
 		}
 		// An apostrophe is not a quote in cmd.exe, so a word holding one came from text that
 		// the other shells read as quoted. Its quotes would be removed wrongly here.
-		kept, keptExpands := cmd[:0], cmdExpands[:0]
-		for i, word := range cmd {
-			if !strings.Contains(word, "'") {
-				kept = append(kept, word)
-				keptExpands = append(keptExpands, cmdExpands[i])
+		kept, keptExpands := cmd.Words, cmd.Expands
+		for i, word := range cmd.Words {
+			if strings.ContainsRune(word, '\'') {
+				// The cached command words are also used by command-position checks.
+				kept = append([]string(nil), cmd.Words[:i]...)
+				keptExpands = append([]bool(nil), cmd.Expands[:i]...)
+				for j := i + 1; j < len(cmd.Words); j++ {
+					if !strings.ContainsRune(cmd.Words[j], '\'') {
+						kept = append(kept, cmd.Words[j])
+						keptExpands = append(keptExpands, cmd.Expands[j])
+					}
+				}
+				break
 			}
 		}
-		readings := [][]string{posix, ps, kept, fields}
-		expands := [][]bool{posixExpands, psExpands, keptExpands, fieldExpands}
-		for _, pattern := range append(posixPatterns, psPatterns...) {
-			if !seenPatterns[pattern] {
-				seenPatterns[pattern] = true
-				patterns = append(patterns, pattern)
+		readings := [][]string{posix.Words, ps.Words, kept, fields}
+		expands := [][]bool{posix.Expands, ps.Expands, keptExpands, fieldExpands}
+		for _, reading := range []LexedWords{posix, ps} {
+			for _, pattern := range reading.Patterns {
+				if !seenPatterns[pattern] {
+					seenPatterns[pattern] = true
+					patterns = append(patterns, pattern)
+				}
 			}
 		}
-		if !r.spend(0, len(posixPatterns)+len(psPatterns)) {
+		if !r.Spend(0, len(posix.Patterns)+len(ps.Patterns)) {
 			return
 		}
 		for n, reading := range readings {
-			if !r.spend(0, len(reading)) {
+			if !r.Spend(0, len(reading)) {
 				return
 			}
 			for k, word := range reading {
 				forms := wordForms(word)
-				if !r.spend(0, len(forms)) {
+				if !r.Spend(0, len(forms)) {
 					return
 				}
 				for _, form := range forms {
 					if expands[n][k] && strings.ContainsAny(form, "$%") {
-						r.expands[form] = true
+						r.Expands[form] = true
 					}
 					if !seen[form] {
 						seen[form] = true
@@ -168,15 +186,20 @@ func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns [
 					}
 				}
 			}
-			for _, payload := range r.commandPayloads(reading) {
+			for _, payload := range r.CommandPayloads(reading) {
 				nest(payload)
 			}
-			if r.exhausted {
+			if r.Exhausted {
 				return
 			}
 		}
-		for _, substitution := range commandSubstitutions(text) {
+		for _, substitution := range CommandSubstitutions(text) {
 			nest(substitution)
+		}
+		// The scanners for substitutions, comments and heredocs know only ASCII quotes. Read
+		// PowerShell's quoting of the same text as well.
+		if respelled := PowerShellSpelling(text); respelled != text {
+			visit(respelled, depth)
 		}
 	}
 	visit(command, 0)
@@ -192,10 +215,10 @@ var interpreterFlags = map[string][]string{
 	"bun": {"-e", "--eval"}, "perl": {"-e", "-E", "-ne", "-pe"}, "ruby": {"-e", "-ne", "-pe"}, "php": {"-r"}, "lua": {"-e"},
 }
 
-// commandPayloads returns the strings in a command's words that a recognized program will run.
+// CommandPayloads returns the strings in a command's words that a recognized program will run.
 // Every scan and every payload is charged to the budget before it happens; once the budget is
 // spent, the payloads found so far are returned.
-func (r *shellReader) commandPayloads(words []string) []string {
+func (r *Reader) CommandPayloads(words []string) []string {
 	var payloads []string
 	// Index the next shell command flag once, rather than searching every suffix.
 	next := make([]int, len(words)+1)
@@ -203,7 +226,7 @@ func (r *shellReader) commandPayloads(words []string) []string {
 	argument[len(words)] = len(words)
 	next[len(words)] = len(words)
 	for i := len(words) - 1; i >= 0; i-- {
-		if !r.spend(len(words[i]), 1) {
+		if !r.Spend(len(words[i]), 1) {
 			return payloads
 		}
 		argument[i] = argument[i+1]
@@ -230,14 +253,14 @@ func (r *shellReader) commandPayloads(words []string) []string {
 		return suffix[i]
 	}
 	add := func(size int, build func() string) bool {
-		if !r.spendPayload(size) {
+		if !r.SpendPayload(size) {
 			return false
 		}
 		payloads = append(payloads, build())
 		return true
 	}
 	for i, word := range words {
-		name := programName(word)
+		name := ProgramName(word)
 		rest := words[i+1:]
 		switch {
 		case name == "eval":
@@ -245,13 +268,13 @@ func (r *shellReader) commandPayloads(words []string) []string {
 				return payloads
 			}
 		case shellPrograms[name]:
-			if !r.spend(joinedSize(i+1), 2*len(rest)) {
+			if !r.Spend(joinedSize(i+1), 2*len(rest)) {
 				return payloads
 			}
 			j := next[i+1]
 			if j < len(words) {
 				if oversizedShortFlag(words[j]) {
-					r.exhausted = true
+					r.Exhausted = true
 					return payloads
 				}
 				value, attached := strings.CutPrefix(words[j], "--command=")
@@ -267,7 +290,7 @@ func (r *shellReader) commandPayloads(words []string) []string {
 				}
 			}
 		case name == "cmd":
-			if !r.spend(joinedSize(i+1), 2*len(rest)) {
+			if !r.Spend(joinedSize(i+1), 2*len(rest)) {
 				return payloads
 			}
 			for j, flag := range rest {
@@ -281,7 +304,7 @@ func (r *shellReader) commandPayloads(words []string) []string {
 				}
 			}
 		case name == "powershell" || name == "pwsh":
-			if !r.spend(joinedSize(i+1), 2*len(rest)) {
+			if !r.Spend(joinedSize(i+1), 2*len(rest)) {
 				return payloads
 			}
 			// PowerShell runs its arguments as a command, with or without -Command.
@@ -302,7 +325,7 @@ func (r *shellReader) commandPayloads(words []string) []string {
 			if len(flags) == 0 {
 				continue
 			}
-			if !r.spend(len(flags)*joinedSize(i+1), len(flags)*len(rest)) {
+			if !r.Spend(len(flags)*joinedSize(i+1), len(flags)*len(rest)) {
 				return payloads
 			}
 			for _, known := range flags {
@@ -320,8 +343,8 @@ func (r *shellReader) commandPayloads(words []string) []string {
 	return payloads
 }
 
-// programName reduces /usr/bin/Python3.exe to python3.
-func programName(word string) string {
+// ProgramName reduces /usr/bin/Python3.exe to python3.
+func ProgramName(word string) string {
 	if i := strings.LastIndexAny(word, `/\`); i >= 0 {
 		word = word[i+1:]
 	}
@@ -333,20 +356,57 @@ func interpreterName(name string) string {
 	return strings.TrimRight(name, "0123456789.")
 }
 
-// commandSubstitutions returns the outermost $(...) and `...` spans a POSIX shell would run,
+// CommandSubstitutions returns the outermost $(...) and `...` spans a POSIX shell would run,
 // in one pass. Single-quoted text is skipped except in unquoted heredoc bodies,
-// where quote characters are data and substitutions still execute.
-func commandSubstitutions(s string, heredoc ...bool) []string {
+// where quote characters are data and substitutions still execute. Inside double quotes a
+// single quote is an ordinary character, and substitutions still run. Inside a $(...) span,
+// quoted parentheses do not end the span.
+//
+// Bash reads $'...' with backslash escapes, so an escaped quote does not end it, while
+// other shells (PowerShell) read the same text as $ and an ordinary single-quoted string.
+// The text is scanned both ways and the spans are combined, so either reading can only
+// add spans.
+func CommandSubstitutions(s string, heredoc ...bool) []string {
+	inHeredoc := len(heredoc) > 0 && heredoc[0]
+	spans := commandSubstitutions(s, inHeredoc, false)
+	if strings.Contains(s, "$'") {
+		seen := make(map[string]bool, len(spans))
+		for _, span := range spans {
+			seen[span] = true
+		}
+		for _, span := range commandSubstitutions(s, inHeredoc, true) {
+			if !seen[span] {
+				seen[span] = true
+				spans = append(spans, span)
+			}
+		}
+	}
+	return spans
+}
+
+func commandSubstitutions(s string, inHeredoc, ansiC bool) []string {
 	var spans []string
 	depth, start := 0, 0
+	double := false // at depth 0: inside a double-quoted string
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '\\':
 			i++
-		case c == '\'' && depth == 0 && (len(heredoc) == 0 || !heredoc[0]):
+		case c == '"' && depth == 0 && !inHeredoc:
+			double = !double
+		case c == '"' && depth > 0:
+			// Quoted text within the span is kept in it; its own substitutions are found
+			// when the span is read.
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case c == '\'' && (depth > 0 || !double && !inHeredoc):
 			end := strings.IndexByte(s[i+1:], '\'')
 			if end < 0 {
-				return spans
+				i = len(s)
+				break
 			}
 			i += end + 1
 		case c == '`' && depth == 0:
@@ -362,6 +422,12 @@ func commandSubstitutions(s string, heredoc ...bool) []string {
 			}
 			spans = append(spans, s[i+1:end])
 			i = end
+		case ansiC && c == '$' && i+1 < len(s) && s[i+1] == '\'' && (depth > 0 || !double && !inHeredoc):
+			for i += 2; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
 		case c == '$' && i+1 < len(s) && s[i+1] == '(':
 			if depth == 0 {
 				start = i + 2
@@ -393,8 +459,8 @@ func stripHeredocBodies(s string) string { return readHeredocs(s, nil) }
 // marker, and capture(marker+"\\x00"+body, quoted) delivers its body. Markers
 // replace stdin redirections so a single command reading associates each input
 // with its receiver, including inputs on later commands and pipeline stages.
-func readHeredocs(s string, capture func(string, bool) string, readers ...*shellReader) string {
-	charge := func(n int) bool { return len(readers) == 0 || readers[0].spend(n, 1) }
+func readHeredocs(s string, capture func(string, bool) string, readers ...*Reader) string {
+	charge := func(n int) bool { return len(readers) == 0 || readers[0].Spend(n, 1) }
 	if !strings.Contains(s, "<<") {
 		return s
 	}
@@ -483,7 +549,7 @@ func readHeredocs(s string, capture func(string, bool) string, readers ...*shell
 						end += 2
 						continue
 					}
-					if isShellSpace(c) || strings.ContainsRune(";&|()<>", rune(c)) {
+					if IsSpace(c) || strings.ContainsRune(";&|()<>", rune(c)) {
 						break
 					}
 					end++
@@ -492,7 +558,7 @@ func readHeredocs(s string, capture func(string, bool) string, readers ...*shell
 				if !charge(end - j) {
 					return out.String()
 				}
-				args := posixWords(s[j:end])
+				args := POSIXWords(s[j:end])
 				capture(marker+"\x00"+strings.Join(args, " "), true)
 				out.WriteString(" " + marker + " ")
 				i = end - 1
@@ -511,13 +577,13 @@ func readHeredocs(s string, capture func(string, bool) string, readers ...*shell
 				j++
 			}
 			end := j
-			for end < len(s) && !isShellSpace(s[end]) && strings.IndexByte(";&|<>()", s[end]) < 0 {
+			for end < len(s) && !IsSpace(s[end]) && strings.IndexByte(";&|<>()", s[end]) < 0 {
 				end++
 			}
 			if !charge(end - j) {
 				return out.String()
 			}
-			if words := posixWords(s[j:end]); len(words) == 1 && words[0] != "" {
+			if words := POSIXWords(s[j:end]); len(words) == 1 && words[0] != "" {
 				marker := ""
 				if capture != nil {
 					marker = capture("", false)
@@ -566,7 +632,7 @@ func readHeredocs(s string, capture func(string, bool) string, readers ...*shell
 			pending = nil
 		default:
 			out.WriteByte(c)
-			atWordStart = isShellSpace(c) || strings.IndexByte(";&|(", c) >= 0
+			atWordStart = IsSpace(c) || strings.IndexByte(";&|(", c) >= 0
 		}
 	}
 	return out.String()
@@ -601,12 +667,13 @@ func wordForms(word string) []string {
 	return forms
 }
 
-func isShellSpace(c byte) bool {
+// IsSpace reports whether c is shell whitespace.
+func IsSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 // wordBuilder collects words, keeping an empty quoted word distinct from no word. With track
-// set, it also collects the words a shell would expand as glob patterns (see shellReader.read).
+// set, it also collects the words a shell would expand as glob patterns (see Reader.Read).
 type wordBuilder struct {
 	words   []string
 	current strings.Builder
@@ -623,8 +690,8 @@ type wordBuilder struct {
 	glob     bool
 }
 
-// patternMeta are the characters escaped when they are literal in a pattern.
-const patternMeta = `*?[]{},\`
+// PatternMeta are the characters escaped when they are literal in a pattern.
+const PatternMeta = `*?[]{},\`
 
 // writeByte adds a literal character: one that was quoted or escaped. A literal $ is also
 // escaped in a pattern, so that only a variable the shell expands is filled in.
@@ -632,7 +699,7 @@ func (b *wordBuilder) writeByte(c byte) {
 	b.current.WriteByte(c)
 	b.started = true
 	if b.track {
-		if c == '$' || strings.IndexByte(patternMeta, c) >= 0 {
+		if c == '$' || strings.IndexByte(PatternMeta, c) >= 0 {
 			b.pattern.WriteByte('\\')
 		}
 		b.pattern.WriteByte(c)
@@ -697,6 +764,9 @@ func (b *wordBuilder) flush() {
 }
 
 // hasBraceExpansion ignores literal braces and scans nested groups in linear time.
+// BraceSequence matches Bash's {x..y} and {x..y..step} sequence expressions.
+var BraceSequence = regexp.MustCompile(`\{(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.-?[0-9]+)?\}`)
+
 func hasBraceExpansion(pattern string) bool {
 	var commas []bool
 	for i := 0; i < len(pattern); i++ {
@@ -719,7 +789,7 @@ func hasBraceExpansion(pattern string) bool {
 			}
 		}
 	}
-	return braceSequence.MatchString(pattern)
+	return BraceSequence.MatchString(pattern)
 }
 
 // commentMayStart reports whether a '#' at i can begin a comment: only at the start of
@@ -733,14 +803,14 @@ func commentMayStart(s string, i int) bool {
 	return strings.IndexByte(" \t\r\n;&|(<>", s[i-1]) >= 0
 }
 
-// posixWords splits like sh and bash: backslash escapes, single and double quotes, adjacent
+// POSIXWords splits like sh and bash: backslash escapes, single and double quotes, adjacent
 // segments, line continuations, and the $'...' and $"..." forms.
-func posixWords(s string) []string {
+func POSIXWords(s string) []string {
 	words, _, _ := posixRead(s, false)
 	return words
 }
 
-// posixRead is posixWords that, with track set, also returns the glob and brace patterns. It
+// posixRead is POSIXWords that, with track set, also returns the glob and brace patterns. It
 // also reports which words hold a variable the shell expands (see wordBuilder.expanded).
 // Optional commands mode preserves unquoted control operators as commandSeparator tokens.
 func posixRead(s string, track bool, commands ...bool) (words, patterns []string, expanded []bool) {
@@ -785,7 +855,7 @@ func posixRead(s string, track bool, commands ...bool) (words, patterns []string
 			for j < len(s) && strings.ContainsRune("<>&|", rune(s[j])) {
 				j++
 			}
-			for j < len(s) && isShellSpace(s[j]) && s[j] != '\n' {
+			for j < len(s) && IsSpace(s[j]) && s[j] != '\n' {
 				j++
 			}
 			var quote byte
@@ -806,13 +876,13 @@ func posixRead(s string, track bool, commands ...bool) (words, patterns []string
 					j += 2
 					continue
 				}
-				if isShellSpace(s[j]) || strings.ContainsRune(";&|()<>", rune(s[j])) {
+				if IsSpace(s[j]) || strings.ContainsRune(";&|()<>", rune(s[j])) {
 					break
 				}
 				j++
 			}
 			i = j - 1
-		case isShellSpace(c):
+		case IsSpace(c):
 			b.flush()
 		case c == '\\':
 			i++
@@ -963,46 +1033,83 @@ func parseDigits(s string, base, width int) (uint64, int) {
 	return value, used
 }
 
-// powerShellWords splits like PowerShell: a backtick escapes outside single quotes, a doubled
+// PowerShellWords splits like PowerShell: a backtick escapes outside single quotes, a doubled
 // quote is a literal quote, and a backslash is an ordinary character. The escape is read as
-// removing the backtick, so control escapes such as `n give the plain letter.
-func powerShellWords(s string) []string {
-	words, _, _ := powerShellRead(s, false)
+// removing the backtick, so control escapes such as `n give the plain letter. PowerShell also
+// reads the typographic quotes (see PowerShellQuoteChars) as quotes, any single quote closing
+// a string any other opened, and Unicode space separators as whitespace.
+func PowerShellWords(s string) []string {
+	words, _, _ := PowerShellRead(s, false)
 	return words
 }
 
-// powerShellRead is powerShellWords that, with track set, also returns the wildcard patterns,
+// PowerShellRead is PowerShellWords that, with track set, also returns the wildcard patterns,
 // which cmdlets such as Get-Content expand themselves. PowerShell has no brace expansion. It
 // also reports which words hold a variable PowerShell expands (see wordBuilder.expanded).
-func powerShellRead(s string, track bool, commands ...bool) (words, patterns []string, expanded []bool) {
-	b := wordBuilder{track: track}
+func PowerShellRead(s string, track bool, commands ...bool) (words, patterns []string, expanded []bool) {
+	b, _ := powerShellLex(s, track, len(commands) > 0 && commands[0])
+	return b.words, b.patterns, b.expanded
+}
+
+// PowerShellRejects reports whether PowerShell refuses to parse s because it holds a '<'
+// outside strings and comments: PowerShell reserves that operator, so none of s runs. A
+// POSIX heredoc operator that PowerShell would see makes the whole text fail under it.
+func PowerShellRejects(s string) bool {
+	_, lessThan := powerShellLex(s, false, true)
+	return lessThan
+}
+
+// powerShellLex reads s as PowerShellRead does. It also reports whether an unquoted '<'
+// outside comments was seen; that is only meaningful when commands is set.
+func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool) {
+	b = wordBuilder{track: track}
+	var noHereEnd [2]bool
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c == '@' {
+			// A here-string: @' or @" ends its line, and the string runs to a line that
+			// starts with a quote of the same kind followed by @.
+			if quote, body, end := powerShellHereString(s, i, &noHereEnd); end > 0 {
+				b.started = true
+				for j := 0; j < len(body); j++ {
+					if quote == '"' && body[j] == '`' && j+1 < len(body) {
+						j++
+						b.writeByte(body[j])
+					} else if quote == '"' {
+						b.writeExpanding(body[j])
+					} else {
+						b.writeByte(body[j])
+					}
+				}
+				i = end
+				continue
+			}
+		}
 		switch {
-		case len(commands) > 0 && commands[0] && (c == '(' || c == ')'):
+		case command && (c == '(' || c == ')'):
 			b.flush()
 
-		case len(commands) > 0 && commands[0] && strings.HasPrefix(s[i:], "<#"):
+		case command && strings.HasPrefix(s[i:], "<#"):
 			if end := strings.Index(s[i+2:], "#>"); end >= 0 {
 				i += end + 3
 			} else {
 				i = len(s)
 			}
 
-		case len(commands) > 0 && commands[0] && c == '#' && !b.started && commentMayStart(s, i):
+		case command && c == '#' && !b.started && commentMayStart(s, i):
 			if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
 				i += end - 1
 			} else {
 				i = len(s)
 			}
-		case len(commands) > 0 && commands[0] && (strings.HasPrefix(s[i:], "$((") || strings.HasPrefix(s[i:], "((")):
+		case command && (strings.HasPrefix(s[i:], "$((") || strings.HasPrefix(s[i:], "((")):
 			if end := strings.Index(s[i:], "))"); end >= 0 {
 				i += end + 1
 			} else {
 				i = len(s)
 			}
 
-		case len(commands) > 0 && commands[0] && strings.ContainsRune(";&|()\n", rune(c)):
+		case command && strings.ContainsRune(";&|()\n", rune(c)):
 			b.flush()
 			if c == '|' && (i+1 == len(s) || s[i+1] != '|') && (i == 0 || s[i-1] != '|') {
 				b.writeString(pipelineSeparator)
@@ -1013,62 +1120,199 @@ func powerShellRead(s string, track bool, commands ...bool) (words, patterns []s
 				b.writeString(commandSeparator)
 			}
 			b.flush()
-		case isShellSpace(c):
+		case IsSpace(c):
 			b.flush()
+		case powerShellSpace(s, i) > 0:
+			b.flush()
+			i += powerShellSpace(s, i) - 1
+		case c == '`' && i+1 < len(s) && s[i+1] == '\n':
+			// A line continuation separates words.
+			b.flush()
+			i++
 		case c == '`':
 			i++
 			if i < len(s) {
 				b.writeByte(s[i])
 			}
-		case c == '\'':
+		case strings.IndexByte("'\"\xe2", c) >= 0 && powerShellQuoteAt(s, i):
+			// A doubled quote of the same kind is one literal quote: the second one.
+			quote, width := powerShellQuote(s, i)
 			b.started = true
-			for i++; i < len(s); i++ {
-				if s[i] == '\'' {
-					if i+1 < len(s) && s[i+1] == '\'' {
-						i++
-					} else {
-						break
-					}
-				}
-				b.writeByte(s[i])
-			}
-		case c == '"':
-			b.started = true
-			for i++; i < len(s); i++ {
-				if s[i] == '`' && i+1 < len(s) {
+			for i += width; i < len(s); i++ {
+				if quote == '"' && s[i] == '`' && i+1 < len(s) {
 					i++
 					b.writeByte(s[i])
 					continue
-				} else if s[i] == '"' {
-					if i+1 < len(s) && s[i+1] == '"' {
-						i++
-					} else {
+				}
+				if q, w := powerShellQuote(s, i); q == quote {
+					next, _ := powerShellQuote(s, i+w)
+					if next != quote {
+						i += w - 1
 						break
 					}
+					i += w
 				}
-				b.writeExpanding(s[i])
+				if quote == '"' {
+					b.writeExpanding(s[i])
+				} else {
+					b.writeByte(s[i])
+				}
 			}
 		default:
+			lessThan = lessThan || c == '<'
 			b.writeRaw(c)
 		}
 	}
 	b.flush()
-	return b.words, b.patterns, b.expanded
+	return b, lessThan
 }
 
-// cmdWords reads cmd.exe escaping followed by Windows program argument splitting.
-func cmdWords(s string) []string {
-	words, _ := cmdRead(s)
+// powerShellHereString reads a here-string whose @ is at s[i]. It returns the quote kind,
+// the string's text and the index of the closing @, or end 0 when none starts at s[i].
+// noEnd records the quote kinds (single, double) with no closing line after a failed search,
+// so that a later search does not scan the rest of the text again.
+func powerShellHereString(s string, i int, noEnd *[2]bool) (quote byte, body string, end int) {
+	quote, width := powerShellQuote(s, i+1)
+	if quote == 0 {
+		return 0, "", 0
+	}
+	kind := 0
+	if quote == '"' {
+		kind = 1
+	}
+	if noEnd[kind] {
+		return 0, "", 0
+	}
+	start := i + 1 + width
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r') {
+		start++
+	}
+	if start >= len(s) || s[start] != '\n' {
+		return 0, "", 0
+	}
+	start++
+	for pos := start - 1; pos < len(s); {
+		nl := strings.IndexByte(s[pos:], '\n')
+		if nl < 0 {
+			break
+		}
+		line := pos + nl + 1
+		if q, w := powerShellQuote(s, line); q == quote && line+w < len(s) && s[line+w] == '@' {
+			if line-1 < start {
+				return quote, "", line + w
+			}
+			return quote, strings.TrimSuffix(s[start:line-1], "\r"), line + w
+		}
+		pos = line
+	}
+	noEnd[kind] = true
+	return 0, "", 0
+}
+
+// PowerShellQuoteChars are the typographic characters PowerShell reads as single quotes
+// (U+2018, U+2019, U+201A, U+201B) or double quotes (U+201C, U+201D, U+201E). Other shells
+// read them as ordinary text.
+const PowerShellQuoteChars = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+
+var powerShellQuoteReplacer = strings.NewReplacer(
+	"\u2018", "'", "\u2019", "'", "\u201a", "'", "\u201b", "'",
+	"\u201c", `"`, "\u201d", `"`, "\u201e", `"`,
+)
+
+// PowerShellSpelling respells the quoting that only PowerShell reads, so that scanners which
+// know only ASCII quotes see PowerShell's strings: each typographic quote becomes its ASCII
+// counterpart, a line continuation (a backtick before a line end) a space, and each here-string (@'...'@, @"..."@) a
+// one-line string of the same kind with its quotes removed. Literal text inside strings may change; the result is an extra
+// reading, never a replacement for the text. Text without such quoting is returned as is.
+func PowerShellSpelling(s string) string {
+	if strings.ContainsAny(s, PowerShellQuoteChars) {
+		s = powerShellQuoteReplacer.Replace(s)
+	}
+	if strings.Contains(s, "`\n") || strings.Contains(s, "`\r\n") {
+		// Line continuations; Windows PowerShell may also continue a line ended by CR LF.
+		s = strings.NewReplacer("`\r\n", " ", "`\n", " ").Replace(s)
+	}
+	if !strings.Contains(s, "@'") && !strings.Contains(s, `@"`) {
+		return s
+	}
+	var out strings.Builder
+	var noEnd [2]bool
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '@' {
+			continue
+		}
+		quote, body, end := powerShellHereString(s, i, &noEnd)
+		if end == 0 {
+			continue
+		}
+		body = strings.ReplaceAll(body, string(quote), "")
+		if strings.HasSuffix(body, "\\") {
+			body += " "
+		}
+		out.WriteString(s[last:i])
+		out.WriteByte(quote)
+		out.WriteString(body)
+		out.WriteByte(quote)
+		last, i = end+1, end
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// powerShellQuote returns the quote kind (' or ") PowerShell reads at s[i] and its width in
+// bytes, or 0 when s[i] starts no quote.
+func powerShellQuote(s string, i int) (byte, int) {
+	if i >= len(s) {
+		return 0, 0
+	}
+	switch s[i] {
+	case '\'', '"':
+		return s[i], 1
+	case 0xe2:
+		if i+2 < len(s) && s[i+1] == 0x80 {
+			switch s[i+2] {
+			case 0x98, 0x99, 0x9a, 0x9b:
+				return '\'', 3
+			case 0x9c, 0x9d, 0x9e:
+				return '"', 3
+			}
+		}
+	}
+	return 0, 0
+}
+
+func powerShellQuoteAt(s string, i int) bool {
+	quote, _ := powerShellQuote(s, i)
+	return quote != 0
+}
+
+// powerShellSpace returns the width of the non-ASCII whitespace character PowerShell
+// separates words with at s[i] (U+0085, U+00A0 and the Unicode separators), or 0.
+func powerShellSpace(s string, i int) int {
+	if s[i] < utf8.RuneSelf {
+		return 0
+	}
+	r, width := utf8.DecodeRuneInString(s[i:])
+	if r == '\u0085' || r == '\u00a0' || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp) {
+		return width
+	}
+	return 0
+}
+
+// CmdWords reads cmd.exe escaping followed by Windows program argument splitting.
+func CmdWords(s string) []string {
+	words, _ := CmdRead(s)
 	return words
 }
 
-// cmdRead first removes cmd.exe carets outside quotes, then reads the command
+// CmdRead first removes cmd.exe carets outside quotes, then reads the command
 // line as the target program's Windows argv parser does. An escaped quote still
 // reaches that parser as syntax, rather than as a literal filename character.
 // It also reports which words hold a %, which cmd.exe expands as a variable
 // before it reads quotes and carets. With commands set, unquoted ; & | ( ) and
 // newline split the line into commands unless a caret escaped them.
-func cmdRead(s string, commands ...bool) (words []string, expanded []bool) {
+func CmdRead(s string, commands ...bool) (words []string, expanded []bool) {
 	var line strings.Builder
 	var escaped []bool
 	quoted := false
@@ -1137,7 +1381,7 @@ func cmdRead(s string, commands ...bool) (words []string, expanded []bool) {
 				b.writeString(commandSeparator)
 			}
 			b.flush()
-		case isShellSpace(c) && !quoted:
+		case IsSpace(c) && !quoted:
 			b.flush()
 		default:
 			b.writeByte(c)
@@ -1147,8 +1391,8 @@ func cmdRead(s string, commands ...bool) (words []string, expanded []bool) {
 	return b.words, b.expanded
 }
 
-// readHeredocBodies adapts hook analysis to the shared marker-based reader.
-func readHeredocBodies(s string, body func(string, bool, string)) string {
+// ReadHeredocBodies adapts hook analysis to the shared marker-based reader.
+func ReadHeredocBodies(s string, body func(string, bool, string)) string {
 	type doc struct {
 		marker, text string
 		quoted       bool
@@ -1180,3 +1424,6 @@ func readHeredocBodies(s string, body func(string, bool, string)) string {
 	}
 	return clean
 }
+
+// IsShellProgram reports whether a normalized program name names a shell.
+func IsShellProgram(name string) bool { return shellPrograms[name] }

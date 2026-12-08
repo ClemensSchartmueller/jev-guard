@@ -172,12 +172,12 @@ func TestUnquotedHeredocHint(t *testing.T) {
 // stricter reading.
 func TestSelfInvocationBashToolLineContinuation(t *testing.T) {
 	for _, cmd := range []string{"rm -rf ./build/* \\\n  ./dist/*", "ls \\\n  ./dist/*", "echo a \\\n jev-guard ingest"} {
-		if got := checkSelfInvocation(&harness.NormalizedToolCall{ToolName: "Bash", Command: cmd}); got != nil {
+		if got := checkSelfInvocation(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: cmd}); got != nil {
 			t.Errorf("Bash %q: got %+v, want no verdict", cmd, got)
 		}
 	}
 	for _, cmd := range []string{"jev-guard ingest \\\n  --prompt x", "bash -c 'jev-guard ingest'", "pwsh -c 'echo ok\njev-guard ingest'"} {
-		if got := checkSelfInvocation(&harness.NormalizedToolCall{ToolName: "Bash", Command: cmd}); got == nil || got.Decision != harness.DecisionDeny {
+		if got := checkSelfInvocation(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: cmd}); got == nil || got.Decision != harness.DecisionDeny {
 			t.Errorf("Bash %q: got %+v, want deny", cmd, got)
 		}
 	}
