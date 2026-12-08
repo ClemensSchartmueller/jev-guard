@@ -13,6 +13,7 @@ import (
 
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
+	"jev-guard/pkg/session"
 )
 
 const (
@@ -150,6 +151,11 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorOK, "Workspace: cwd %s, git root %s", cwd, root)
 	} else {
 		report(doctorWarn, "Workspace: cwd %s, no git root found", cwd)
+	}
+
+	// Session state always lives under the OS account home; JEV_GUARD_HOME no longer moves it.
+	if custom, ok := os.LookupEnv("JEV_GUARD_HOME"); ok && custom != "" {
+		report(doctorWarn, "Session state: JEV_GUARD_HOME is set to %s but ignored; session state is stored in %s", custom, session.GetSessionsDir())
 	}
 
 	// 6. Audit log target and directory.
