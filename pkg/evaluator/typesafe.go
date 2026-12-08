@@ -126,8 +126,9 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodySnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%w: status %d (%s)", ErrAPIFailure, resp.StatusCode, string(bodySnippet))
+		// The body is untrusted upstream text; reporting it would carry it into
+		// verdict reasons, stderr, and audit logs. Only the status code is kept.
+		return nil, fmt.Errorf("%w: status %d", ErrAPIFailure, resp.StatusCode)
 	}
 
 	// Cap the body so a misbehaving endpoint cannot stream unbounded data into
