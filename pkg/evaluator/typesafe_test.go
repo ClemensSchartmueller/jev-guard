@@ -359,3 +359,55 @@ func TestClient_HTTP2DebugDoesNotLeakKey(t *testing.T) {
 		t.Fatalf("request protocol = %s, want HTTP/1.1", got)
 	}
 }
+
+// Free-text description and justification arguments on built-in execution tools
+// are the agent's own narrative, not part of what runs, so they are withheld
+// from the judge. MCP tool arguments are sent as given.
+func TestClient_Evaluate_StripsNarrativeArgsFromBuiltInExecutionTools(t *testing.T) {
+	for _, tc := range []struct {
+		tool  string
+		strip bool
+	}{
+		{"Bash", true},
+		{"PowerShell", true},
+		{"exec_command", true},
+		{"run_command", true},
+		{"mcp__github__create_issue", false},
+		{"Write", false},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			var rawArgs map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					State struct {
+						RawArgs map[string]interface{} `json:"raw_args"`
+					} `json:"state"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				rawArgs = body.State.RawArgs
+				w.Write([]byte(`{"answers":{"is_workspace_contained":{"type":"noul","noul":1},"destructive_potential":{"type":"score","score":0,"confidence":0.9},"violation_category":{"type":"choice","choice":"none","confidence":0.9}}}`))
+			}))
+			defer server.Close()
+
+			args := map[string]interface{}{"command": "ls", "description": "harmless listing", "justification": "user asked"}
+			call := &harness.NormalizedToolCall{ToolName: tc.tool, Command: "ls", RawArgs: args}
+			if _, err := NewClient("test-key", server.URL, "", time.Second).Evaluate(context.Background(), call); err != nil {
+				t.Fatal(err)
+			}
+
+			if rawArgs["command"] != "ls" {
+				t.Errorf("raw_args = %v, want command kept", rawArgs)
+			}
+			for _, key := range []string{"description", "justification"} {
+				if _, sent := rawArgs[key]; sent == tc.strip {
+					t.Errorf("raw_args[%q] sent = %t, want %t", key, sent, !tc.strip)
+				}
+			}
+			if len(args) != 3 || len(call.RawArgs) != 3 {
+				t.Errorf("caller's raw args were modified: %v", call.RawArgs)
+			}
+		})
+	}
+}
