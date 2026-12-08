@@ -536,3 +536,67 @@ func TestDoctorWarnsWhenJevGuardHomeIsSet(t *testing.T) {
 		t.Fatalf("doctor mentions JEV_GUARD_HOME although it is unset:\n%s", out)
 	}
 }
+
+// A Codex gate hook from before --codex-hook answers a block with exit code
+// 2, which older Codex releases on Windows lose, so doctor warns on every
+// platform without asking Codex for its version.
+func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
+	exe := fakeGuardExe(t)
+	for name, tc := range map[string]struct {
+		edit  func(hook map[string]interface{})
+		warn  bool
+		later bool
+	}{
+		"current": {edit: func(map[string]interface{}) {}},
+		"legacy": {edit: func(h map[string]interface{}) {
+			h["command"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true},
+		"legacy on Windows": {edit: func(h map[string]interface{}) {
+			h["commandWindows"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true},
+		"legacy after current": {edit: func(h map[string]interface{}) {
+			h["command"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true, later: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cwd, home := t.TempDir(), t.TempDir()
+			path := initSettingsPath("codex", "project", cwd, home)
+			if _, err := installAgentHooks(path, "codex", exe); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var root map[string]map[string][]interface{}
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatal(err)
+			}
+			group := root["hooks"]["PreToolUse"][0].(map[string]interface{})
+			handler := firstHandler(group)
+			if tc.later {
+				handler = map[string]interface{}{"type": "command", "command": handler["command"]}
+				group["hooks"] = append(group["hooks"].([]interface{}), handler)
+			}
+			tc.edit(handler)
+			if data, err = json.Marshal(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+			warned := strings.Contains(out, "[WARN] Hooks (codex)") && strings.Contains(out, CodexHookFlag)
+			if code != 0 || warned != tc.warn {
+				t.Fatalf("exit %d, want warning=%v:\n%s", code, tc.warn, out)
+			}
+			if tc.warn && (!strings.Contains(out, "jev-guard init --agent codex") || !strings.Contains(out, "/hooks")) {
+				t.Fatalf("warning must name the fix and the re-approval:\n%s", out)
+			}
+			if !tc.warn && strings.Contains(out, "[WARN] Hooks (codex)") {
+				t.Fatalf("current hook must not warn:\n%s", out)
+			}
+		})
+	}
+}

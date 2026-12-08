@@ -17,6 +17,10 @@ import (
 // AntigravityHookFlag selects the response protocol even if stdin cannot be parsed.
 const AntigravityHookFlag = "--antigravity-hook"
 
+// CodexHookFlag selects the Codex response protocol (a JSON deny on exit 0)
+// even if stdin cannot be parsed or carries no turn_id.
+const CodexHookFlag = "--codex-hook"
+
 const preToolUseTimeoutSeconds = 20
 
 var initAgents = []string{"claude", "codex", "antigravity"}
@@ -112,7 +116,7 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	}
 	fmt.Fprintln(r.Stdout, "Run `jev-guard config show` to check policy and API key status.")
 	if agent == "codex" || agent == "all" || containsAgent(selected, "codex") {
-		fmt.Fprintln(r.Stdout, "Codex: review and trust the Codex hooks with `/hooks` before they can run. New or changed hooks (including UserPromptSubmit and Stop) must be re-trusted.")
+		fmt.Fprintln(r.Stdout, "If init installed or updated the Codex gate, the gate is off until you approve it in `/hooks`. Review and approve any new or changed UserPromptSubmit and Stop hooks there too.")
 	}
 	return ActionHandled, 0
 }
@@ -349,6 +353,7 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		"codex": {
 			matcher:   "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
 			onFailure: "block",
+			args:      []string{CodexHookFlag},
 		},
 		"antigravity": {
 			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
