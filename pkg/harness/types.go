@@ -39,6 +39,8 @@ type NormalizedToolCall struct {
 	ToolName   string
 	Command    string
 	TargetPath string
+	// ConflictingCommands means non-empty command aliases disagree, so no command is selected.
+	ConflictingCommands bool
 	// AdditionalTargets are the other paths the call may open: every further path argument,
 	// and the files an apply_patch body names. Each must pass the same checks as TargetPath.
 	AdditionalTargets []string

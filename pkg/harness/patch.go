@@ -1,15 +1,19 @@
 package harness
 
 import (
+	"path"
 	"regexp"
 	"strings"
+
+	"jev-guard/internal/shell"
 )
 
 // patchFileMarkers are the apply_patch headers that name a file. Each is followed by the path.
 var patchFileMarkers = []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "}
 
-var shellPatchName = regexp.MustCompile(`\bapply_patch\b`)
+var shellPatchName = regexp.MustCompile(`(?i)\bapply_?patch\b`)
 var patchDelimiter = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var powerShellQuotes = strings.NewReplacer("‘", "'", "’", "'", "“", "\"", "”", "\"")
 
 func toolPatchTargets(tool string, args map[string]interface{}, command string) ([]string, bool) {
 	if strings.EqualFold(tool, "apply_patch") {
@@ -24,12 +28,40 @@ func toolPatchTargets(tool string, args map[string]interface{}, command string) 
 	if !shellPatchName.MatchString(command) && !strings.Contains(command, "*** Begin Patch") {
 		return nil, false
 	}
-	body, ok := bareShellPatch(command)
+	bash := tool == "Bash"
+	body, ok := bareShellPatch(command, bash)
 	if !ok || !hasPatchBegin(body) {
-		return nil, true
+		return nil, invokesShellPatch(command, bash)
 	}
 	targets := PatchFileTargets(body)
 	return targets, len(targets) == 0
+}
+
+// invokesShellPatch distinguishes executable positions from patch names or
+// markers passed as data. It shares the guard's shell wrapper and heredoc rules.
+func invokesShellPatch(command string, bash bool) bool {
+	reader := shell.NewReader()
+	found := false
+	visit := func(words []string) {
+		if found {
+			return
+		}
+		words = shell.UnwrapInvocation(words, reader)
+		if len(words) == 0 {
+			return
+		}
+		name := shell.ProgramName(words[0])
+		switch ext := path.Ext(name); ext {
+		case ".cmd", ".bat", ".ps1":
+			name = strings.TrimSuffix(name, ext)
+		}
+		found = name == "apply_patch" || name == "applypatch"
+	}
+	reader.VisitInvocations(command, 0, bash, visit)
+	if !found && !bash && reader.Incomplete() == "" && strings.ContainsAny(command, "‘’“”") {
+		reader.VisitInvocations(powerShellQuotes.Replace(command), 0, false, visit)
+	}
+	return found
 }
 
 func stringArg(args map[string]interface{}, key string) string {
@@ -39,7 +71,11 @@ func stringArg(args map[string]interface{}, key string) string {
 
 // bareShellPatch only accepts a patch whose literal body is fed directly to
 // apply_patch by the shell, so its relative paths start at the call's workdir.
-func bareShellPatch(command string) (string, bool) {
+func bareShellPatch(command string, bash bool) (string, bool) {
+	// PowerShell recognizes typographic quotes as shell syntax.
+	if !bash && strings.ContainsAny(command, "‘’“”") {
+		return "", false
+	}
 	suffix, ok := strings.CutPrefix(strings.TrimLeft(command, " \t\n"), "apply_patch")
 	if !ok || suffix == "" {
 		return "", false
@@ -58,6 +94,9 @@ func bareShellPatch(command string) (string, bool) {
 	body := arg[1 : len(arg)-1]
 	switch arg[0] {
 	case '\'':
+		if !bash && strings.ContainsRune(body, '`') {
+			return "", false
+		}
 		// joinArgv writes an embedded apostrophe as a double-quoted word
 		// fragment between two single-quoted fragments.
 		parts := strings.Split(body, `'"'"'`)

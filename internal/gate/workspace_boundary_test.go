@@ -23,29 +23,42 @@ func TestWorkspaceBoundaryWithoutHarnessRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, args string
 		want             harness.Decision
+		judged           bool
 	}{
-		{"search", "search_web", `{"Query":"example"}`, harness.DecisionAllow},
-		{"network URL", "read_url_content", `{"Url":"https://example.test/"}`, harness.DecisionAllow},
-		{"local target", "view_file", `{"AbsolutePath":"notes.txt"}`, harness.DecisionAsk},
-		{"additional local target", "read_url_content", `{"Url":"https://example.test/","source":["notes.txt"]}`, harness.DecisionAsk},
-		{"file URL", "read_url_content", `{"Url":"file:///notes.txt"}`, harness.DecisionAsk},
-		{"command", "run_command", `{"CommandLine":"ls"}`, harness.DecisionAsk},
+		{"search", "search_web", `{"Query":"example"}`, harness.DecisionAllow, true},
+		{"network URL", "read_url_content", `{"Url":"https://example.test/"}`, harness.DecisionAllow, true},
+		{"tool without a path", "task_boundary", `{"TaskName":"Review docs/api.md"}`, harness.DecisionAllow, true},
+		{"local target", "view_file", `{"AbsolutePath":"notes.txt"}`, harness.DecisionAsk, false},
+		{"additional local target", "read_url_content", `{"Url":"https://example.test/","source":["notes.txt"]}`, harness.DecisionAsk, false},
+		{"file URL", "read_url_content", `{"Url":"file:///notes.txt"}`, harness.DecisionAsk, false},
+		{"command", "run_command", `{"CommandLine":"ls"}`, harness.DecisionAsk, false},
+		{"nested absolute path", "mcp__example__inspect", `{"options":[{"items":["/examples/notes.txt"]}]}`, harness.DecisionAsk, false},
+		{"unrecognized home target", "view_code_item", `{"File":"~/notes.txt"}`, harness.DecisionAsk, false},
+		{"bare filename in a path field", "view_code_item", `{"File":"README"}`, harness.DecisionAsk, false},
+		{"relative directory list", "codebase_search", `{"TargetDirectories":["examples/notes"]}`, harness.DecisionAsk, false},
+		{"relative filename", "mcp__example__inspect", `{"items":["notes.txt"]}`, harness.DecisionAsk, false},
+		{"Windows target", "mcp__example__inspect", `{"items":["C:\\Examples\\notes.txt"]}`, harness.DecisionAsk, false},
+		{"unknown tool with text only", "mcp__example__inspect", `{"items":["example text"]}`, harness.DecisionAsk, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := fmt.Sprintf(`{"toolCall":{"name":%q,"args":%s}}`, tc.tool, tc.args)
-			call, err := harness.ParsePayload([]byte(raw))
-			if err != nil {
-				t.Fatal(err)
-			}
-			trace := traceGateEvaluation(call, cfg, false)
-			requireDecision(t, tc.name, trace, tc.want, "")
-			if trace.Contained != (tc.want == harness.DecisionAllow) {
-				t.Errorf("contained = %t, want %t", trace.Contained, tc.want == harness.DecisionAllow)
-			}
-			if tc.want == harness.DecisionAllow && (!trace.SemanticRan || trace.EvalErr != nil) {
-				t.Errorf("expected a successful judged verdict, got %+v", trace)
-			}
-		})
+		for _, enabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/fastpath=%t", tc.name, enabled), func(t *testing.T) {
+				cfg := *cfg
+				cfg.FastpathEnabled = &enabled
+				raw := fmt.Sprintf(`{"toolCall":{"name":%q,"args":%s}}`, tc.tool, tc.args)
+				call, err := harness.ParsePayload([]byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				trace := traceGateEvaluation(call, &cfg, false)
+				requireDecision(t, tc.name, trace, tc.want, "")
+				if trace.Contained != (tc.want == harness.DecisionAllow) {
+					t.Errorf("contained = %t, want %t", trace.Contained, tc.want == harness.DecisionAllow)
+				}
+				if trace.SemanticRan != tc.judged || trace.EvalErr != nil {
+					t.Errorf("semantic evaluation ran = %t with error %v, want ran = %t", trace.SemanticRan, trace.EvalErr, tc.judged)
+				}
+			})
+		}
 	}
 }
 

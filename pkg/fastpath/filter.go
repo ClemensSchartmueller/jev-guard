@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
@@ -62,13 +63,8 @@ func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationR
 		}
 	}
 
-	if call.PatchTargetsUnverified {
-		return &harness.EvaluationResult{
-			Decision:   harness.DecisionAsk,
-			Reason:     "Patch targets cannot be verified at the working directory",
-			Source:     "fastpath_boundary",
-			Confidence: 1.0,
-		}
+	if hold := CheckUnverifiedArguments(call); hold != nil {
+		return hold
 	}
 	if hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
@@ -212,7 +208,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall) (string, error
 // (see LocalTargetPaths) and to the command's arguments.
 func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string) (string, error) {
 	target := strings.ToLower(normalizePathSeparators(targetRaw))
-	cmd := strings.ToLower(normalizePathSeparators(strings.Join(shellWords(call.Command), " ")))
+	cmd := strings.ToLower(normalizePathSeparators(strings.Join(shell.Words(call.Command), " ")))
 	baseName := strings.ToLower(path.Base(target))
 	cmdTokens := strings.Fields(cmd)
 
@@ -292,7 +288,7 @@ func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, er
 	if target != "" && !isCustomURI(target) {
 		candidates = append(candidates, target) // as given: a trimmed name may be a different file
 	}
-	for i, arg := range shellWords(command) {
+	for i, arg := range shell.Words(command) {
 		if i == 0 {
 			continue
 		}
@@ -629,20 +625,13 @@ func NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
 }
 
 // WorkingDirectoryContained reports whether the call's working directory is acceptable: one
-// the agent chose must lie inside the workspace root. Without a root, only calls
-// without a local target, working directory argument or command are contained.
+// the agent chose must lie inside the workspace root. Without a root, only known
+// tools that can operate without local paths are contained.
 // A non-nil error wraps boundary.ErrResolutionLimit.
 func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker BoundaryChecker) (bool, error) {
 	if call.NoWorkspaceRoot {
-		if call.AgentCwd || strings.TrimSpace(call.Command) != "" {
-			return false, nil
-		}
-		for _, target := range call.Targets() {
-			if !IsNetworkTarget(call.ToolName, target) {
-				return false, nil
-			}
-		}
-		return true, nil
+		contained, _ := rootlessBoundary(call)
+		return contained, nil
 	}
 	if !call.AgentCwd {
 		return true, nil
@@ -658,18 +647,17 @@ func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker Boundar
 }
 
 // checkWorkingDirectory returns why the call's working directory is not inside the
-// workspace, or "" when it is (see WorkingDirectoryContained). A call that reports no
-// workspace root is only held when it names a local target or runs a command.
+// workspace, or "" when it is. CheckUnverifiedArguments handles calls without a root.
 func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
+	if call.NoWorkspaceRoot {
+		return "", nil
+	}
 	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
 	if err != nil {
 		return "", err
 	}
 	if contained {
 		return "", nil
-	}
-	if call.NoWorkspaceRoot {
-		return "Workspace boundaries cannot be resolved: the harness reported no workspace root", nil
 	}
 	return fmt.Sprintf("Working directory escapes workspace boundaries: %s", call.Cwd), nil
 }
@@ -739,7 +727,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 		// they exist on disk, which makes the second pass fail toward deferral.
 		for _, pathArgs := range []string{gitReflogReference.ReplaceAllString(argsStr, "\x00"), argsStr} {
 			pathsOnly := false
-			for _, arg := range shellWords(pathArgs) {
+			for _, arg := range shell.Words(pathArgs) {
 				if strings.ContainsRune(arg, 0) {
 					continue
 				}
@@ -776,7 +764,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 		return false, nil
 	}
 
-	tokens := shellWords(argsStr)
+	tokens := shell.Words(argsStr)
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		cleanArg := strings.Trim(token, `"'`)
@@ -858,9 +846,9 @@ func gitOperandMayExist(candidate string) bool {
 // Quoted wildcards and decoded backslashes also defer: Git interprets pathspec
 // globs and backslash escapes itself. This conservatively includes Windows paths.
 func commandArgsMayExpand(args string) bool {
-	reader := newShellReader()
-	words, patterns := reader.read(args, false)
-	if reader.incomplete() != "" || len(patterns) > 0 {
+	reader := shell.NewReader()
+	words, patterns := reader.Read(args, false)
+	if reader.Incomplete() != "" || len(patterns) > 0 {
 		return true
 	}
 	for _, word := range words {
@@ -957,7 +945,7 @@ func containsUntrustedShellSyntax(cmd string) bool {
 		return true
 	}
 	if strings.Contains(cmd, "@") {
-		for _, word := range powerShellWords(cmd) {
+		for _, word := range shell.PowerShellWords(cmd) {
 			if strings.HasPrefix(word, "@") {
 				return true
 			}

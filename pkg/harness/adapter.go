@@ -47,7 +47,7 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 		return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
 	}
 
-	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolCall.Args)
 	extra, patchUnverified := additionalTargets(payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
 	cwd := resolveAntigravityCwd(&payload)
 
@@ -55,6 +55,7 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 		Harness:                HarnessAntigravity,
 		ToolName:               payload.ToolCall.Name,
 		Command:                cmd,
+		ConflictingCommands:    conflict,
 		TargetPath:             target,
 		AdditionalTargets:      extra,
 		PatchTargetsUnverified: patchUnverified,
@@ -103,7 +104,7 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 		return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
 	}
 
-	cmd, target := extractCommandAndTarget(payload.ToolInput)
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolInput)
 	extra, patchUnverified := additionalTargets(payload.ToolName, payload.ToolInput, cmd, target)
 	cwd := resolveClaudeCwd(&payload)
 
@@ -133,6 +134,7 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 		TurnUnusable:           payload.TurnID.Unusable,
 		ToolName:               payload.ToolName,
 		Command:                cmd,
+		ConflictingCommands:    conflict,
 		TargetPath:             target,
 		AdditionalTargets:      extra,
 		PatchTargetsUnverified: patchUnverified,
@@ -295,24 +297,26 @@ func additionalTargets(tool string, args map[string]interface{}, cmd, target str
 	return extra, unverified
 }
 
-func extractCommandAndTarget(args map[string]interface{}) (string, string) {
-	if args == nil {
-		return "", ""
-	}
-
+// extractCommandAndTarget returns no command when multiple non-empty aliases
+// disagree. A shell string and an argument list are different command forms.
+func extractCommandAndTarget(args map[string]interface{}) (string, string, bool) {
 	var cmd string
+	var commandIsString, conflict bool
 	cmdKeys := []string{"CommandLine", "command", "cmd", "script"}
 	for _, key := range cmdKeys {
-		if val, exists := args[key]; exists {
-			if strVal, ok := val.(string); ok {
-				cmd = strVal
-				break
-			}
-			if argv, ok := joinArgv(val); ok {
-				cmd = argv
-				break
-			}
+		val := args[key]
+		command, isString := val.(string)
+		if !isString {
+			command, _ = joinArgv(val)
 		}
+		if strings.TrimSpace(command) == "" {
+			continue
+		}
+		if cmd != "" && (cmd != command || commandIsString != isString) {
+			cmd, conflict = "", true
+			break
+		}
+		cmd, commandIsString = command, isString
 	}
 
 	var target string
@@ -328,7 +332,7 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 		}
 	}
 
-	return cmd, target
+	return cmd, target, conflict
 }
 
 // joinArgv turns a command given as an argument list into the shell text that runs exactly
