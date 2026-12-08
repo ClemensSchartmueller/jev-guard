@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"jev-guard/internal/shell"
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 )
 
@@ -38,6 +39,18 @@ type trustedCommandSpec struct {
 }
 
 var defaultTrustedPrefixes = config.DefaultTrustedCommands()
+
+// retiredTrustedPrefixes were built in before and are no longer trusted. A user config written
+// by an earlier release lists the defaults of that release, so an entry naming one of these
+// never fast-paths: as a user prefix it would admit any arguments. "go version" can switch to,
+// and download, the toolchain that go.mod or go.work names.
+var retiredTrustedPrefixes = []string{"go version"}
+
+func isRetiredTrustedPrefix(trusted string) bool {
+	return slices.ContainsFunc(retiredTrustedPrefixes, func(retired string) bool {
+		return strings.EqualFold(strings.Join(strings.Fields(trusted), " "), retired)
+	})
+}
 
 var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"git status": {
@@ -88,7 +101,6 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 		options: []string{"-a", "--all", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"},
 	},
 	// Exact version checks take no options or operands.
-	"go version":        {nameOnly: true},
 	"git --version":     {nameOnly: true},
 	"git -v":            {nameOnly: true},
 	"node -v":           {nameOnly: true, versionManaged: true},
@@ -101,13 +113,16 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"python3 -V":        {nameOnly: true, versionManaged: true},
 }
 
-// versionManagerFiles are the files version managers such as asdf, mise, pyenv, nodenv,
-// nvm, volta (package.json) and rustup read to select the program a shim runs. Such a file
-// can name a program inside the workspace, so a version query defers when one exists in the
-// working directory or an ancestor.
+// versionManagerFiles are the files version managers such as asdf, mise (formerly rtx),
+// proto, vfox, pyenv, nodenv, goenv, nvm, volta (package.json) and rustup read to select the
+// program a shim runs. Such a file can name a program inside the workspace, so a version
+// query defers when one exists in the working directory or an ancestor. Paths use "/" and
+// are converted for the OS.
 var versionManagerFiles = []string{
-	".tool-versions", ".python-version", ".node-version", ".nvmrc", "mise.toml", ".mise.toml", ".rtx.toml",
-	"rust-toolchain", "rust-toolchain.toml", "package.json",
+	".tool-versions", ".python-version", ".node-version", ".nvmrc", ".go-version",
+	"rust-toolchain", "rust-toolchain.toml", "package.json", ".prototools", ".vfox.toml",
+	"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".rtx.toml", ".rtx.local.toml",
+	".mise/config.toml", "mise/config.toml", ".config/mise.toml", ".config/mise/config.toml",
 }
 
 // maxVersionManagerDirs bounds the directories versionManagerFileInScope looks in.
@@ -116,27 +131,27 @@ const maxVersionManagerDirs = 256
 // versionManagerFileInScope reports whether any versionManagerFiles entry exists in cwd or an
 // ancestor, following cwd both as spelled and with symlinks resolved. Only directory
 // entries are looked up, never read. Anything it cannot rule out counts as present: an
-// empty or relative cwd, a lookup error other than not-exist, or a walk past the bound.
+// empty or relative cwd, a lookup error other than not-exist, a resolution the evaluation's
+// work budget cannot cover, or a walk past the bound.
 func versionManagerFileInScope(cwd string) bool {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return true
 	}
-	resolved, err := filepath.EvalSymlinks(cwd)
+	resolved, err := boundary.EvalSymlinks(cwd)
 	if err != nil {
 		return true
 	}
-	for _, start := range []string{filepath.Clean(cwd), resolved} {
-		if versionManagerFileAbove(start) {
-			return true
-		}
+	if versionManagerFileAbove(resolved) {
+		return true
 	}
-	return false
+	spelled := filepath.Clean(cwd)
+	return spelled != resolved && versionManagerFileAbove(spelled)
 }
 
 func versionManagerFileAbove(dir string) bool {
 	for range maxVersionManagerDirs {
 		for _, name := range versionManagerFiles {
-			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name))); !errors.Is(err, fs.ErrNotExist) {
 				return true
 			}
 		}
@@ -209,11 +224,15 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 		// Preserve user opt-ins, and require an explicit policy for every default.
 		return nil, !slices.Contains(defaultTrustedPrefixes, key)
 	}
+	var readings [][]string
 	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
 		words := e.Lex(args, mode).Words
+		readings = append(readings, words)
 		if mode == shell.LexPowerShell {
-			words = powerShellArrayElements(words)
+			readings = append(readings, powerShellArrayElements(words))
 		}
+	}
+	for _, words := range readings {
 		found, ok := spec.operands(words)
 		if !ok {
 			return nil, false
@@ -229,8 +248,8 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 
 // powerShellArrayElements splits words at commas. PowerShell reads an unquoted comma as an
 // array separator and passes each element to a native program as its own argument. The
-// lexed words no longer show which commas were quoted, so quoted ones split too: that only
-// adds words to check.
+// lexed words no longer show which commas were quoted, so the PowerShell reading is checked
+// both split at every comma and unsplit: a quoted comma keeps the whole word one argument.
 func powerShellArrayElements(words []string) []string {
 	var elements []string
 	for _, word := range words {
@@ -248,7 +267,8 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 	for i := 0; i < len(words); i++ {
 		word := words[i]
 		switch {
-		case s.allowSeparator && word == "--":
+		case s.allowSeparator && !separated && word == "--":
+			// Only the first "--" separates; a later one is a path to git.
 			separated = true
 			continue
 		case !looksLikeOption(word):
@@ -283,9 +303,13 @@ func looksLikeOption(word string) bool {
 }
 
 // optionWords returns how many words, starting at words[i], spell one allowed option and
-// its value: 1 or 2, or 0 when words[i] is not an allowed option.
+// its value: 1 or 2, or 0 when words[i] is not an allowed option. Only options spelled with
+// an ASCII "-" are ever allowed; the other dashes looksLikeOption admits always defer.
 func (s trustedCommandSpec) optionWords(words []string, i int) int {
 	word := words[i]
+	if len(word) < 2 || word[0] != '-' {
+		return 0
+	}
 	if slices.Contains(s.options, word) || s.extraOption != nil && s.extraOption(word) {
 		return 1
 	}

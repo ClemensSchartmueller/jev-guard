@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -74,4 +75,40 @@ func TestTrustedCommandsDeferComments(t *testing.T) {
 		"cat # notes.txt", "head -n 5 # notes.txt", "tail -n 5 # notes.txt", "wc -l # notes.txt",
 		"stat # notes.txt", "file # notes.txt", "git status #x", "cat notes.txt,#x",
 	})
+}
+
+// PowerShell-only quoting (typographic quotes, doubled single quotes) keeps a comma inside
+// one argument, so the whole word must be contained as well as each comma-separated piece.
+func TestPowerShellQuotedCommaWordsStayContained(t *testing.T) {
+	ws, outside := inspectionWorkspace(t)
+	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "a,b"))
+	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "a'b,c"))
+	requireTrustedCommands(t, ws, nil, []string{
+		"cat ‘a,b’", "cat “a,b”", "head -n 5 ‘a,b’", "file ‘a,b’",
+		"git diff ‘a,b’", "git log ‘a,b’", "git show ‘a,b’",
+		"cat 'a''b,c'", "cat \"a,b\"‘’",
+	})
+}
+
+// git reads every word after the first "--" as a path, a later "--" included.
+func TestRepeatedSeparatorIsAnOperand(t *testing.T) {
+	plain, _ := inspectionWorkspace(t)
+	requireTrustedCommands(t, plain, []string{"git diff -- notes.txt", "git log -- src", "git show -- notes.txt"}, nil)
+	ws, outside := inspectionWorkspace(t)
+	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "--"))
+	requireTrustedCommands(t, ws, []string{"git log -- src"}, []string{
+		"git diff -- --", "git log -- --", "git show -- --", "git diff notes.txt -- --",
+	})
+}
+
+// With a directory named "--" holding a file, a second "--" adds a path git can compare.
+func TestGitDiffCountsARepeatedSeparatorAsAPath(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	if err := os.MkdirAll(filepath.Join(ws, "--"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "--", ".env"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireTrustedCommands(t, ws, nil, []string{"git diff -- src --"})
 }

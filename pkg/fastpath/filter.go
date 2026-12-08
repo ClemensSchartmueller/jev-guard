@@ -725,7 +725,7 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 			continue
 		}
 		suffix := rawCmd[len(trusted):]
-		if suffix != "" && suffix[0] != ' ' {
+		if suffix != "" && suffix[0] != ' ' || isRetiredTrustedPrefix(trusted) {
 			continue
 		}
 		prefix, builtIn := builtInPrefix(trusted)
@@ -803,9 +803,10 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 				if arg == "--no-index" || strings.HasPrefix(arg, "--no-index=") {
 					return false, nil
 				}
+				// Only the first "--" separates; git reads a later one as a path. The union
+				// of readings holds each word once, so "--" is also counted as a path.
 				if arg == "--" {
 					pathsOnly = true
-					continue
 				}
 				if !pathsOnly && strings.HasPrefix(arg, "-") {
 					continue

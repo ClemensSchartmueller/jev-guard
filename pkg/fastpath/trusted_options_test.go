@@ -47,7 +47,7 @@ func TestBuiltInTrustedCommandOptions(t *testing.T) {
 		{"where.exe git", true},
 		{"node -v", true},
 		{"node -v extra", false},
-		{"go version", true},
+		{"go version", false},
 		{"go version extra", false},
 		{"python --version", true},
 		{"python --version extra", false},

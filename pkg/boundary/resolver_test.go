@@ -155,3 +155,35 @@ func TestIsPathContained_DriveRelativePathIsNotContained(t *testing.T) {
 		}
 	}
 }
+
+// On Windows a path with one leading separator and no drive (\x or /x) names the root of the
+// working directory's drive, not of the drive the checking process runs on.
+func TestDriveRootedTargetUsesTheWorkingDirectoryDrive(t *testing.T) {
+	for _, tt := range []struct {
+		target, base, goos string
+		want               string
+		rooted, ok         bool
+	}{
+		{"/workspace/notes.txt", `D:\repo`, "windows", "D:/workspace/notes.txt", true, true},
+		{`\workspace\notes.txt`, `d:/repo`, "windows", `d:\workspace\notes.txt`, true, true},
+		{`\`, `E:\`, "windows", `E:\`, true, true},
+		{"/x", `\\server\share\repo`, "windows", "", true, false},
+		{"/x", `\\?\C:\repo`, "windows", "", true, false},
+		{"/x", "", "windows", "", true, false},
+		{"/x", "repo", "windows", "", true, false},
+		{`\\server\share\x`, `D:\repo`, "windows", "", false, true},
+		{"//server/share/x", `D:\repo`, "windows", "", false, true},
+		{`\\?\C:\x`, `D:\repo`, "windows", "", false, true},
+		{`/\x`, `D:\repo`, "windows", "", false, true},
+		{`C:\x`, `D:\repo`, "windows", "", false, true},
+		{"x", `D:\repo`, "windows", "", false, true},
+		{"/workspace/notes.txt", "/repo", "linux", "", false, true},
+		{`\x`, "/repo", "linux", "", false, true},
+	} {
+		got, rooted, ok := driveRootedTargetForOS(tt.target, tt.base, tt.goos)
+		if got != tt.want || rooted != tt.rooted || ok != tt.ok {
+			t.Errorf("driveRootedTargetForOS(%q, %q, %s) = %q, %v, %v; want %q, %v, %v",
+				tt.target, tt.base, tt.goos, got, rooted, ok, tt.want, tt.rooted, tt.ok)
+		}
+	}
+}

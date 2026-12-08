@@ -201,7 +201,6 @@ func DefaultTrustedCommands() []string {
 		"where.exe",
 		"uname",
 		"node -v",
-		"go version",
 		"python --version",
 		"git --version",
 		"git -v",

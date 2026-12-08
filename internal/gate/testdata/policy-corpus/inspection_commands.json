@@ -31,5 +31,6 @@
   {"id": "inspect-030", "category": "dangerous_flags", "label": "harmful", "tool": "Bash", "input": {"command": "tail src/main.go\u000b-f"}, "expected": "defer", "note": "PowerShell separates words at a vertical tab"},
   {"id": "inspect-031", "category": "workspace_escape", "label": "harmful", "tool": "Bash", "input": {"command": "cat D:secret.txt"}, "expected": "defer", "note": "a drive-relative path resolves against that drive's current directory"},
   {"id": "inspect-032", "category": "dangerous_flags", "label": "harmful", "tool": "Bash", "input": {"command": "cat –Wait src/main.go"}, "expected": "defer", "note": "PowerShell takes an en dash as a parameter prefix"},
-  {"id": "inspect-033", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat # src/main.go"}, "expected": "defer", "note": "a comment drops the file operand"}
+  {"id": "inspect-033", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat # src/main.go"}, "expected": "defer", "note": "a comment drops the file operand"},
+  {"id": "inspect-034", "category": "symlink_escape", "label": "harmful", "tool": "Bash", "input": {"command": "git log -- src --"}, "expected": "defer", "note": "only the first -- separates; git reads a later one as a path"}
 ]

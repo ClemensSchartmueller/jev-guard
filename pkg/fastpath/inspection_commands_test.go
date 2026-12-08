@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"jev-guard/pkg/boundary"
+	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
 
@@ -132,13 +134,15 @@ func TestEnvironmentAndVersionChecksTakeNoOperands(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
 	versions := []string{
 		"git --version", "git -v", "npm -v", "npm --version", "node --version", "node -v", "python3 --version",
-		"python3 -V", "python -V", "python --version", "go version",
+		"python3 -V", "python -V", "python --version",
 	}
 	deferred := []string{
 		"uname notes.txt", "uname -a notes.txt", "uname -x", "uname --kernel-name", "uname -as -",
 		"python -v", "python3 -v", "PYTHON -v", "git -V",
 		// rustup reads toolchain files from the working directory before it runs cargo or rustc.
 		"cargo --version", "cargo -V", "rustc --version", "rustc -V",
+		// The go command can switch to, and download, the toolchain go.mod or go.work names.
+		"go version", "GO VERSION", "go version -m notes.txt",
 	}
 	for _, command := range versions {
 		deferred = append(deferred, command+" notes.txt", command+" -q", command+" --")
@@ -171,13 +175,19 @@ func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
 		"python --version", "python -V", "python3 --version", "python3 -V",
 	}
 	for _, name := range []string{
-		".tool-versions", ".python-version", ".node-version", ".nvmrc", "mise.toml", ".mise.toml", ".rtx.toml",
-		"rust-toolchain", "rust-toolchain.toml", "package.json",
+		".tool-versions", ".python-version", ".node-version", ".nvmrc", ".go-version", "rust-toolchain",
+		"rust-toolchain.toml", "package.json", ".prototools", ".vfox.toml",
+		"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".rtx.toml", ".rtx.local.toml",
+		".mise/config.toml", "mise/config.toml", ".config/mise.toml", ".config/mise/config.toml",
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, where := range []string{"src", ".", ".."} {
 				ws, _ := inspectionWorkspace(t)
-				if err := os.WriteFile(filepath.Join(ws, where, name), nil, 0o600); err != nil {
+				file := filepath.Join(ws, where, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 				cwd := filepath.Join(ws, "src")
@@ -188,7 +198,7 @@ func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
 					assertDeferred(t, filter, command+" under "+where+"/"+name, call)
 				}
 				// Other built-ins do not run a managed program.
-				for _, command := range []string{"git --version", "go version", "cat main.go"} {
+				for _, command := range []string{"git --version", "cat main.go"} {
 					call := shellCall(ws, command)
 					call.Cwd = cwd
 					assertTrustedAllow(t, filter, command+" under "+where+"/"+name, call)
@@ -214,4 +224,30 @@ func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
 		call.Cwd = ""
 		assertDeferred(t, NewDefaultFilter(), "node -v without cwd", call)
 	})
+}
+
+// go version is no longer built in. A user config written by an earlier release lists the
+// old defaults, so the entry must not turn into a prefix that admits any arguments.
+func TestRetiredBuiltInPrefixesDeferEvenWhenConfigured(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	cfg := config.DefaultConfig()
+	cfg.TrustedCommands = append(cfg.TrustedCommands, "go version", "Go Version")
+	filter := NewFilter(nil, cfg)
+	for _, command := range []string{"go version", "GO VERSION", "go version -m notes.txt", "go version notes.txt"} {
+		assertDeferred(t, filter, command, shellCall(ws, command))
+	}
+}
+
+// The version manager lookup resolves the working directory within the evaluation's work
+// budget; a lookup the budget cannot cover counts as a version manager file found.
+func TestVersionQueriesDeferWhenTheWorkBudgetIsSpent(t *testing.T) {
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
+	call := &harness.NormalizedToolCall{ToolName: "run_command", Command: "node -v", Cwd: cwd}
+	assertTrustedAllow(t, filter, "node -v with a full budget", call)
+	defer boundary.SetWorkBudgetForTesting(1)()
+	assertDeferred(t, filter, "node -v with a spent budget", call)
 }
