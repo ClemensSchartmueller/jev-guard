@@ -3,6 +3,7 @@
 
 const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -73,7 +74,12 @@ async function download(url, fetchImpl = fetch) {
   return Buffer.concat(chunks);
 }
 
-async function install({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
+async function writeExecutable(file, binary, platform) {
+  await fs.writeFile(file, binary, { mode: 0o755, flag: 'wx' });
+  if (platform !== 'win32') await fs.chmod(file, 0o755);
+}
+
+async function prepareInstall({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
   const filename = assetName(platform, arch);
   const expected = expectedDigest(checksums === undefined ? await loadChecksums(checksumsFile) : checksums, filename);
   const installDir = path.join(home, '.jevguard', 'bin');
@@ -81,8 +87,8 @@ async function install({ platform = process.platform, arch = process.arch, home 
 
   // A binary that already matches the embedded digest is reused offline.
   try {
-    const existing = await fs.readFile(target);
-    if (createHash('sha256').update(existing).digest('hex') === expected) return target;
+    const binary = await fs.readFile(target);
+    if (createHash('sha256').update(binary).digest('hex') === expected) return { target, binary };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
@@ -93,27 +99,39 @@ async function install({ platform = process.platform, arch = process.arch, home 
   }
 
   await fs.mkdir(installDir, { recursive: true });
-  const staged = path.join(installDir, `.${path.basename(target)}-${process.pid}-${Date.now()}.tmp`);
+  const stageDir = await fs.mkdtemp(path.join(installDir, '.npm-install-'));
   try {
-    await fs.writeFile(staged, binary, { mode: 0o755, flag: 'wx' });
-    if (platform !== 'win32') await fs.chmod(staged, 0o755);
+    const staged = path.join(stageDir, path.basename(target));
+    await writeExecutable(staged, binary, platform);
     await fs.rename(staged, target);
   } finally {
-    await fs.rm(staged, { force: true });
+    await fs.rm(stageDir, { recursive: true, force: true });
   }
+  return { target, binary };
+}
+
+async function install(options) {
+  const { target } = await prepareInstall(options);
   return target;
 }
 
 async function main(args = process.argv.slice(2)) {
-  const binary = await install();
-  const child = spawn(binary, ['init', ...args], { stdio: 'inherit' });
-  child.on('error', (error) => {
-    console.error(`jev-guard: ${error.message}`);
-    process.exitCode = 1;
-  });
-  child.on('exit', (code, signal) => {
-    process.exitCode = code ?? (signal ? 1 : 0);
-  });
+  const { target, binary } = await prepareInstall();
+  const launchDir = await fs.mkdtemp(path.join(path.dirname(target), '.npm-launch-'));
+  try {
+    // Another launcher can replace the installed path at any time. Launch a
+    // private copy of the exact bytes that passed verification.
+    const executable = path.join(launchDir, path.basename(target));
+    await writeExecutable(executable, binary, process.platform);
+    const child = spawn(executable, ['init', ...args], {
+      stdio: 'inherit',
+      env: { ...process.env, JEV_GUARD_NPM_INIT: '1' },
+    });
+    const [code] = await once(child, 'exit');
+    process.exitCode = code ?? 1;
+  } finally {
+    await fs.rm(launchDir, { recursive: true, force: true });
+  }
 }
 
 if (require.main === module) {
