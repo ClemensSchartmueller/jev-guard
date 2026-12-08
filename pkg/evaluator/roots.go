@@ -1,7 +1,9 @@
 package evaluator
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,9 +49,32 @@ func readTrustedSystemRoots() *x509.CertPool {
 // to environment-selected roots.
 func loadSystemRoots(files, dirs []string) *x509.CertPool {
 	roots := x509.NewCertPool()
+	seen := make(map[[sha256.Size]byte]struct{})
+	addPEM := func(data []byte) {
+		for len(data) > 0 {
+			var block *pem.Block
+			block, data = pem.Decode(data)
+			if block == nil {
+				break
+			}
+			if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+				continue
+			}
+			// A bundle and a directory entry can contain the same DER even
+			// when their PEM encodings differ. Deduplicate before parsing.
+			fingerprint := sha256.Sum256(block.Bytes)
+			if _, duplicate := seen[fingerprint]; duplicate {
+				continue
+			}
+			seen[fingerprint] = struct{}{}
+			if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+				roots.AddCert(cert)
+			}
+		}
+	}
 	for _, path := range files {
-		if pem, err := os.ReadFile(path); err == nil {
-			roots.AppendCertsFromPEM(pem)
+		if data, err := os.ReadFile(path); err == nil {
+			addPEM(data)
 			break
 		}
 	}
@@ -69,8 +94,8 @@ func loadSystemRoots(files, dirs []string) *x509.CertPool {
 					continue
 				}
 			}
-			if pem, err := os.ReadFile(path); err == nil {
-				roots.AppendCertsFromPEM(pem)
+			if data, err := os.ReadFile(path); err == nil {
+				addPEM(data)
 			}
 		}
 	}
