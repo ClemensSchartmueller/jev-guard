@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
 	"jev-guard/pkg/session"
@@ -343,19 +346,14 @@ func checkDirWritable(dir string) error {
 	return os.Remove(name)
 }
 
-// Check existing targets without creating the log or writing audit data.
+// checkAuditTargetWritable opens an existing log the way audit logging does
+// (no-follow, regular file, Unix mode clamped to 0600) without creating the
+// log or its directory and without writing audit data.
 func checkAuditTargetWritable(path string) error {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	f, err := auditlog.OpenExisting(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("target is not a regular file")
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
