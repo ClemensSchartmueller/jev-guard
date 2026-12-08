@@ -256,9 +256,8 @@ func harnessLaunches(t *testing.T, agent string, handler map[string]interface{})
 		}
 		return launches
 	case "antigravity":
-		// Antigravity documents cmd /c. How it quotes the command there is
-		// unknown, so this uses Go's default argument quoting, the stricter case.
-		return []hookLaunch{{"cmd", exec.Command("cmd", "/c", command)}}
+		// Antigravity runs hooks as cmd /s /c "<command>".
+		return []hookLaunch{{"cmd", antigravityLaunch(command)}}
 	}
 	t.Fatalf("%s: no Windows launcher for shell-form handler %q", agent, command)
 	return nil
