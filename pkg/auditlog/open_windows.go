@@ -4,7 +4,6 @@ package auditlog
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"syscall"
 )
@@ -50,12 +49,14 @@ func requireDiskFile(path string, h syscall.Handle) error {
 	}
 	switch {
 	case info.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0:
-		return fmt.Errorf("audit log %s is a symbolic link or reparse point", path)
+		return fmt.Errorf("audit log %s is a reparse point (all reparse points are refused, including non-link types such as cloud or deduplicated files)", path)
 	case info.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0:
 		return fmt.Errorf("audit log %s is not a regular file", path)
+	case info.NumberOfLinks != 1:
+		return fmt.Errorf("audit log %s must have exactly one hard link", path)
 	}
 	return nil
 }
 
-// clampMode is a no-op: Windows has no Unix permission bits to clamp.
-func clampMode(*os.File, fs.FileMode) error { return nil }
+// requireDiskFile already validated the handle, and Windows has no Unix mode to clamp.
+func prepareFile(*os.File, os.FileInfo) error { return nil }

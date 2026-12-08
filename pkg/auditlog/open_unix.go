@@ -4,7 +4,6 @@ package auditlog
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"syscall"
 )
@@ -20,8 +19,12 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 	return os.OpenFile(path, flag, 0600)
 }
 
-// clampMode removes every permission bit beyond owner read and write.
-func clampMode(f *os.File, mode fs.FileMode) error {
+// prepareFile checks the opened file's link count before changing its mode.
+func prepareFile(f *os.File, info os.FileInfo) error {
+	if info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return fmt.Errorf("audit log %s must have exactly one hard link", f.Name())
+	}
+	mode := info.Mode()
 	if mode.Perm()&^0600 == 0 {
 		return nil
 	}

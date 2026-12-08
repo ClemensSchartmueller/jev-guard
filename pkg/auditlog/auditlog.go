@@ -1,9 +1,9 @@
 // Package auditlog opens the JSONL audit log for appending. Audit logging and
 // doctor share it, so both refuse the same targets.
 //
-// The final path component is never followed: a symbolic link, a Windows
-// reparse point (symlink or junction), a directory or any other non-regular
-// file is refused. Missing parent directories are created with mode 0700;
+// On Unix and Windows the final path component is opened without following
+// links, and files with multiple hard links are refused. Windows also refuses
+// every reparse point. Missing parent directories are created with mode 0700;
 // directories that already exist keep their permissions, since they may be
 // shared. On Unix an existing log is clamped to 0600 when it is opened.
 package auditlog
@@ -52,7 +52,7 @@ func open(path string, create bool) (*os.File, error) {
 		err = requireRegular(path, info.Mode())
 	}
 	if err == nil {
-		err = clampMode(f, info.Mode())
+		err = prepareFile(f, info)
 	}
 	if err != nil {
 		f.Close()
