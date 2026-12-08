@@ -118,6 +118,8 @@ func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 		{"unknown shell curly quotes", "exec_command", "example “quote”", false, false},
 		{"unknown shell literal backtick", "run_command", "example `code`", true, false},
 		{"Codex patch with typographic quotes", "Bash", "author’s “note”", false, true},
+		// The command these bodies end the patch to run is also checked on its own and may
+		// be decided before the patch targets are.
 		{"Codex low-9 single quote", "Bash", "x‚; jev-guard ingest; ‚y", false, true},
 		{"Codex reversed single quote", "Bash", "x‛; jev-guard ingest; ‛y", false, true},
 		{"Codex low-9 double quote", "Bash", "x„; jev-guard ingest; „y", false, true},
@@ -138,7 +140,11 @@ func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 			if trace.Contained != tc.contained {
 				t.Errorf("contained = %t, want %t", trace.Contained, tc.contained)
 			}
-			if !tc.contained {
+			if strings.Contains(tc.content, "; ") {
+				if trace.Final == nil || trace.Final.Decision == harness.DecisionAllow {
+					t.Errorf("%s: got %+v, want a local ASK or DENY", tc.name, trace.Final)
+				}
+			} else if !tc.contained {
 				requireDecision(t, tc.name, trace, harness.DecisionAsk, "fastpath_boundary")
 			}
 		})
