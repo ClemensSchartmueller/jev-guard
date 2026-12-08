@@ -1,6 +1,7 @@
 package installscripts_test
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -62,7 +63,13 @@ func TestInstallRefusesBinaryMissingFromChecksums(t *testing.T) {
 			return checksumLine("jev-guard-darwin-arm64", releaseBinary)
 		},
 		"entry for a similar name": func(in installer) string {
-			return checksumLine(in.asset()+".sig", releaseBinary)
+			return checksumLine(in.asset()+"-old", releaseBinary)
+		},
+		"duplicate entries": func(in installer) string {
+			return checksumLine(in.asset(), releaseBinary) + checksumLine("*"+in.asset(), releaseBinary)
+		},
+		"extra field": func(in installer) string {
+			return strings.TrimSuffix(checksumLine(in.asset(), releaseBinary), "\n") + " unexpected\n"
 		},
 		"malformed digest": func(in installer) string {
 			return "not-a-sha256  " + in.asset() + "\n"
@@ -82,6 +89,34 @@ func TestInstallRefusesBinaryMissingFromChecksums(t *testing.T) {
 	}
 }
 
+func TestInstallAcceptsChecksumFormats(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(in installer) string{
+		"CRLF": func(in installer) string {
+			return strings.ReplaceAll(checksumLine(in.asset(), releaseBinary), "\n", "\r\n")
+		},
+		"uppercase hex": func(in installer) string {
+			digest, rest, _ := strings.Cut(checksumLine(in.asset(), releaseBinary), " ")
+			return strings.ToUpper(digest) + " " + rest
+		},
+		"binary marker": func(in installer) string {
+			return strings.Replace(checksumLine("*"+in.asset(), releaseBinary), "  ", " ", 1)
+		},
+	}
+	for name, checksums := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			forEachInstaller(t, func(t *testing.T, in installer) {
+				res := in.run(t, scenario{
+					releases: release(defaultRepo, "latest", in.asset(), releaseBinary, checksums(in)),
+				})
+				requireSuccess(t, res)
+				requireInstalled(t, in, res, releaseBinary)
+			})
+		})
+	}
+}
+
 func TestInstallFailsClosedWithoutSHA256Tool(t *testing.T) {
 	t.Parallel()
 	forEachInstaller(t, func(t *testing.T, in installer) {
@@ -90,7 +125,7 @@ func TestInstallFailsClosedWithoutSHA256Tool(t *testing.T) {
 			existing:   []byte("old binary"),
 			noHashTool: true,
 		})
-		requireFailure(t, res, "SHA-256")
+		requireFailure(t, res, "No SHA-256 tool found")
 		requireUntouched(t, res, []byte("old binary"))
 	})
 }
@@ -151,6 +186,10 @@ func TestInstallRejectsInvalidJevGuardRepo(t *testing.T) {
 		"owner/re po",
 		"owner/repo\n",
 		"https://evil.example.com/owner/repo",
+		"./repo",
+		"../repo",
+		"owner/.",
+		"owner/..",
 	} {
 		t.Run(repo, func(t *testing.T) {
 			t.Parallel()

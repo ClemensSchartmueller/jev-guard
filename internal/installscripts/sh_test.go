@@ -18,13 +18,21 @@ var shHashTools = []string{"sha256sum", "shasum"}
 // fakeCurl serves URLs below https://github.com/ from $FAKE_FIXTURES and logs each request.
 const fakeCurl = `out=""
 url=""
+proto=""
+proto_redir=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o|--proto) [ "$1" = -o ] && out="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    --proto) proto="$2"; shift 2 ;;
+    --proto-redir) proto_redir="$2"; shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+if [ "$proto" != '=https' ] || [ "$proto_redir" != '=https' ]; then
+  echo "curl: expected HTTPS-only downloads and redirects" >&2
+  exit 1
+fi
 printf 'download\t%s\t%s\n' "$url" "$out" >> "$FAKE_LOG"
 src="$FAKE_FIXTURES/${url#https://github.com/}"
 case "$url" in https://github.com/*) ;; *) echo "curl: unexpected URL $url" >&2; exit 6 ;; esac
@@ -65,7 +73,11 @@ type shInstaller struct {
 // newShInstaller returns nil when the host lacks bash.
 func newShInstaller(t *testing.T) *shInstaller {
 	t.Helper()
-	bash, err := exec.LookPath("bash")
+	bashName := "bash"
+	if runtime.GOOS == "darwin" {
+		bashName = "/bin/bash"
+	}
+	bash, err := exec.LookPath(bashName)
 	if err != nil {
 		return nil
 	}
@@ -95,7 +107,11 @@ func (s *shInstaller) hashTools() []string {
 func (s *shInstaller) run(t *testing.T, sc scenario) result {
 	t.Helper()
 	base := t.TempDir()
-	home := filepath.Join(base, "home")
+	homeName := sc.shHomeName
+	if homeName == "" {
+		homeName = "home"
+	}
+	home := filepath.Join(base, homeName)
 	fixtures := filepath.Join(base, "fixtures")
 	bin := filepath.Join(base, "bin")
 	work := filepath.Join(base, "work")
@@ -183,6 +199,7 @@ func TestInstallShVerifiesWithEachSHA256Tool(t *testing.T) {
 			ok := sh.run(t, scenario{
 				releases:    goodRelease(sh, defaultRepo, "latest", releaseBinary),
 				shHashTools: []string{tool},
+				shHomeName:  "home\\with-backslash",
 			})
 			requireSuccess(t, ok)
 			requireInstalled(t, sh, ok, releaseBinary)

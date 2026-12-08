@@ -22,7 +22,7 @@ $ProgressPreference = "SilentlyContinue"
 Write-Host "Installing jev-guard..." -ForegroundColor Cyan
 
 $Repo = if ($env:JEV_GUARD_REPO) { $env:JEV_GUARD_REPO } else { "ClemensSchartmueller/jev-guard" }
-if ($Repo -cnotmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\z') {
+if ($Repo -cnotmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\z' -or $Repo -match '(^|/)\.\.?(/|\z)') {
     throw "JEV_GUARD_REPO must be a GitHub repository in the form owner/name."
 }
 if ($Version -cne "latest" -and $Version -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') {
@@ -55,6 +55,7 @@ function Get-Sha256([string]$Path) {
 
 $Staged = New-StagingPath "jev-guard"
 $Checksums = $null
+$PreserveStaged = $false
 try {
     # If go is installed and source is available locally, build directly
     if ((Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path ".\main.go") -and (Test-Path ".\go.mod") -and ((Get-Content ".\go.mod" -Raw) -match '(?m)^module\s+jev-guard\b')) {
@@ -106,11 +107,28 @@ try {
     }
 
     if (Test-Path -LiteralPath $BinaryTarget) {
-        [System.IO.File]::Replace($Staged, $BinaryTarget, [NullString]::Value)
+        try {
+            [System.IO.File]::Replace($Staged, $BinaryTarget, [NullString]::Value)
+        } catch {
+            if (!(Test-Path -LiteralPath $BinaryTarget)) {
+                # ReplaceFile can leave the destination missing. Preserve the staged binary
+                # if recovery fails, and let Move refuse to overwrite a concurrent install.
+                $PreserveStaged = $true
+                [System.IO.File]::Move($Staged, $BinaryTarget)
+            } else {
+                # ERROR_UNABLE_TO_REMOVE_REPLACED (1175) leaves both files intact.
+                $PreserveStaged = $_.Exception.GetBaseException().HResult -eq 0x80070497
+                throw
+            }
+        }
     } else {
         [System.IO.File]::Move($Staged, $BinaryTarget)
     }
 } finally {
+    if ($PreserveStaged -and (Test-Path -LiteralPath $Staged)) {
+        Write-Warning "The staged binary is still available at $Staged."
+        $Staged = $null
+    }
     foreach ($Leftover in @($Staged, $Checksums)) {
         if ($Leftover -and (Test-Path -LiteralPath $Leftover)) {
             Remove-Item -LiteralPath $Leftover -Force -ErrorAction SilentlyContinue

@@ -8,9 +8,7 @@ import (
 	"testing"
 )
 
-// psHarness runs install.ps1 with Invoke-WebRequest (and, per scenario, go and Get-FileHash)
-// replaced by functions. Functions take precedence over cmdlets and applications, and the
-// script sees the functions of the scope that invokes it.
+// psHarness supplies downloaded files and a fake Go build from the fixture directory.
 const psHarness = `$ErrorActionPreference = 'Stop'
 
 function Invoke-WebRequest {
@@ -36,15 +34,71 @@ if ($env:FAKE_SOURCE_TREE) {
     }
 }
 
+# Windows PowerShell may derive its automatic HOME variable from the account profile.
+Set-Variable -Name HOME -Value $env:USERPROFILE -Scope Script -Force
+
 if ($env:FAKE_NO_HASH_TOOL) {
-    function Get-FileHash {
-        throw [System.Management.Automation.CommandNotFoundException]::new('Get-FileHash is not available')
+    # Keep the commands the installer needs available without autoloading Get-FileHash.
+    Import-Module Microsoft.PowerShell.Management
+    Remove-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
+    Import-Module Microsoft.PowerShell.Utility -Cmdlet Write-Host
+    $PSModuleAutoLoadingPreference = 'None'
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        throw 'Test setup failed to hide Get-FileHash.'
     }
 }
 
+$script = $env:FAKE_SCRIPT
+if ($env:FAKE_REPLACE_ERROR) {
+    # Supplement the real filesystem tests with the Windows failure states that are hard to
+    # reproduce on demand. Only the replacement itself is simulated.
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+
+public static class ReplaceFileFixture {
+    public static void Replace(string staged, string target, string backup) {
+        int error = int.Parse(Environment.GetEnvironmentVariable("FAKE_REPLACE_ERROR"));
+        if (error == 1176 || error == 1177) {
+            File.Delete(target);
+        }
+        throw new IOException("Simulated ReplaceFile failure", unchecked((int)0x80070000) | error);
+    }
+}
+'@
+    $script = Join-Path $env:USERPROFILE 'replace-fixture.ps1'
+    $source = [IO.File]::ReadAllText($env:FAKE_SCRIPT)
+    [IO.File]::WriteAllText($script, $source.Replace('[System.IO.File]::Replace(', '[ReplaceFileFixture]::Replace('))
+}
+
+function Get-RealInstallSnapshot {
+    $dir = Join-Path $env:FAKE_REAL_HOME '.jevguard'
+    if (Test-Path -LiteralPath $dir) {
+        Get-Item -LiteralPath $dir -Force
+        Get-ChildItem -LiteralPath $dir -Force -Recurse
+    }
+}
+
+function Get-RealInstallState {
+    Get-RealInstallSnapshot | ForEach-Object {
+        @($_.FullName, $_.Attributes, $_.Length, $_.LastWriteTimeUtc.Ticks) -join '|'
+    }
+}
+
+$realInstallBefore = (Get-RealInstallState) -join [Environment]::NewLine
+$userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
 $installArgs = @{ InstallDir = $env:FAKE_INSTALL_DIR; NoPathUpdate = $true }
 if ($env:FAKE_VERSION_ARG) { $installArgs.Version = $env:FAKE_VERSION_ARG }
-& $env:FAKE_SCRIPT @installArgs
+try {
+    & $script @installArgs
+} finally {
+    if ($realInstallBefore -cne ((Get-RealInstallState) -join [Environment]::NewLine)) {
+        throw 'The installer changed the real .jevguard directory.'
+    }
+    if ($userPathBefore -cne [Environment]::GetEnvironmentVariable('Path', 'User')) {
+        throw 'The installer changed the real user PATH.'
+    }
+}
 `
 
 type psInstaller struct {
@@ -66,7 +120,8 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 	work := filepath.Join(base, "work")
 	logPath := filepath.Join(base, "log")
 	harness := filepath.Join(base, "harness.ps1")
-	for _, dir := range []string{fixtures, work} {
+	home := filepath.Join(base, "home")
+	for _, dir := range []string{fixtures, work, home} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +139,14 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 
 	cmd := exec.Command(p.path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", harness)
 	cmd.Dir = work
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd.Env = append(scrubbedEnv(),
+		"HOME="+home,
+		"USERPROFILE="+home,
+		"FAKE_REAL_HOME="+realHome,
 		"FAKE_LOG="+logPath,
 		"FAKE_FIXTURES="+fixtures,
 		"FAKE_INSTALL_DIR="+installDir,
@@ -99,6 +161,9 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 	if sc.noHashTool {
 		cmd.Env = append(cmd.Env, "FAKE_NO_HASH_TOOL=1")
 	}
+	if sc.psReplaceError != "" {
+		cmd.Env = append(cmd.Env, "FAKE_REPLACE_ERROR="+sc.psReplaceError)
+	}
 	if sc.psVersionArg != "" {
 		cmd.Env = append(cmd.Env, "FAKE_VERSION_ARG="+sc.psVersionArg)
 	}
@@ -106,8 +171,50 @@ func (p *psInstaller) run(t *testing.T, sc scenario) result {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	out, err := cmd.CombinedOutput()
+	if strings.Contains(string(out), "The installer changed the real ") {
+		t.Fatalf("installer escaped the test environment:\n%s", out)
+	}
 	requests, builds := readLog(t, logPath)
 	return result{err: err, output: string(out), requests: requests, builds: builds, installDir: installDir, target: target}
+}
+
+func TestInstallPs1HandlesReplacementFailure(t *testing.T) {
+	t.Parallel()
+	for _, in := range installers(t) {
+		ps, ok := in.(*psInstaller)
+		if !ok {
+			continue
+		}
+		for _, code := range []string{"1175", "1176", "1177"} {
+			t.Run(ps.exe+"/"+code, func(t *testing.T) {
+				t.Parallel()
+				old := []byte("old binary")
+				res := ps.run(t, scenario{
+					releases:       goodRelease(ps, defaultRepo, "latest", releaseBinary),
+					existing:       old,
+					psReplaceError: code,
+				})
+				if code != "1175" {
+					requireSuccess(t, res)
+					requireInstalled(t, ps, res, releaseBinary)
+					return
+				}
+				requireFailure(t, res, "Simulated ReplaceFile")
+				got, err := os.ReadFile(res.target)
+				if err != nil || string(got) != string(old) {
+					t.Fatalf("read preserved target: got %q, err %v", got, err)
+				}
+				staged := binaryWrites(res, ps.asset())
+				if len(staged) != 1 {
+					t.Fatalf("expected one staged binary, got %q", staged)
+				}
+				got, err = os.ReadFile(staged[0])
+				if err != nil || string(got) != string(releaseBinary) {
+					t.Fatalf("read preserved staged binary: got %q, err %v", got, err)
+				}
+			})
+		}
+	}
 }
 
 // scrubbedEnv is the test process's environment without the variables the installers read,

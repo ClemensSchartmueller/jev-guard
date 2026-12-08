@@ -21,7 +21,8 @@ echo "Installing jev-guard..."
 
 REPO="${JEV_GUARD_REPO:-ClemensSchartmueller/jev-guard}"
 REPO_PATTERN='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
-if ! [[ "${REPO}" =~ ${REPO_PATTERN} ]]; then
+DOT_COMPONENT='(^|/)\.\.?(/|$)'
+if [[ ! "${REPO}" =~ ${REPO_PATTERN} || "${REPO}" =~ ${DOT_COMPONENT} ]]; then
   fail "JEV_GUARD_REPO must be a GitHub repository in the form owner/name."
 fi
 
@@ -61,8 +62,8 @@ sha256_tool() {
 
 sha256_of() {
   case "$(sha256_tool)" in
-    sha256sum) sha256sum "$1" | awk '{ print $1 }' ;;
-    shasum) shasum -a 256 "$1" | awk '{ print $1 }' ;;
+    sha256sum) sha256sum < "$1" | awk '{ print $1 }' ;;
+    shasum) shasum -a 256 < "$1" | awk '{ print $1 }' ;;
     *) return 1 ;;
   esac
 }
@@ -101,13 +102,16 @@ else
 
   CHECKSUMS="$(mktemp "${INSTALL_DIR}/.checksums.XXXXXX")"
   echo "Downloading ${BASE_URL}/checksums.txt..."
-  curl --proto '=https' -fsSL "${BASE_URL}/checksums.txt" -o "${CHECKSUMS}"
+  curl --proto '=https' --proto-redir '=https' -fsSL "${BASE_URL}/checksums.txt" -o "${CHECKSUMS}"
 
   STAGED="$(stage_file)"
   echo "Downloading ${BASE_URL}/${ASSET}..."
-  curl --proto '=https' -fsSL "${BASE_URL}/${ASSET}" -o "${STAGED}"
+  curl --proto '=https' --proto-redir '=https' -fsSL "${BASE_URL}/${ASSET}" -o "${STAGED}"
 
-  EXPECTED="$(tr -d '\r' < "${CHECKSUMS}" | awk -v name="${ASSET}" '$2 == name || $2 == "*" name { print tolower($1) }')"
+  EXPECTED="$(awk -v name="${ASSET}" '
+    { sub(/\r$/, "") }
+    NF == 2 && ($2 == name || $2 == "*" name) { print tolower($1) }
+  ' "${CHECKSUMS}")"
   if ! [[ "${EXPECTED}" =~ ^[0-9a-f]{64}$ ]]; then
     fail "checksums.txt has no single SHA-256 entry for ${ASSET}; refusing to install."
   fi
