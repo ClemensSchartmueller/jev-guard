@@ -28,6 +28,8 @@ func TestTrustedReadRequiresUnambiguousCanonicalTarget(t *testing.T) {
 		{"View canonical", "View", map[string]interface{}{"file_path": inside}, true},
 		{"view_file canonical", "view_file", map[string]interface{}{"AbsolutePath": inside}, true},
 		{"read_file path", "read_file", map[string]interface{}{"path": inside}, true},
+		{"read_file Path", "read_file", map[string]interface{}{"Path": inside}, true},
+		{"read_file Path and path", "read_file", map[string]interface{}{"Path": inside, "path": outside}, false},
 		{"Read decoy and outside canonical", "Read", map[string]interface{}{"TargetFile": inside, "file_path": outside}, false},
 		{"Read decoy and sensitive canonical", "Read", map[string]interface{}{"TargetFile": inside, "file_path": "/etc/shadow"}, false},
 		{"Read conflicting contained paths", "Read", map[string]interface{}{"TargetFile": inside, "file_path": filepath.Join(root, "other.txt")}, false},

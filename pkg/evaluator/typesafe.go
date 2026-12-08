@@ -94,11 +94,11 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 		return nil, ErrMissingAPIKey
 	}
 
-	fileChange := strings.EqualFold(call.ToolName, "Write") || strings.EqualFold(call.ToolName, "Edit")
+	fileChange := isFileChangeTool(call.ToolName)
 	if fileChange {
 		// Avoid cloning and encoding large file bodies that cannot fit.
 		var contentBytes int
-		for _, key := range []string{"content", "old_string", "new_string"} {
+		for _, key := range []string{"content", "Content", "CodeContent", "old_string", "new_string", "Target", "Replacement", "ReplacementContent"} {
 			content, _ := call.RawArgs[key].(string)
 			contentBytes += len(content)
 			if contentBytes > maxFileChangeRequestBytes {
@@ -151,6 +151,14 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 // capacity, so some bodies that would fit get a fail-safe ASK instead of a
 // doomed slow timeout. Raise it only after calibrating against a real 400.
 const maxFileChangeRequestBytes = 30 << 10
+
+func isFileChangeTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
+		return true
+	}
+	return false
+}
 
 // maxResponseBytes bounds the judge's HTTP 200 body.
 const maxResponseBytes = 1 << 20

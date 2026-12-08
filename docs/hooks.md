@@ -171,7 +171,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
   "jev-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
         "hooks": [
           {
             "type": "command",
@@ -185,7 +185,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
 }
 ```
 
-If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`.
+If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The matcher covers both the Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) and the Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`).
 
 On Windows, Antigravity runs hook commands as `cmd /s /c "<command>"`, passing the command to cmd.exe unchanged. `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, such as `"C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe"`, which cmd.exe runs as is. For that quoted fallback, `init` refuses a path that contains `%`, `!`, `^`, `$`, a backtick or a double quote, conservatively excluding characters cmd.exe could expand or read as the end of the quotes. `doctor` warns when an Antigravity command contains `!`, which cmd.exe rewrites when delayed expansion is enabled.
 
