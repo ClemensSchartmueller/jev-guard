@@ -32,6 +32,10 @@ type scenario struct {
 	// shHashTools, when non-nil, lists the only hash tools install.sh may find (ignored by
 	// install.ps1).
 	shHashTools []string
+	// shHomeName overrides the shell fixture's home directory name.
+	shHomeName string
+	// psReplaceError simulates a Windows ReplaceFile failure.
+	psReplaceError string
 }
 
 type request struct {
