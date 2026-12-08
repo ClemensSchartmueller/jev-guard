@@ -297,6 +297,8 @@ func checkHookLaunch(agent string, entry hookEntry, home string) (level, detail 
 		return doctorFail, fmt.Sprintf("command %q not found or not executable", exe)
 	case hookExecForm[agent] && !entry.execForm:
 		return doctorWarn, fmt.Sprintf("command %s runs as a shell command, which depends on the shell; run `jev-guard init --agent %s` to start it directly", resolved, agent)
+	case agent == "antigravity" && sh == shellCmd && strings.Contains(command, "!"):
+		return doctorWarn, fmt.Sprintf("command %q contains \"!\", which cmd.exe rewrites when delayed expansion is enabled; install jev-guard in a path without \"!\" and run `jev-guard init --agent antigravity`", command)
 	}
 	return doctorOK, "command " + resolved
 }
