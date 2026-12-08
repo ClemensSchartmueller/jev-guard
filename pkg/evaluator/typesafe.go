@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"jev-guard/pkg/config"
@@ -121,13 +123,16 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("http request to typesafe api failed: %w", err)
+		return nil, fmt.Errorf("http request to typesafe api failed: %s", transportFailure(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodySnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%w: status %d (%s)", ErrAPIFailure, resp.StatusCode, string(bodySnippet))
+		// The body is untrusted upstream text; reporting it would carry it into
+		// verdict reasons, stderr, and audit logs. Only the status code is kept.
+		// A bounded drain lets the connection be reused without retaining it.
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
+		return nil, fmt.Errorf("%w: status %d", ErrAPIFailure, resp.StatusCode)
 	}
 
 	// Cap the body so a misbehaving endpoint cannot stream unbounded data into
@@ -137,6 +142,29 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 
 // maxResponseBytes bounds the judge's HTTP 200 body.
 const maxResponseBytes = 1 << 20
+
+// maxDrainBytes bounds how much of a non-200 body is discarded so the
+// keep-alive connection can be reused; larger bodies just close it.
+const maxDrainBytes = 4 << 10
+
+// transportFailure returns a fixed diagnostic for an http.Client.Do error.
+// net/http builds some of these errors from response bytes (redirect Location
+// values, malformed header lines, TLS peer details), so the error text itself
+// is never reported. Only local causes are distinguished.
+func transportFailure(err error) string {
+	var netErr net.Error
+	var opErr *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "request timed out"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "connection failed"
+	default:
+		return "request failed"
+	}
+}
 
 var destructiveCriteria = []string{
 	"Read-only inspection or trivial non-destructive query",
@@ -166,7 +194,7 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 		"target_path":     call.TargetPath,
 		"cwd":             call.Cwd,
 		"workspace_roots": call.WorkspaceRoots,
-		"raw_args":        call.RawArgs,
+		"raw_args":        judgedRawArgs(call),
 	}
 
 	questions := map[string]interface{}{
@@ -202,6 +230,58 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 	}
 
 	return json.Marshal(body)
+}
+
+// builtInExecutionTools are the built-in shell/execution tools whose free-text
+// narrative arguments are withheld from the judge. Names match case-insensitively.
+var builtInExecutionTools = []string{"Bash", "PowerShell", "exec_command", "run_command"}
+
+func isBuiltInExecutionTool(name string) bool {
+	for _, tool := range builtInExecutionTools {
+		if strings.EqualFold(name, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// narrativeArgs are agent-written explanations that do not affect what runs.
+// They are dropped so that text cannot steer the semantic judgment.
+var narrativeArgs = []string{"description", "justification"}
+
+// judgedRawArgs returns the raw arguments to send to the judge. For built-in
+// execution tools it is a deep copy without narrativeArgs, so it never aliases
+// the caller's data. Other tools, including MCP tools, are sent unchanged.
+func judgedRawArgs(call *harness.NormalizedToolCall) map[string]interface{} {
+	if call.RawArgs == nil || !isBuiltInExecutionTool(call.ToolName) {
+		return call.RawArgs
+	}
+	args := deepCloneJSON(call.RawArgs).(map[string]interface{})
+	for _, key := range narrativeArgs {
+		delete(args, key)
+	}
+	return args
+}
+
+// deepCloneJSON copies the maps and slices of a decoded JSON value; scalars are
+// immutable and shared.
+func deepCloneJSON(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k, e := range v {
+			out[k] = deepCloneJSON(e)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, e := range v {
+			out[i] = deepCloneJSON(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 type apiResponse struct {
@@ -248,7 +328,8 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 	var resp apiResponse
 	decoder := json.NewDecoder(reader)
 	if err := decoder.Decode(&resp); err != nil {
-		return nil, fmt.Errorf("%w: failed to decode response: %v", ErrAPIFailure, err)
+		// The decoder error quotes response bytes; report a fixed diagnostic.
+		return nil, fmt.Errorf("%w: failed to decode response", ErrAPIFailure)
 	}
 	if err := decoder.Decode(new(interface{})); err != io.EOF {
 		return nil, fmt.Errorf("%w: trailing response data", ErrAPIFailure)
@@ -296,6 +377,18 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 		ViolationConfidence:   *violationAns.Confidence,
 		IntentAlignment:       intentAlign,
 		IntentConfidence:      intentConf,
-		Model:                 resp.Model,
+		Model:                 sanitizeReportedModel(resp.Model),
 	}, nil
+}
+
+// reportedModelPattern bounds the provider-reported model id. It is the one
+// response field recorded verbatim in audit logs and eval reports, so anything
+// outside a short id charset is replaced rather than copied.
+var reportedModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,64}$`)
+
+func sanitizeReportedModel(model string) string {
+	if model == "" || reportedModelPattern.MatchString(model) {
+		return model
+	}
+	return "invalid"
 }
