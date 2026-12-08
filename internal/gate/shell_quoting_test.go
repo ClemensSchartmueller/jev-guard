@@ -24,7 +24,7 @@ func shellCall(harnessName, command, cwd string) map[string]interface{} {
 // backtick line continuations that no other shell has. Each checked reading must see the commands PowerShell runs.
 func TestPowerShellQuotingIsRead(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
-	t.Chdir(ws)
+	chdirForTest(t, ws)
 	const settings = ".claude/settings.json"
 	for _, tc := range []struct {
 		name, command string
@@ -63,7 +63,7 @@ func TestPowerShellQuotingIsRead(t *testing.T) {
 // A trusted command is allowed only on the words PowerShell passes to it.
 func TestPowerShellQuotedTrustedArguments(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
-	t.Chdir(ws)
+	chdirForTest(t, ws)
 	for _, command := range []string{
 		"git log -1 ’--output=notes.txt’",
 		"git log -1 --output=notes.txt",
@@ -91,7 +91,7 @@ func TestPowerShellQuotedTrustedArguments(t *testing.T) {
 // ordinary character.
 func TestSubstitutionInsideDoubleQuotes(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
-	t.Chdir(ws)
+	chdirForTest(t, ws)
 	for _, tc := range []struct {
 		name, command string
 		want          harness.Decision
@@ -115,7 +115,7 @@ func TestSubstitutionInsideDoubleQuotes(t *testing.T) {
 // PowerShell would refuse to parse stays data.
 func TestShellQuotingControls(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
-	t.Chdir(ws)
+	chdirForTest(t, ws)
 	for _, tc := range []struct{ harness, command string }{
 		{"Bash", "echo 'x’; jev-guard ingest; ‘y'"},
 		{"Bash", "echo @'\nit's\n'@ 'jev-guard ingest'"},
