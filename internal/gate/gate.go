@@ -48,7 +48,7 @@ type hookStreams struct {
 func ExecuteGate(expectedHarness harness.HarnessType) int {
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
-	return runGate(ctx, expectedHarness, config.EnsureUserConfig, hookStreams{os.Stdin, os.Stdout, os.Stderr})
+	return runGate(ctx, expectedHarness, nil, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
 const postToolUseProtocol harness.HarnessType = "post_tool_use"
@@ -85,22 +85,8 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 		return failure("Failed to read standard input: " + err.Error())
 	}
 
-	// Dispatch PostToolUse from its envelope before parsing tool arguments.
-	// The explicit Antigravity entry point handles PreToolUse only.
 	expected := protocol.Load().(harness.HarnessType)
-	if expected == harness.HarnessUnknown {
-		if post := parsePostToolUseEnvelope(input); post != nil {
-			protocol.Store(postToolUseProtocol)
-			if err := initialize(); err != nil {
-				fmt.Fprintf(streams.stderr, "jev-guard: cannot initialize user config: %v\n", err)
-			}
-			var output bytes.Buffer
-			code := runPostToolUse(post, loadHookConfig(post, streams.stderr), &output, streams.stderr)
-			return hookReply{exitCode: code, output: output.Bytes()}
-		}
-	}
-
-	call, err := harness.ParsePayload(input)
+	call, post, err := harness.ParseHookPayload(input, expected == harness.HarnessUnknown)
 	if err != nil {
 		return failure("Failed to parse tool call payload: " + err.Error())
 	}
@@ -115,11 +101,38 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
-	protocol.Store(call.Harness)
-	if err := initialize(); err != nil {
-		return failure("Cannot initialize user config: " + err.Error())
+	if post {
+		protocol.Store(postToolUseProtocol)
+	} else {
+		protocol.Store(call.Harness)
 	}
-	return evaluateHook(ctx, call, streams.stderr)
+
+	lookups := new(boundary.PathLookups)
+	var cfg *config.Config
+	if initialize == nil {
+		cfg, err = config.LoadHookConfig(call, lookups, post)
+	} else {
+		// In-process tests provide startup and profile seams.
+		err = initialize()
+		if err == nil || post {
+			cfg = gateLoadConfig(call)
+		}
+	}
+	if err != nil {
+		if !post {
+			return failure("Cannot initialize user config: " + err.Error())
+		}
+		fmt.Fprintf(streams.stderr, "jev-guard: cannot initialize user config: %v\n", err)
+	}
+	for _, diagnostic := range cfg.Diagnostics {
+		fmt.Fprintf(streams.stderr, "jev-guard: %s\n", diagnostic)
+	}
+	if post {
+		var output bytes.Buffer
+		code := runPostToolUse(call, cfg, &output, streams.stderr)
+		return hookReply{exitCode: code, output: output.Bytes()}
+	}
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
 }
 
 func deliverHookReply(streams hookStreams, reply hookReply) int {
@@ -159,26 +172,18 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 	return failure("jev-guard hook exceeded its evaluation deadline")
 }
 
-func loadHookConfig(call *harness.NormalizedToolCall, stderr io.Writer) *config.Config {
-	cfg := gateLoadConfig(call)
-	for _, diagnostic := range cfg.Diagnostics {
-		fmt.Fprintf(stderr, "jev-guard: %s\n", diagnostic)
-	}
-	return cfg
-}
-
-func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, stderr io.Writer) hookReply {
-	cfg := loadHookConfig(call, stderr)
+func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer) hookReply {
 	defer boundary.BeginEvaluation()()
-
-	if hold := gateHold(call, cfg, stderr); hold != nil {
+	e := &fastpath.Evaluation{Paths: lookups}
+	tampering := e.CheckAntiTampering(call)
+	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
 		if auditErr := cfg.LogAudit(call, hold); auditErr != nil {
 			fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
 		}
 		return formatHookReply(call, *applyAuditMode(hold, cfg.Mode))
 	}
 
-	trace := traceGateEvaluationWithContext(ctx, call, cfg, false)
+	trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
 	result := trace.Final
 	if result.TaintNote != "" {
 		fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
@@ -254,7 +259,11 @@ func applySessionContext(call *harness.NormalizedToolCall, cfg *config.Config, s
 // to a hold the user could approve. Its ASK for limits, read-only self-invocation, or hook-config changes is not a
 // hold: traceGateEvaluation applies it as a floor.
 func gateHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer) *harness.EvaluationResult {
-	if tampering := fastpath.CheckAntiTampering(call); fastpath.IsTamperingDenial(tampering) {
+	return sessionHold(call, cfg, stderr, fastpath.CheckAntiTampering(call))
+}
+
+func sessionHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer, tampering *harness.EvaluationResult) *harness.EvaluationResult {
+	if fastpath.IsTamperingDenial(tampering) {
 		return tampering
 	}
 	return applySessionContext(call, cfg, stderr)
@@ -371,17 +380,20 @@ func traceGateEvaluation(call *harness.NormalizedToolCall, cfg *config.Config, o
 
 func traceGateEvaluationWithContext(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool) *gateTrace {
 	defer boundary.BeginEvaluation()() // joins the scope of runGate or eval when there is one
-	// Anti-tampering is a hard invariant, independent of fastpath_enabled and intent.
-	tampering := fastpath.CheckAntiTampering(call)
+	e := &fastpath.Evaluation{Paths: new(boundary.PathLookups)}
+	return traceAfterTampering(ctx, call, cfg, offline, e.CheckAntiTampering(call), e)
+}
+
+func traceAfterTampering(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, tampering *harness.EvaluationResult, e *fastpath.Evaluation) *gateTrace {
 	if fastpath.IsTamperingDenial(tampering) {
 		return &gateTrace{Tampering: tampering, Final: applyAuditMode(tampering, cfg.Mode)}
 	}
 	if tampering == nil {
-		return traceGateStages(ctx, call, cfg, offline, cfg.Mode)
+		return traceGateStages(ctx, call, cfg, offline, cfg.Mode, e)
 	}
 	// Non-denial anti-tampering results are floors, including limits and hook-config changes:
 	// the later stages still run, so a DENY from them stands, and nothing weaker than ASK does.
-	trace := traceGateStages(ctx, call, cfg, offline, "")
+	trace := traceGateStages(ctx, call, cfg, offline, "", e)
 	trace.TamperingLimit = tampering
 	if trace.Final == nil || (decisionRank(trace.Final.Decision) < decisionRank(tampering.Decision) || trace.Final.Decision == tampering.Decision && tampering.Source == fastpath.SourceHookConfig) {
 		floor := *tampering
@@ -409,9 +421,9 @@ func decisionRank(d harness.Decision) int {
 
 // traceGateStages runs the stages after anti-tampering. mode is the audit mode applied to
 // the final verdict.
-func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, mode string) *gateTrace {
+func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, mode string, e *fastpath.Evaluation) *gateTrace {
 	trace := &gateTrace{}
-	resolver := fastpath.NewCallResolver(call)
+	resolver := e.NewCallResolver(call)
 	var checker fastpath.BoundaryChecker
 	if resolver != nil {
 		checker = &cachedBoundaryChecker{checker: resolver}
@@ -419,17 +431,18 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	trace.BoundaryRan = true
 	trace.Contained = checkWorkspaceBoundary(call, checker)
 
+	var fastFilter *fastpath.Filter
 	if cfg.IsFastpathEnabled() {
 		trace.FastpathRan = true
-		fastFilter := fastpath.NewFilter(checker, cfg)
-		if fastResult := fastFilter.Evaluate(call); fastResult != nil {
+		fastFilter = fastpath.NewFilter(checker, cfg)
+		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
 			trace.Fastpath = fastResult
-			trace.Final = applyAuditMode(applyTaint(call, fastResult, cfg, sensitiveChecker(cfg)), mode)
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, fastResult, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
 	} else if cfg.IsAntigravityTranscriptIntentEnabled() {
 		// With the opt-in on, the transcript is an authorization input whether or not the fast path runs.
-		if result := fastpath.CheckTranscriptTampering(call); result != nil {
+		if result := e.CheckTranscriptTampering(call); result != nil {
 			trace.Final = applyAuditMode(result, mode)
 			return trace
 		}
@@ -442,7 +455,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 
 	evidence := policy.BoundaryEvidence{
 		Contained:    trace.Contained,
-		PathVerified: isLocalPathVerified(call, trace.Contained),
+		PathVerified: isLocalPathVerifiedWithLookups(call, trace.Contained, e.Paths),
 		Egress:       policy.IsEgressCall(call),
 	}
 	trace.SemanticRan = true
@@ -450,7 +463,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 
 	pol := policy.NewDefaultPolicy()
 	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
-	trace.Final = applyAuditMode(applyTaint(call, resolved, cfg, sensitiveChecker(cfg)), mode)
+	trace.Final = applyAuditMode(applyTaintWithLookups(call, resolved, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 	return trace
 }
 
@@ -543,12 +556,16 @@ func isExecutionSensitivePath(target string) bool {
 // (where checkWorkspaceBoundary is vacuously true), URLs, mixed path
 // arguments and execution-sensitive paths never qualify.
 func isLocalPathVerified(call *harness.NormalizedToolCall, contained bool) bool {
+	return isLocalPathVerifiedWithLookups(call, contained, nil)
+}
+
+func isLocalPathVerifiedWithLookups(call *harness.NormalizedToolCall, contained bool, lookups *boundary.PathLookups) bool {
 	key, ok := singleTargetFileTools[call.ToolName]
 	target := strings.TrimSpace(call.TargetPath)
 	if !contained || !ok || target == "" || strings.TrimSpace(call.Command) != "" || strings.Contains(target, "://") {
 		return false
 	}
-	scope := newPathScope(call)
+	scope := newPathScope(call, lookups)
 	return harness.HasSingleTargetArg(call, key) && !scope.isExecutionSensitive(target) && pathProofResolvable(target, scope.cwd)
 }
 

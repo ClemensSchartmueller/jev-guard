@@ -18,16 +18,19 @@ const commandSeparator = "\x00command-boundary\x00"
 // It shares the shell reader's bounds and nested-payload recognition. It only sees
 // agent tool calls; starting the real hook process never goes through this rule.
 func checkSelfInvocation(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	if call.ToolName == "apply_patch" {
-		// Codex applies the patch body itself; no shell runs it, so it invokes no program.
-		// The files it names are checked as targets.
-		return nil
-	}
-	return checkSelfInvocationUntil(call, newAntiTamperingDeadline())
+	return (&Evaluation{}).checkSelfInvocationUntil(call, newAntiTamperingDeadline())
 }
 
 func checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Time) *harness.EvaluationResult {
-	r := newShellReader()
+	return (&Evaluation{}).checkSelfInvocationUntil(call, deadline)
+}
+
+func (e *Evaluation) checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Time) *harness.EvaluationResult {
+	if call.ToolName == "apply_patch" {
+		// Codex applies the patch body itself; the files it names are checked as targets.
+		return nil
+	}
+	r := e.reader()
 	r.deadline = deadline
 	var result *harness.EvaluationResult
 	unquotedSubstitution := false
@@ -75,22 +78,19 @@ func checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Ti
 			return
 		}
 		clean = groupStdin(clean)
-		p, _, _ := posixRead(clean, false, true)
-		readings := [][]string{p}
+		readings := [][]string{e.lex(clean, lexPOSIXCommands).words}
 		// Claude Code's Bash tool always runs bash (Git Bash on Windows), so its
 		// top-level text gets only the POSIX reading: a PowerShell reading would split
 		// a backslash-newline continuation into separate commands. Every other tool,
 		// and every nested payload, is read both ways because its shell is unknown.
 		if !(posixOnlyTool && depth == 0) {
-			ps, _, _ := powerShellRead(clean, false, true)
-			readings = append(readings, ps)
+			readings = append(readings, e.lex(clean, lexPowerShellCommands).words)
 		}
 		if windows {
 			if !r.spend(len(text), 0) {
 				return
 			}
-			cmd, _ := cmdRead(text, true)
-			readings = [][]string{cmd}
+			readings = [][]string{e.lex(text, lexCmdCommands).words}
 		}
 		for _, words := range readings {
 			if !r.spend(0, len(words)) {
@@ -282,8 +282,8 @@ func unwrapInvocation(words []string, readers ...*shellReader) []string {
 				if !r.spend(len(flag), 0) {
 					return nil
 				}
-				payload, _, _ := posixRead(flag[2:], false)
-				words = append(payload, words...)
+				payload := r.evaluation.lex(flag[2:], lexPOSIX).words
+				words = append(append([]string(nil), payload...), words...)
 				break
 			}
 			if name == "command" && (flag == "-v" || flag == "-V") {
@@ -295,8 +295,8 @@ func unwrapInvocation(words []string, readers ...*shellReader) []string {
 					if !r.spend(len(words[0]), 0) {
 						return nil
 					}
-					payload, _, _ := posixRead(words[0], false)
-					words = append(payload, words[1:]...)
+					payload := r.evaluation.lex(words[0], lexPOSIX).words
+					words = append(append([]string(nil), payload...), words[1:]...)
 					break
 				}
 				words = words[1:]
@@ -304,8 +304,8 @@ func unwrapInvocation(words []string, readers ...*shellReader) []string {
 				if !r.spend(len(flag), 0) {
 					return nil
 				}
-				payload, _, _ := posixRead(strings.TrimPrefix(flag, key+"="), false)
-				words = append(payload, words...)
+				payload := r.evaluation.lex(strings.TrimPrefix(flag, key+"="), lexPOSIX).words
+				words = append(append([]string(nil), payload...), words...)
 				break
 			}
 		}

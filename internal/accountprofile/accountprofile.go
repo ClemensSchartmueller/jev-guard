@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
 var (
 	forbidden        atomic.Bool
+	homeDirOverride  atomic.Pointer[string]
 	stateDirOverride atomic.Pointer[string]
 )
 
@@ -52,25 +54,42 @@ func SetStateDirForTesting(dir string) (restore func()) {
 	return func() { stateDirOverride.Store(prev) }
 }
 
-// ForbidForTesting makes every later HomeDir call panic. It is test-only: only
+// ForbidForTesting makes HomeDir panic unless a temporary home is set. It is test-only: only
 // in-process code can call it, and nothing in the environment or on disk turns it
 // on. internal/testprofile calls it for every guarded test binary.
 func ForbidForTesting() {
 	forbidden.Store(true)
 }
 
+// SetHomeDirForTesting lets guarded tests exercise account-backed loaders using a
+// temporary home. It returns a function that restores the previous home.
+func SetHomeDirForTesting(dir string) (restore func()) {
+	if !forbidden.Load() || !filepath.IsAbs(dir) {
+		panic("accountprofile: test home requires the profile guard and an absolute path")
+	}
+	prev := homeDirOverride.Swap(&dir)
+	return func() { homeDirOverride.Store(prev) }
+}
+
 // HomeDir returns the OS account's home directory, or "" if it is unavailable.
-// It panics, naming the caller, after ForbidForTesting.
+// After ForbidForTesting it returns the temporary home or panics, naming the caller.
 func HomeDir() string {
 	if forbidden.Load() {
+		if dir := homeDirOverride.Load(); dir != nil {
+			return *dir
+		}
 		panic(fmt.Sprintf("accountprofile: %s resolved the real account profile in a test; use an explicit temp user config or trust registry path", caller()))
 	}
+	return osAccountHome()
+}
+
+var osAccountHome = sync.OnceValue(func() string {
 	home := accountHome()
 	if !filepath.IsAbs(home) {
 		return ""
 	}
 	return home
-}
+})
 
 // caller names HomeDir's caller and the function that called it, for example
 // "jev-guard/pkg/config.UserConfigPath, called from jev-guard/pkg/config.LoadConfig".

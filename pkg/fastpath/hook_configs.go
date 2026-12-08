@@ -18,6 +18,10 @@ import (
 const SourceHookConfig = "fastpath_hook_config"
 
 func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return (&Evaluation{Paths: new(boundary.PathLookups)}).checkHookConfigChanges(call)
+}
+
+func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.EvaluationResult {
 	switch strings.ToLower(call.ToolName) {
 	case "webfetch", "websearch", "web_fetch", "web_search", "readurlcontent", "search_web":
 		return nil
@@ -40,7 +44,7 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 			targets = append(targets, harness.PatchFileTargets(text)...)
 		}
 	}
-	reader := newShellReader()
+	reader := e.reader()
 	var commands []string
 	commands = append(commands, call.Command)
 	for _, key := range commandArgKeys {
@@ -62,10 +66,8 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 	if len(roots) > 128 {
 		return hookConfigLimit()
 	}
-	names, err := hookPatternNames(roots)
-	if err != nil {
-		return hookConfigLimit()
-	}
+	var names []string
+	namesRead := false
 	seenPatterns := map[string]bool{}
 	for _, target := range targets {
 		if strings.Contains(target, "\x00u") {
@@ -85,6 +87,14 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 			continue
 		}
 		seenPatterns[key] = true
+		if !namesRead {
+			var err error
+			names, err = hookPatternNames(roots)
+			if err != nil {
+				return hookConfigLimit()
+			}
+			namesRead = true
+		}
 		match, err := hookConfigPatternMode(target, names, directoryOps, windows)
 		if err != nil {
 			return hookConfigLimit()
@@ -118,7 +128,7 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 				if hookConfigName(candidate, directoryOps) {
 					return hookConfigAsk()
 				}
-				resolved, err := boundary.CanonicalizePath(candidate)
+				resolved, err := e.Paths.CanonicalizePath(candidate)
 				if err != nil {
 					if errors.Is(err, boundary.ErrOSNameTooLong) {
 						continue
@@ -135,6 +145,7 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 				// themselves symlinks, as well as aliases pointing at configs.
 				if !protectedRead {
 					protectedRead = true
+					missingDirs := make(map[string]bool)
 					for _, root := range roots {
 						for _, file := range hookconfig.Files() {
 							relative := file.Project
@@ -147,7 +158,22 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 								}
 								relative = filepath.Base(file.User)
 							}
-							protected, err := boundary.CanonicalizePath(filepath.Join(root.path, filepath.FromSlash(relative)))
+							configPath := filepath.Join(root.path, filepath.FromSlash(relative))
+							if !root.user && root.env == "" && boundary.ResolvePathLength(configPath) <= boundary.MaxResolvePathLength() {
+								dir := filepath.Dir(configPath)
+								missing, checked := missingDirs[dir]
+								if !checked {
+									_, statErr := os.Lstat(dir)
+									missing = os.IsNotExist(statErr)
+									missingDirs[dir] = missing
+								}
+								// Missing project harness directories have no file aliases.
+								// Their unresolved names are covered by hookConfigName.
+								if missing {
+									continue
+								}
+							}
+							protected, err := e.Paths.CanonicalizePath(configPath)
 							if err == nil {
 								protectedPaths = append(protectedPaths, protected)
 							}

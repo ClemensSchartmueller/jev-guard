@@ -26,9 +26,9 @@ func hookUnwrap(words []string, reader *shellReader) []string {
 	return unwrapInvocation(words, reader)
 }
 
-func hookDotglob(command string) bool {
+func hookDotglob(command string, e *Evaluation) bool {
 	for _, segment := range hookSegments(command) {
-		w := posixWords(segment)
+		w := e.lex(segment, lexPOSIX).words
 		if len(w) > 2 && w[0] == "shopt" && w[1] == "-s" {
 			for _, v := range w[2:] {
 				if v == "dotglob" {
