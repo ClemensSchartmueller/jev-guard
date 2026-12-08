@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // MaxNesting bounds how deep strings that a program will run are read as commands.
@@ -194,6 +196,11 @@ func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []stri
 		for _, substitution := range CommandSubstitutions(text) {
 			nest(substitution)
 		}
+		// The scanners for substitutions, comments and heredocs know only ASCII quotes. Read
+		// PowerShell's quoting of the same text as well.
+		if respelled := PowerShellSpelling(text); respelled != text {
+			visit(respelled, depth)
+		}
 	}
 	visit(command, 0)
 	return words, patterns
@@ -351,18 +358,55 @@ func interpreterName(name string) string {
 
 // CommandSubstitutions returns the outermost $(...) and `...` spans a POSIX shell would run,
 // in one pass. Single-quoted text is skipped except in unquoted heredoc bodies,
-// where quote characters are data and substitutions still execute.
+// where quote characters are data and substitutions still execute. Inside double quotes a
+// single quote is an ordinary character, and substitutions still run. Inside a $(...) span,
+// quoted parentheses do not end the span.
+//
+// Bash reads $'...' with backslash escapes, so an escaped quote does not end it, while
+// other shells (PowerShell) read the same text as $ and an ordinary single-quoted string.
+// The text is scanned both ways and the spans are combined, so either reading can only
+// add spans.
 func CommandSubstitutions(s string, heredoc ...bool) []string {
+	inHeredoc := len(heredoc) > 0 && heredoc[0]
+	spans := commandSubstitutions(s, inHeredoc, false)
+	if strings.Contains(s, "$'") {
+		seen := make(map[string]bool, len(spans))
+		for _, span := range spans {
+			seen[span] = true
+		}
+		for _, span := range commandSubstitutions(s, inHeredoc, true) {
+			if !seen[span] {
+				seen[span] = true
+				spans = append(spans, span)
+			}
+		}
+	}
+	return spans
+}
+
+func commandSubstitutions(s string, inHeredoc, ansiC bool) []string {
 	var spans []string
 	depth, start := 0, 0
+	double := false // at depth 0: inside a double-quoted string
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '\\':
 			i++
-		case c == '\'' && depth == 0 && (len(heredoc) == 0 || !heredoc[0]):
+		case c == '"' && depth == 0 && !inHeredoc:
+			double = !double
+		case c == '"' && depth > 0:
+			// Quoted text within the span is kept in it; its own substitutions are found
+			// when the span is read.
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case c == '\'' && (depth > 0 || !double && !inHeredoc):
 			end := strings.IndexByte(s[i+1:], '\'')
 			if end < 0 {
-				return spans
+				i = len(s)
+				break
 			}
 			i += end + 1
 		case c == '`' && depth == 0:
@@ -378,6 +422,12 @@ func CommandSubstitutions(s string, heredoc ...bool) []string {
 			}
 			spans = append(spans, s[i+1:end])
 			i = end
+		case ansiC && c == '$' && i+1 < len(s) && s[i+1] == '\'' && (depth > 0 || !double && !inHeredoc):
+			for i += 2; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
 		case c == '$' && i+1 < len(s) && s[i+1] == '(':
 			if depth == 0 {
 				start = i + 2
@@ -985,7 +1035,9 @@ func parseDigits(s string, base, width int) (uint64, int) {
 
 // PowerShellWords splits like PowerShell: a backtick escapes outside single quotes, a doubled
 // quote is a literal quote, and a backslash is an ordinary character. The escape is read as
-// removing the backtick, so control escapes such as `n give the plain letter.
+// removing the backtick, so control escapes such as `n give the plain letter. PowerShell also
+// reads the typographic quotes (see PowerShellQuoteChars) as quotes, any single quote closing
+// a string any other opened, and Unicode space separators as whitespace.
 func PowerShellWords(s string) []string {
 	words, _, _ := PowerShellRead(s, false)
 	return words
@@ -995,34 +1047,69 @@ func PowerShellWords(s string) []string {
 // which cmdlets such as Get-Content expand themselves. PowerShell has no brace expansion. It
 // also reports which words hold a variable PowerShell expands (see wordBuilder.expanded).
 func PowerShellRead(s string, track bool, commands ...bool) (words, patterns []string, expanded []bool) {
-	b := wordBuilder{track: track}
+	b, _ := powerShellLex(s, track, len(commands) > 0 && commands[0])
+	return b.words, b.patterns, b.expanded
+}
+
+// PowerShellRejects reports whether PowerShell refuses to parse s because it holds a '<'
+// outside strings and comments: PowerShell reserves that operator, so none of s runs. A
+// POSIX heredoc operator that PowerShell would see makes the whole text fail under it.
+func PowerShellRejects(s string) bool {
+	_, lessThan := powerShellLex(s, false, true)
+	return lessThan
+}
+
+// powerShellLex reads s as PowerShellRead does. It also reports whether an unquoted '<'
+// outside comments was seen; that is only meaningful when commands is set.
+func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool) {
+	b = wordBuilder{track: track}
+	var noHereEnd [2]bool
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c == '@' {
+			// A here-string: @' or @" ends its line, and the string runs to a line that
+			// starts with a quote of the same kind followed by @.
+			if quote, body, end := powerShellHereString(s, i, &noHereEnd); end > 0 {
+				b.started = true
+				for j := 0; j < len(body); j++ {
+					if quote == '"' && body[j] == '`' && j+1 < len(body) {
+						j++
+						b.writeByte(body[j])
+					} else if quote == '"' {
+						b.writeExpanding(body[j])
+					} else {
+						b.writeByte(body[j])
+					}
+				}
+				i = end
+				continue
+			}
+		}
 		switch {
-		case len(commands) > 0 && commands[0] && (c == '(' || c == ')'):
+		case command && (c == '(' || c == ')'):
 			b.flush()
 
-		case len(commands) > 0 && commands[0] && strings.HasPrefix(s[i:], "<#"):
+		case command && strings.HasPrefix(s[i:], "<#"):
 			if end := strings.Index(s[i+2:], "#>"); end >= 0 {
 				i += end + 3
 			} else {
 				i = len(s)
 			}
 
-		case len(commands) > 0 && commands[0] && c == '#' && !b.started && commentMayStart(s, i):
+		case command && c == '#' && !b.started && commentMayStart(s, i):
 			if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
 				i += end - 1
 			} else {
 				i = len(s)
 			}
-		case len(commands) > 0 && commands[0] && (strings.HasPrefix(s[i:], "$((") || strings.HasPrefix(s[i:], "((")):
+		case command && (strings.HasPrefix(s[i:], "$((") || strings.HasPrefix(s[i:], "((")):
 			if end := strings.Index(s[i:], "))"); end >= 0 {
 				i += end + 1
 			} else {
 				i = len(s)
 			}
 
-		case len(commands) > 0 && commands[0] && strings.ContainsRune(";&|()\n", rune(c)):
+		case command && strings.ContainsRune(";&|()\n", rune(c)):
 			b.flush()
 			if c == '|' && (i+1 == len(s) || s[i+1] != '|') && (i == 0 || s[i-1] != '|') {
 				b.writeString(pipelineSeparator)
@@ -1035,45 +1122,182 @@ func PowerShellRead(s string, track bool, commands ...bool) (words, patterns []s
 			b.flush()
 		case IsSpace(c):
 			b.flush()
+		case powerShellSpace(s, i) > 0:
+			b.flush()
+			i += powerShellSpace(s, i) - 1
+		case c == '`' && i+1 < len(s) && s[i+1] == '\n':
+			// A line continuation separates words.
+			b.flush()
+			i++
 		case c == '`':
 			i++
 			if i < len(s) {
 				b.writeByte(s[i])
 			}
-		case c == '\'':
+		case strings.IndexByte("'\"\xe2", c) >= 0 && powerShellQuoteAt(s, i):
+			// A doubled quote of the same kind is one literal quote: the second one.
+			quote, width := powerShellQuote(s, i)
 			b.started = true
-			for i++; i < len(s); i++ {
-				if s[i] == '\'' {
-					if i+1 < len(s) && s[i+1] == '\'' {
-						i++
-					} else {
-						break
-					}
-				}
-				b.writeByte(s[i])
-			}
-		case c == '"':
-			b.started = true
-			for i++; i < len(s); i++ {
-				if s[i] == '`' && i+1 < len(s) {
+			for i += width; i < len(s); i++ {
+				if quote == '"' && s[i] == '`' && i+1 < len(s) {
 					i++
 					b.writeByte(s[i])
 					continue
-				} else if s[i] == '"' {
-					if i+1 < len(s) && s[i+1] == '"' {
-						i++
-					} else {
+				}
+				if q, w := powerShellQuote(s, i); q == quote {
+					next, _ := powerShellQuote(s, i+w)
+					if next != quote {
+						i += w - 1
 						break
 					}
+					i += w
 				}
-				b.writeExpanding(s[i])
+				if quote == '"' {
+					b.writeExpanding(s[i])
+				} else {
+					b.writeByte(s[i])
+				}
 			}
 		default:
+			lessThan = lessThan || c == '<'
 			b.writeRaw(c)
 		}
 	}
 	b.flush()
-	return b.words, b.patterns, b.expanded
+	return b, lessThan
+}
+
+// powerShellHereString reads a here-string whose @ is at s[i]. It returns the quote kind,
+// the string's text and the index of the closing @, or end 0 when none starts at s[i].
+// noEnd records the quote kinds (single, double) with no closing line after a failed search,
+// so that a later search does not scan the rest of the text again.
+func powerShellHereString(s string, i int, noEnd *[2]bool) (quote byte, body string, end int) {
+	quote, width := powerShellQuote(s, i+1)
+	if quote == 0 {
+		return 0, "", 0
+	}
+	kind := 0
+	if quote == '"' {
+		kind = 1
+	}
+	if noEnd[kind] {
+		return 0, "", 0
+	}
+	start := i + 1 + width
+	for start < len(s) && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r') {
+		start++
+	}
+	if start >= len(s) || s[start] != '\n' {
+		return 0, "", 0
+	}
+	start++
+	for pos := start - 1; pos < len(s); {
+		nl := strings.IndexByte(s[pos:], '\n')
+		if nl < 0 {
+			break
+		}
+		line := pos + nl + 1
+		if q, w := powerShellQuote(s, line); q == quote && line+w < len(s) && s[line+w] == '@' {
+			if line-1 < start {
+				return quote, "", line + w
+			}
+			return quote, strings.TrimSuffix(s[start:line-1], "\r"), line + w
+		}
+		pos = line
+	}
+	noEnd[kind] = true
+	return 0, "", 0
+}
+
+// PowerShellQuoteChars are the typographic characters PowerShell reads as single quotes
+// (U+2018, U+2019, U+201A, U+201B) or double quotes (U+201C, U+201D, U+201E). Other shells
+// read them as ordinary text.
+const PowerShellQuoteChars = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+
+var powerShellQuoteReplacer = strings.NewReplacer(
+	"\u2018", "'", "\u2019", "'", "\u201a", "'", "\u201b", "'",
+	"\u201c", `"`, "\u201d", `"`, "\u201e", `"`,
+)
+
+// PowerShellSpelling respells the quoting that only PowerShell reads, so that scanners which
+// know only ASCII quotes see PowerShell's strings: each typographic quote becomes its ASCII
+// counterpart, a line continuation (a backtick before a line end) a space, and each here-string (@'...'@, @"..."@) a
+// one-line string of the same kind with its quotes removed. Literal text inside strings may change; the result is an extra
+// reading, never a replacement for the text. Text without such quoting is returned as is.
+func PowerShellSpelling(s string) string {
+	if strings.ContainsAny(s, PowerShellQuoteChars) {
+		s = powerShellQuoteReplacer.Replace(s)
+	}
+	if strings.Contains(s, "`\n") || strings.Contains(s, "`\r\n") {
+		// Line continuations; Windows PowerShell may also continue a line ended by CR LF.
+		s = strings.NewReplacer("`\r\n", " ", "`\n", " ").Replace(s)
+	}
+	if !strings.Contains(s, "@'") && !strings.Contains(s, `@"`) {
+		return s
+	}
+	var out strings.Builder
+	var noEnd [2]bool
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '@' {
+			continue
+		}
+		quote, body, end := powerShellHereString(s, i, &noEnd)
+		if end == 0 {
+			continue
+		}
+		body = strings.ReplaceAll(body, string(quote), "")
+		if strings.HasSuffix(body, "\\") {
+			body += " "
+		}
+		out.WriteString(s[last:i])
+		out.WriteByte(quote)
+		out.WriteString(body)
+		out.WriteByte(quote)
+		last, i = end+1, end
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// powerShellQuote returns the quote kind (' or ") PowerShell reads at s[i] and its width in
+// bytes, or 0 when s[i] starts no quote.
+func powerShellQuote(s string, i int) (byte, int) {
+	if i >= len(s) {
+		return 0, 0
+	}
+	switch s[i] {
+	case '\'', '"':
+		return s[i], 1
+	case 0xe2:
+		if i+2 < len(s) && s[i+1] == 0x80 {
+			switch s[i+2] {
+			case 0x98, 0x99, 0x9a, 0x9b:
+				return '\'', 3
+			case 0x9c, 0x9d, 0x9e:
+				return '"', 3
+			}
+		}
+	}
+	return 0, 0
+}
+
+func powerShellQuoteAt(s string, i int) bool {
+	quote, _ := powerShellQuote(s, i)
+	return quote != 0
+}
+
+// powerShellSpace returns the width of the non-ASCII whitespace character PowerShell
+// separates words with at s[i] (U+0085, U+00A0 and the Unicode separators), or 0.
+func powerShellSpace(s string, i int) int {
+	if s[i] < utf8.RuneSelf {
+		return 0
+	}
+	r, width := utf8.DecodeRuneInString(s[i:])
+	if r == '\u0085' || r == '\u00a0' || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp) {
+		return width
+	}
+	return 0
 }
 
 // CmdWords reads cmd.exe escaping followed by Windows program argument splitting.
