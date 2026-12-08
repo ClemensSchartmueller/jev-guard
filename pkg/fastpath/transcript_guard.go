@@ -36,9 +36,6 @@ const sourceTranscriptGuardLimit = "transcript_guard_limit"
 // commandArgKeys hold commands, as a string or as an argument list.
 var commandArgKeys = []string{"CommandLine", "command", "cmd", "script"}
 
-// patchFileHeader finds the files an apply_patch body names.
-var patchFileHeader = regexp.MustCompile(`(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$`)
-
 // homePrefixes are spellings of the home directory that a tool or shell expands itself.
 var homePrefixes = []string{"~", "$HOME", "${HOME}", "$env:HOME", "$env:USERPROFILE", "%USERPROFILE%", "%HOME%"}
 
@@ -102,15 +99,13 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	const commandReason = "Access to Antigravity conversation transcript/system state via command is prohibited"
 
 	dirs := callWorkingDirs(call)
-	targets := append([]string{call.TargetPath}, dirs...)
+	targets := append(call.Targets(), dirs...)
 	for _, key := range harness.PathArgKeys {
 		targets = append(targets, stringValues(call.RawArgs[key])...)
 	}
 	args := allStrings(call.RawArgs)
 	for _, text := range append(args, call.Command) {
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			targets = append(targets, match[1])
-		}
+		targets = append(targets, harness.PatchFileTargets(text)...)
 	}
 	for _, target := range targets {
 		if len(target) > maxGuardPathBytes {

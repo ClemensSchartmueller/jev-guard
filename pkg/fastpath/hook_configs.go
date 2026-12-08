@@ -34,12 +34,10 @@ func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.Evaluatio
 	if len(dirs) == 0 {
 		dirs = []string{""}
 	}
-	targets := append([]string{call.TargetPath}, hookConfigPathArgs(call.RawArgs)...)
+	targets := append(call.Targets(), hookConfigPathArgs(call.RawArgs)...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
 		if len(text) <= maxGuardCommandBytes {
-			for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-				targets = append(targets, match[1])
-			}
+			targets = append(targets, harness.PatchFileTargets(text)...)
 		}
 	}
 	reader := newShellReader()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"jev-guard/pkg/session"
 )
@@ -45,23 +46,42 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
+	extra, patchUnverified := additionalTargets(payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
 	cwd := resolveAntigravityCwd(&payload)
 
 	return &NormalizedToolCall{
-		Harness:        HarnessAntigravity,
-		ToolName:       payload.ToolCall.Name,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		WorkspaceRoots: payload.WorkspacePaths,
-		RawArgs:        payload.ToolCall.Args,
-		SessionID:      payload.ConversationID,
-		TurnID:         payload.InvocationNum,
-		TranscriptPath: payload.TranscriptPath,
-		ModelName:      payload.ModelName,
+		Harness:                HarnessAntigravity,
+		ToolName:               payload.ToolCall.Name,
+		Command:                cmd,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            payload.Cwd,
+		AgentCwd:               extractCwd(payload.ToolCall.Args) != "",
+		NoWorkspaceRoot:        payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
+		WorkspaceRoots:         payload.WorkspacePaths,
+		RawArgs:                payload.ToolCall.Args,
+		SessionID:              payload.ConversationID,
+		TurnID:                 payload.InvocationNum,
+		TranscriptPath:         payload.TranscriptPath,
+		ModelName:              payload.ModelName,
 	}, nil
 }
 
+// hasDeclaredRoot reports whether roots names at least one root, as the boundary resolver
+// counts them: blank entries declare nothing.
+func hasDeclaredRoot(roots []string) bool {
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveAntigravityCwd returns the directory relative paths start from. A tool-argument Cwd
+// takes precedence here, but it never defines the workspace root (see BoundaryCwd).
 func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	if cwd := extractCwd(payload.ToolCall.Args); cwd != "" {
 		return cwd
@@ -82,16 +102,8 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	cmd, target := extractCommandAndTarget(payload.ToolInput)
+	extra, patchUnverified := additionalTargets(payload.ToolName, payload.ToolInput, cmd, target)
 	cwd := resolveClaudeCwd(&payload)
-
-	sid := payload.SessionID
-	if sid == "" && payload.ToolInput != nil {
-		if val, exists := payload.ToolInput["session_id"]; exists {
-			if strVal, ok := val.(string); ok {
-				sid = strVal
-			}
-		}
-	}
 
 	// Codex sends turn_id as a string on turn-scoped events; Claude Code does not send it.
 	harnessType := HarnessClaudeCode
@@ -99,19 +111,36 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 		harnessType = HarnessCodex
 	}
 
+	// The session is named only by the envelope. A session_id inside tool_input is an agent
+	// argument; with none in the envelope the gate uses the default session.
+	//
+	// Claude Code reports the session directory as cwd. Codex reports the call's resolved
+	// workdir there, a tool argument, so its workspace root is discovered from the hook
+	// process directory, which Codex sets to the session directory.
+	boundaryCwd := payload.Cwd
+	agentCwd := payload.Cwd == "" && cwd != ""
+	if harnessType == HarnessCodex {
+		boundaryCwd = ""
+		agentCwd = cwd != ""
+	}
+
 	return &NormalizedToolCall{
-		Harness:        harnessType,
-		TurnID:         payload.TurnID.Num,
-		TurnKey:        payload.TurnID.Key,
-		TurnUnusable:   payload.TurnID.Unusable,
-		ToolName:       payload.ToolName,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		WorkspaceRoots: nil,
-		RawArgs:        payload.ToolInput,
-		SessionID:      sid,
-		HookEvent:      payload.HookEvent,
+		Harness:                harnessType,
+		TurnID:                 payload.TurnID.Num,
+		TurnKey:                payload.TurnID.Key,
+		TurnUnusable:           payload.TurnID.Unusable,
+		ToolName:               payload.ToolName,
+		Command:                cmd,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            boundaryCwd,
+		AgentCwd:               agentCwd,
+		WorkspaceRoots:         nil,
+		RawArgs:                payload.ToolInput,
+		SessionID:              payload.SessionID,
+		HookEvent:              payload.HookEvent,
 	}, nil
 }
 
@@ -233,6 +262,37 @@ func HasSingleTargetArg(call *NormalizedToolCall, allowedKeys ...string) bool {
 	return false
 }
 
+// additionalTargets lists the paths beyond target that a call may open: every other string
+// (or list of strings) under a path-like argument key, and the files named by an apply_patch
+// body. The second result reports shell patch targets whose base or body is unverified.
+func additionalTargets(tool string, args map[string]interface{}, cmd, target string) ([]string, bool) {
+	var extra []string
+	seen := map[string]bool{target: true}
+	add := func(path string) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			extra = append(extra, path)
+		}
+	}
+	for _, key := range PathArgKeys {
+		switch val := args[key].(type) {
+		case string:
+			add(val)
+		case []interface{}:
+			for _, item := range val {
+				if str, ok := item.(string); ok {
+					add(str)
+				}
+			}
+		}
+	}
+	patchTargets, unverified := toolPatchTargets(tool, args, cmd)
+	for _, path := range patchTargets {
+		add(path)
+	}
+	return extra, unverified
+}
+
 func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 	if args == nil {
 		return "", ""
@@ -244,6 +304,10 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 		if val, exists := args[key]; exists {
 			if strVal, ok := val.(string); ok {
 				cmd = strVal
+				break
+			}
+			if argv, ok := joinArgv(val); ok {
+				cmd = argv
 				break
 			}
 		}
@@ -263,6 +327,34 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 	}
 
 	return cmd, target
+}
+
+// joinArgv turns a command given as an argument list into the shell text that runs exactly
+// that argument list: each word that is not plainly safe is single-quoted, as Python's
+// shlex.join does. ok is false unless val is a non-empty list of strings.
+func joinArgv(val interface{}) (string, bool) {
+	list, ok := val.([]interface{})
+	if !ok || len(list) == 0 {
+		return "", false
+	}
+	words := make([]string, 0, len(list))
+	for _, item := range list {
+		word, ok := item.(string)
+		if !ok {
+			return "", false
+		}
+		words = append(words, quoteWord(word))
+	}
+	return strings.Join(words, " "), true
+}
+
+func quoteWord(word string) string {
+	if word != "" && strings.IndexFunc(word, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%+=:,./-_", r))
+	}) < 0 {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'"'"'`) + "'"
 }
 
 // FormatResponse serializes the verdict into the schema expected by the calling harness.
@@ -328,11 +420,22 @@ func resolveAntigravityDecision(decision Decision) string {
 	return string(decision)
 }
 
+// shouldApplyCommandOverride limits permissionOverrides to the exact command the gate allowed.
+// An approval prompt (ask, force_ask) carries none, since the user approves that one call.
+// A command with syntax that a permission pattern could read as a wildcard, a group or a
+// second entry, or with surrounding or control whitespace, gets none either: the approval
+// must not cover any other command.
 func shouldApplyCommandOverride(call *NormalizedToolCall, decision Decision) bool {
-	if call == nil || strings.TrimSpace(call.Command) == "" {
+	if call == nil || decision != DecisionAllow {
 		return false
 	}
-	return decision == DecisionAllow || decision == DecisionAsk || decision == DecisionForceAsk
+	command := call.Command
+	if command == "" || command != strings.TrimSpace(command) {
+		return false
+	}
+	return !strings.ContainsFunc(command, func(r rune) bool {
+		return strings.ContainsRune("*?[](){},", r) || unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ')
+	})
 }
 
 func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
