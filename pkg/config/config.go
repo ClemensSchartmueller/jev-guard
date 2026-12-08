@@ -213,8 +213,9 @@ func loadConfigForCallWithPaths(call *harness.NormalizedToolCall, userConfigPath
 
 func collectCandidates(call *harness.NormalizedToolCall) (candidates, workspaceRoots []string) {
 	if call != nil {
-		if call.Cwd != "" {
-			candidates = append(candidates, call.Cwd)
+		// A working directory the agent chose is never a candidate: only the harness names the project.
+		if base := call.RootBase(); base != "" {
+			candidates = append(candidates, base)
 		}
 		for _, root := range call.WorkspaceRoots {
 			if root != "" {
@@ -1361,8 +1362,8 @@ func (c *Config) resolveAuditLogPath(call *harness.NormalizedToolCall) string {
 		return c.AuditLogPath
 	}
 	if call != nil {
-		if call.Cwd != "" {
-			return filepath.Join(call.Cwd, c.AuditLogPath)
+		if base := call.RootBase(); base != "" {
+			return filepath.Join(base, c.AuditLogPath)
 		}
 		if len(call.WorkspaceRoots) > 0 && call.WorkspaceRoots[0] != "" {
 			return filepath.Join(call.WorkspaceRoots[0], c.AuditLogPath)

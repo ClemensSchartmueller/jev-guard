@@ -214,6 +214,28 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Allow(t *testing.T
 	}
 }
 
+// P-D: an allowed command is approved only as its exact text. A command containing syntax
+// that a permission pattern could read as a wildcard, a group or a second entry, or spanning
+// several lines, gets no override at all.
+func TestFormatResponseForCall_AntigravityPermissionOverridesAreExact(t *testing.T) {
+	for _, command := range []string{
+		"ls *", "cat ?.txt", "ls [ab]", "echo a) command(rm", "echo {a,b}", "ls\nrm x", "ls\n", " ls", "ls ", "ls\tx",
+	} {
+		call := &NormalizedToolCall{Harness: HarnessAntigravity, ToolName: "run_command", Command: command}
+		_, out, err := FormatResponseForCall(call, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed AntigravityDecisionOutput
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.Decision != "allow" || len(parsed.PermissionOverrides) != 0 {
+			t.Errorf("command %q: got %+v, want allow without permission overrides", command, parsed)
+		}
+	}
+}
+
 func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) {
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
@@ -237,8 +259,9 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) 
 	if parsed.Decision != "force_ask" {
 		t.Errorf("expected decision 'force_ask' for Antigravity ask escalation, got '%s'", parsed.Decision)
 	}
-	if len(parsed.PermissionOverrides) != 1 || parsed.PermissionOverrides[0] != "command(npm test)" {
-		t.Errorf("expected permission override 'command(npm test)', got %v", parsed.PermissionOverrides)
+	// P-D: an approval prompt covers this one call; it must not carry a reusable approval.
+	if len(parsed.PermissionOverrides) != 0 {
+		t.Errorf("expected no permission overrides on an approval prompt, got %v", parsed.PermissionOverrides)
 	}
 }
 
@@ -265,8 +288,8 @@ func TestFormatResponseForCall_AntigravityForceAsk(t *testing.T) {
 	if parsed.Decision != "force_ask" {
 		t.Errorf("expected decision 'force_ask', got '%s'", parsed.Decision)
 	}
-	if len(parsed.PermissionOverrides) != 1 || parsed.PermissionOverrides[0] != "command(git diff .env)" {
-		t.Errorf("expected permission override 'command(git diff .env)', got %v", parsed.PermissionOverrides)
+	if len(parsed.PermissionOverrides) != 0 {
+		t.Errorf("expected no permission overrides on an approval prompt, got %v", parsed.PermissionOverrides)
 	}
 }
 
@@ -411,8 +434,9 @@ func TestParsePayload_SessionExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if callClaude.SessionID != "claude-sess-888" {
-		t.Errorf("expected SessionID 'claude-sess-888', got '%s'", callClaude.SessionID)
+	// P-D: tool_input is agent-controlled, so it never names the session.
+	if callClaude.SessionID != "" {
+		t.Errorf("expected no SessionID from tool_input, got '%s'", callClaude.SessionID)
 	}
 }
 

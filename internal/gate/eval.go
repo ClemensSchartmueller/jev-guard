@@ -252,7 +252,8 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.cwd != "" && o.payloadFile != "" {
-		call.Cwd = o.cwd
+		// The user's --cwd stands in for the directory the harness reports.
+		call.Cwd, call.BoundaryCwd, call.AgentCwd = o.cwd, o.cwd, false
 	}
 
 	// One path resolution budget for the whole evaluation, as in the hook (runGate).

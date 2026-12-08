@@ -41,9 +41,20 @@ type NormalizedToolCall struct {
 	TargetPath     string
 	Cwd            string
 	WorkspaceRoots []string
-	RawArgs        map[string]interface{}
-	SessionID      string
-	TurnID         int
+	// BoundaryCwd is the directory the harness itself reported for the call. Without
+	// WorkspaceRoots the workspace root is discovered from it, and an empty value means the
+	// hook process directory. It never comes from a tool argument.
+	BoundaryCwd string
+	// AgentCwd means Cwd was chosen by the agent (a tool argument, or Codex's per-call
+	// working directory). It selects where relative paths start, never the workspace root,
+	// and it must itself lie inside that root.
+	AgentCwd bool
+	// NoWorkspaceRoot means the harness reported neither workspace roots nor a directory,
+	// so no path can be shown to lie inside the workspace.
+	NoWorkspaceRoot bool
+	RawArgs         map[string]interface{}
+	SessionID       string
+	TurnID          int
 	// TurnKey is an opaque string turn identifier (Codex turn_id). Empty for Claude/Antigravity.
 	TurnKey string
 	// TurnUnusable means the payload had a turn_id that names no turn, such as "". The call gets no session intent.
@@ -56,6 +67,15 @@ type NormalizedToolCall struct {
 	HookEvent string
 	// Taint is copied from the session when untrusted tool output entered it.
 	Taint *session.TaintSource
+}
+
+// RootBase returns the directory the workspace root is discovered from when no root is
+// declared: BoundaryCwd, or Cwd when no agent chose it. "" means the hook process directory.
+func (c *NormalizedToolCall) RootBase() string {
+	if c.BoundaryCwd != "" || c.AgentCwd {
+		return c.BoundaryCwd
+	}
+	return c.Cwd
 }
 
 // ClaudePayload represents the payload sent by Claude Code and Codex hooks.

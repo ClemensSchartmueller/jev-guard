@@ -403,7 +403,7 @@ func decisionRank(d harness.Decision) int {
 // the final verdict.
 func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, mode string) *gateTrace {
 	trace := &gateTrace{}
-	resolver, _ := boundary.NewResolver(call.WorkspaceRoots, call.Cwd)
+	resolver := fastpath.NewCallResolver(call)
 	var checker fastpath.BoundaryChecker
 	if resolver != nil {
 		checker = &cachedBoundaryChecker{checker: resolver}
@@ -457,6 +457,9 @@ func isNetworkURL(target string) bool {
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
+	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
+		return false
+	}
 	if call.TargetPath == "" {
 		return true
 	}

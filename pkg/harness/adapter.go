@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"jev-guard/pkg/session"
 )
@@ -48,20 +49,36 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 	cwd := resolveAntigravityCwd(&payload)
 
 	return &NormalizedToolCall{
-		Harness:        HarnessAntigravity,
-		ToolName:       payload.ToolCall.Name,
-		Command:        cmd,
-		TargetPath:     target,
-		Cwd:            cwd,
-		WorkspaceRoots: payload.WorkspacePaths,
-		RawArgs:        payload.ToolCall.Args,
-		SessionID:      payload.ConversationID,
-		TurnID:         payload.InvocationNum,
-		TranscriptPath: payload.TranscriptPath,
-		ModelName:      payload.ModelName,
+		Harness:         HarnessAntigravity,
+		ToolName:        payload.ToolCall.Name,
+		Command:         cmd,
+		TargetPath:      target,
+		Cwd:             cwd,
+		BoundaryCwd:     payload.Cwd,
+		AgentCwd:        extractCwd(payload.ToolCall.Args) != "",
+		NoWorkspaceRoot: payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
+		WorkspaceRoots:  payload.WorkspacePaths,
+		RawArgs:         payload.ToolCall.Args,
+		SessionID:       payload.ConversationID,
+		TurnID:          payload.InvocationNum,
+		TranscriptPath:  payload.TranscriptPath,
+		ModelName:       payload.ModelName,
 	}, nil
 }
 
+// hasDeclaredRoot reports whether roots names at least one root, as the boundary resolver
+// counts them: blank entries declare nothing.
+func hasDeclaredRoot(roots []string) bool {
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveAntigravityCwd returns the directory relative paths start from. A tool-argument Cwd
+// takes precedence here, but it never defines the workspace root (see BoundaryCwd).
 func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	if cwd := extractCwd(payload.ToolCall.Args); cwd != "" {
 		return cwd
@@ -84,19 +101,23 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 	cmd, target := extractCommandAndTarget(payload.ToolInput)
 	cwd := resolveClaudeCwd(&payload)
 
-	sid := payload.SessionID
-	if sid == "" && payload.ToolInput != nil {
-		if val, exists := payload.ToolInput["session_id"]; exists {
-			if strVal, ok := val.(string); ok {
-				sid = strVal
-			}
-		}
-	}
-
 	// Codex sends turn_id as a string on turn-scoped events; Claude Code does not send it.
 	harnessType := HarnessClaudeCode
 	if payload.TurnID.Key != "" {
 		harnessType = HarnessCodex
+	}
+
+	// The session is named only by the envelope. A session_id inside tool_input is an agent
+	// argument; with none in the envelope the gate uses the default session.
+	//
+	// Claude Code reports the session directory as cwd. Codex reports the call's resolved
+	// workdir there, a tool argument, so its workspace root is discovered from the hook
+	// process directory, which Codex sets to the session directory.
+	boundaryCwd := payload.Cwd
+	agentCwd := payload.Cwd == "" && cwd != ""
+	if harnessType == HarnessCodex {
+		boundaryCwd = ""
+		agentCwd = cwd != ""
 	}
 
 	return &NormalizedToolCall{
@@ -108,9 +129,11 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 		Command:        cmd,
 		TargetPath:     target,
 		Cwd:            cwd,
+		BoundaryCwd:    boundaryCwd,
+		AgentCwd:       agentCwd,
 		WorkspaceRoots: nil,
 		RawArgs:        payload.ToolInput,
-		SessionID:      sid,
+		SessionID:      payload.SessionID,
 		HookEvent:      payload.HookEvent,
 	}, nil
 }
@@ -328,11 +351,22 @@ func resolveAntigravityDecision(decision Decision) string {
 	return string(decision)
 }
 
+// shouldApplyCommandOverride limits permissionOverrides to the exact command the gate allowed.
+// An approval prompt (ask, force_ask) carries none, since the user approves that one call.
+// A command with syntax that a permission pattern could read as a wildcard, a group or a
+// second entry, or with surrounding or control whitespace, gets none either: the approval
+// must not cover any other command.
 func shouldApplyCommandOverride(call *NormalizedToolCall, decision Decision) bool {
-	if call == nil || strings.TrimSpace(call.Command) == "" {
+	if call == nil || decision != DecisionAllow {
 		return false
 	}
-	return decision == DecisionAllow || decision == DecisionAsk || decision == DecisionForceAsk
+	command := call.Command
+	if command == "" || command != strings.TrimSpace(command) {
+		return false
+	}
+	return !strings.ContainsFunc(command, func(r rune) bool {
+		return strings.ContainsRune("*?[](){},", r) || unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ')
+	})
 }
 
 func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
