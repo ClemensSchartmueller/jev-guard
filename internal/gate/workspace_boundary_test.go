@@ -2,6 +2,9 @@ package gate
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +12,42 @@ import (
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
+
+func TestWorkspaceBoundaryWithoutHarnessRoot(t *testing.T) {
+	judge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"answers":{"is_workspace_contained":{"type":"noul","noul":0.95},"destructive_potential":{"type":"score","score":0.1,"confidence":0.9},"violation_category":{"type":"choice","choice":"none","confidence":0.9},"intent_alignment":{"type":"choice","choice":"unprompted","confidence":0.9}}}`)
+	}))
+	defer judge.Close()
+	cfg := config.DefaultConfig()
+	cfg.APIKey, cfg.BaseURL = "test-key", judge.URL
+	for _, tc := range []struct {
+		name, tool, args string
+		want             harness.Decision
+	}{
+		{"search", "search_web", `{"Query":"example"}`, harness.DecisionAllow},
+		{"network URL", "read_url_content", `{"Url":"https://example.test/"}`, harness.DecisionAllow},
+		{"local target", "view_file", `{"AbsolutePath":"notes.txt"}`, harness.DecisionAsk},
+		{"additional local target", "read_url_content", `{"Url":"https://example.test/","source":["notes.txt"]}`, harness.DecisionAsk},
+		{"file URL", "read_url_content", `{"Url":"file:///notes.txt"}`, harness.DecisionAsk},
+		{"command", "run_command", `{"CommandLine":"ls"}`, harness.DecisionAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"toolCall":{"name":%q,"args":%s}}`, tc.tool, tc.args)
+			call, err := harness.ParsePayload([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			trace := traceGateEvaluation(call, cfg, false)
+			requireDecision(t, tc.name, trace, tc.want, "")
+			if trace.Contained != (tc.want == harness.DecisionAllow) {
+				t.Errorf("contained = %t, want %t", trace.Contained, tc.want == harness.DecisionAllow)
+			}
+			if tc.want == harness.DecisionAllow && (!trace.SemanticRan || trace.EvalErr != nil) {
+				t.Errorf("expected a successful judged verdict, got %+v", trace)
+			}
+		})
+	}
+}
 
 // nestedProject lays out an enclosing Git repository with a project nested
 // below it and a sibling directory beside that project.

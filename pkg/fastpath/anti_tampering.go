@@ -666,30 +666,32 @@ func expandBraceSequences(pattern string) string {
 	})
 }
 
-// patchTargetsJevguard reports whether an apply_patch body in any argument adds, updates,
-// deletes or moves a file into the security directory. Relative headers are resolved against
-// each working directory.
+// patchTargetsJevguard checks normalized targets and patch headers found in raw
+// arguments. Relative targets are resolved against each working directory.
 func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
+	targets := append([]string(nil), call.AdditionalTargets...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
-		if !strings.Contains(text, "*** ") {
-			continue
-		}
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			target := strings.TrimSpace(match[1])
-			if target == "" {
-				continue
-			}
-			if mentionsJevguard(target) || session.IsJevguardPath(target) {
+		for _, target := range harness.PatchFileTargets(text) {
+			target = strings.TrimSpace(target)
+			if mentionsJevguard(target) {
 				return true
 			}
-			if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
-				continue
+			if target != "" {
+				targets = append(targets, target)
 			}
-			for _, dir := range dirs {
-				if session.IsJevguardPath(boundary.JoinPath(dir, target)) {
-					return true
-				}
+		}
+	}
+	for _, target := range targets {
+		if session.IsJevguardPath(target) {
+			return true
+		}
+		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
+			continue
+		}
+		for _, dir := range dirs {
+			if session.IsJevguardPath(boundary.JoinPath(dir, target)) {
+				return true
 			}
 		}
 	}

@@ -99,7 +99,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 - **`enforcing`** (default) actively gates tool calls.
   - Catastrophic operations or security violations are blocked (`DENY` / exit code 2).
   - Sensitive file access, boundary escapes, and moderate-risk operations are escalated:
-    - **Antigravity**: emits `"force_ask"` with `permissionOverrides`, which guarantees an approval prompt even in Turbo mode.
+    - **Antigravity**: emits `"force_ask"`, which guarantees an approval prompt even in Turbo mode.
     - **Claude Code and Codex**: exit with **code 2** (blocked, reason on stderr), so bypass flags (`--dangerously-skip-permissions`, `--yolo`, headless `-p`) cannot run unconfirmed actions.
   - Safe, contained operations are allowed (`ALLOW` / exit code 0).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.

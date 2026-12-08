@@ -403,7 +403,7 @@ func decisionRank(d harness.Decision) int {
 // the final verdict.
 func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, mode string) *gateTrace {
 	trace := &gateTrace{}
-	resolver, _ := boundary.NewResolver(call.WorkspaceRoots, call.Cwd)
+	resolver := fastpath.NewCallResolver(call)
 	var checker fastpath.BoundaryChecker
 	if resolver != nil {
 		checker = &cachedBoundaryChecker{checker: resolver}
@@ -446,27 +446,29 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	return trace
 }
 
-// isNetworkURL reports whether target has a URL scheme other than file://.
-func isNetworkURL(target string) bool {
-	// Surrounding whitespace makes the target unverifiable (fastpath.LocalTargetPaths), never a
-	// URL that skips the boundary check.
-	if target != strings.TrimSpace(target) {
+func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
+	if call.PatchTargetsUnverified {
 		return false
 	}
-	lower := strings.ToLower(target)
-	return strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://")
+	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
+		return false
+	}
+	for _, target := range call.Targets() {
+		if !targetContained(call, target, checker) {
+			return false
+		}
+	}
+	return true
 }
 
-func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.TargetPath == "" {
-		return true
-	}
+// targetContained reports whether one of the call's targets lies inside the workspace.
+func targetContained(call *harness.NormalizedToolCall, target string, checker fastpath.BoundaryChecker) bool {
 	// A fetch tool's target is a network URL, not a local path, so there is nothing to
 	// contain. Resolving it as a path fails on Windows (`?` is not a valid name character)
 	// and would turn every WebFetch into a boundary escape. Only outbound tools get this:
 	// any other tool's "x://../.." target is still resolved, because the OS reads it as a
 	// relative path.
-	if policy.IsOutboundTool(call.ToolName) && isNetworkURL(call.TargetPath) {
+	if fastpath.IsNetworkTarget(call.ToolName, target) {
 		return true
 	}
 	if checker == nil {
@@ -474,12 +476,12 @@ func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.B
 	}
 	// Check every path the tool may open, as the fast path does: a file URI is decoded, and a
 	// target that cannot be tied to one local path is never contained.
-	targets, ok := fastpath.LocalTargetPaths(call.TargetPath)
+	paths, ok := fastpath.LocalTargetPaths(target)
 	if !ok {
 		return false
 	}
-	for _, target := range targets {
-		contained, err := checker.IsPathContained(target, call.Cwd)
+	for _, path := range paths {
+		contained, err := checker.IsPathContained(path, call.Cwd)
 		if err != nil || !contained {
 			return false
 		}
