@@ -12,8 +12,15 @@ import (
 
 func main() {
 	args := os.Args[1:]
-	if len(args) == 1 && args[0] == cli.AntigravityHookFlag {
-		os.Exit(gate.ExecuteGate(harness.HarnessAntigravity))
+	// A hook flag fixes the response protocol before stdin is read, so even
+	// an unreadable payload is answered in the form the harness obeys.
+	if len(args) == 1 {
+		switch args[0] {
+		case cli.AntigravityHookFlag:
+			os.Exit(gate.ExecuteGate(harness.HarnessAntigravity))
+		case cli.CodexHookFlag:
+			os.Exit(gate.ExecuteGate(harness.HarnessCodex))
+		}
 	}
 	isTerminal := cli.DefaultIsTerminal()
 	if len(args) > 0 || isTerminal {

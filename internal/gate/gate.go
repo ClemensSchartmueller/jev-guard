@@ -104,6 +104,12 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	if err != nil {
 		return failure("Failed to parse tool call payload: " + err.Error())
 	}
+	// The Codex entry point answers in the Codex protocol even when turn_id,
+	// the only field that tells a Codex payload from a Claude Code one, is
+	// missing or unusable.
+	if expected == harness.HarnessCodex && call.Harness == harness.HarnessClaudeCode {
+		call.Harness = harness.HarnessCodex
+	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
