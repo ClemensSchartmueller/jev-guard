@@ -248,6 +248,31 @@ func TestInitCommandRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
+func TestInitCommandWarnsCodexGateIsOffAfterMigration(t *testing.T) {
+	home := t.TempDir()
+	originalHome := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = originalHome })
+	path := initSettingsPath("codex", "user", "", home)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"}]}]}}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	runner := NewRunner(&stdout, &stderr, func() bool { return false })
+	action, code := runner.EvaluateArgs([]string{"init", "--agent", "codex", "--scope", "user"})
+	if action != ActionHandled || code != 0 {
+		t.Fatalf("action=%v code=%d stderr=%q", action, code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "gate is off until you approve it in `/hooks`") {
+		t.Fatalf("expected a gate re-approval warning, got %q", stdout.String())
+	}
+}
+
 func TestQuoteHookExecutableForOS(t *testing.T) {
 	noShort := func(string) string { return "" }
 	short := func(dir string) string {

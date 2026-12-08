@@ -469,8 +469,9 @@ func TestDoctorDefaultClientIgnoresEnvironmentProxy(t *testing.T) {
 func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
 	exe := fakeGuardExe(t)
 	for name, tc := range map[string]struct {
-		edit func(hook map[string]interface{})
-		warn bool
+		edit  func(hook map[string]interface{})
+		warn  bool
+		later bool
 	}{
 		"current": {edit: func(map[string]interface{}) {}},
 		"legacy": {edit: func(h map[string]interface{}) {
@@ -479,6 +480,9 @@ func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
 		"legacy on Windows": {edit: func(h map[string]interface{}) {
 			h["commandWindows"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
 		}, warn: true},
+		"legacy after current": {edit: func(h map[string]interface{}) {
+			h["command"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true, later: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cwd, home := t.TempDir(), t.TempDir()
@@ -494,7 +498,13 @@ func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
 			if err := json.Unmarshal(data, &root); err != nil {
 				t.Fatal(err)
 			}
-			tc.edit(firstHandler(root["hooks"]["PreToolUse"][0]))
+			group := root["hooks"]["PreToolUse"][0].(map[string]interface{})
+			handler := firstHandler(group)
+			if tc.later {
+				handler = map[string]interface{}{"type": "command", "command": handler["command"]}
+				group["hooks"] = append(group["hooks"].([]interface{}), handler)
+			}
+			tc.edit(handler)
 			if data, err = json.Marshal(root); err != nil {
 				t.Fatal(err)
 			}

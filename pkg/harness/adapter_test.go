@@ -667,6 +667,30 @@ func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
 	}
 }
 
+func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
+	const reason = "Blocked café 🔒 with a \"quote\" and \\"
+	for _, decision := range []Decision{DecisionDeny, DecisionAllow} {
+		t.Run(string(decision), func(t *testing.T) {
+			code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: decision, Reason: reason})
+			if err != nil || code != 0 {
+				t.Fatalf("exit = %d, error = %v", code, err)
+			}
+			for _, b := range out {
+				if b > 127 {
+					t.Fatalf("stdout must be ASCII, got %q", out)
+				}
+			}
+			var got ClaudeHookOutput
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.HookSpecificOutput.PermissionDecisionReason != reason {
+				t.Fatalf("decoded reason = %q, want %q", got.HookSpecificOutput.PermissionDecisionReason, reason)
+			}
+		})
+	}
+}
+
 func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
 	for _, h := range []HarnessType{HarnessCodex, HarnessClaudeCode} {
 		code, out, err := FormatResponse(h, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
