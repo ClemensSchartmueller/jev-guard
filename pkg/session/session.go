@@ -350,6 +350,29 @@ func decodeSession(data []byte) (*SessionState, error) {
 	return &state, nil
 }
 
+// ClearPositiveIntent removes a session's prompt and turn (Prompt, TurnID, TurnKey)
+// after a failed or empty ingest, so an earlier prompt's intent never approves calls
+// made for a prompt that was not recorded. Everything else is kept: an abort, a taint,
+// and their markers. An absent or expired session needs nothing. An unreadable session
+// file is left in place and its error returned; the gate already fails closed for it.
+func ClearPositiveIntent(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		sessionID = "default"
+	}
+	return withSessionLock(sessionID, func() error {
+		state, _, err := readSession(sessionID)
+		if err != nil || state == nil {
+			return err
+		}
+		if state.Prompt == "" && state.TurnID == 0 && state.TurnKey == "" {
+			return nil
+		}
+		state.SessionID = sessionID
+		state.Prompt, state.TurnID, state.TurnKey = "", 0, ""
+		return saveSessionLocked(state)
+	})
+}
+
 // ErrTaintNotRecorded marks a MarkTainted failure in which neither the taint
 // marker nor the session state could be written.
 var ErrTaintNotRecorded = errors.New("taint not recorded")
