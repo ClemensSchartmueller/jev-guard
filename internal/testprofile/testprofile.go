@@ -1,6 +1,6 @@
 // Package testprofile keeps package tests away from the real user profile.
 //
-// Production config paths come from the OS account (user.Current), so changing HOME
+// Production config paths come from the OS account, so changing HOME
 // alone does not isolate them. Run therefore forbids the account lookup in-process
 // (accountprofile.ForbidForTesting): any test that reaches config.UserConfigPath or
 // config.TrustRegistryPath, directly or through LoadConfig, LoadConfigForCall,
@@ -29,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,14 +134,13 @@ func moduleRoot() (string, error) {
 	}
 }
 
-// realProfileFiles returns the user-owned files the production code resolves through
-// user.Current: the user config and the project trust registry.
+// realProfileFiles returns the production paths for the user config and trust registry.
 func realProfileFiles() []string {
-	current, err := user.Current()
-	if err != nil || strings.TrimSpace(current.HomeDir) == "" {
+	home := accountprofile.HomeDir()
+	if home == "" {
 		return nil
 	}
-	dir := filepath.Join(current.HomeDir, ".jevguard")
+	dir := filepath.Join(home, accountprofile.StateDirName)
 	return []string{
 		filepath.Join(dir, ".jevguard.json"),
 		filepath.Join(dir, "trusted-project-configs.json"),

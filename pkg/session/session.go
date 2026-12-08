@@ -65,18 +65,29 @@ var (
 	// safeSessionIDRegex admits the IDs stored under their own name. Lowercase only, so
 	// IDs that differ only by letter case cannot share a file on a case-insensitive file system.
 	safeSessionIDRegex = regexp.MustCompile(`^[a-z0-9_\-]+$`)
+	// Older releases put hashes in the verbatim namespace. Reserve those names
+	// so an old cache file or marker cannot be mistaken for a different session.
+	legacySessionHash = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 	reservedWindowsNames = map[string]bool{
 		"CON": true, "PRN": true, "AUX": true, "NUL": true,
+		"COM0": true, "LPT0": true,
 		"COM1": true, "COM2": true, "COM3": true, "COM4": true,
 		"COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+		"COM¹": true, "COM²": true, "COM³": true,
 		"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true,
 		"LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+		"LPT¹": true, "LPT²": true, "LPT³": true,
 	}
 )
 
 func isReservedWindowsName(name string) bool {
 	return reservedWindowsNames[strings.ToUpper(name)]
+}
+
+// isLegacySessionFile reports whether a session filename is in the old bare hash namespace.
+func isLegacySessionFile(name string) bool {
+	return legacySessionHash.MatchString(strings.TrimSuffix(name, ".json"))
 }
 
 // SessionState records the active user prompt and turn context for a session.
@@ -105,32 +116,41 @@ type TaintSource struct {
 // GetJevguardDir returns the jev-guard directory, ~/.jevguard under the OS account
 // home, the same home that holds the user config and trust registry. HOME and
 // JEV_GUARD_HOME are deliberately ignored, so a repository or hook process cannot
-// redirect session state (see accountprofile.StateDir).
+// redirect session state (see accountprofile.StateDir). It returns "" when the
+// account home is unavailable.
 func GetJevguardDir() string {
 	return accountprofile.StateDir()
 }
 
-// GetSessionsDir returns the directory where session intent cache files reside.
+// GetSessionsDir returns the directory where session intent cache files reside,
+// or "" when the account home is unavailable.
 func GetSessionsDir() string {
-	return filepath.Join(GetJevguardDir(), "sessions")
+	dir := GetJevguardDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "sessions")
 }
+
+var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
 
 // hashedSessionPrefix starts the file name of every session ID that is not stored
 // under its own name.
 const hashedSessionPrefix = "h_"
 
 // SafeSessionFileName generates a sanitized filename for a session ID. A lowercase ID
-// of letters, digits, '_' and '-' (at most 64 bytes, not a Windows device name, and not
-// itself starting with the hash prefix) is used directly. Every other ID, including any
-// with an uppercase letter, maps to h_<32 lowercase hex>.json, the first 16 bytes of its
-// SHA-256, so distinct IDs never share a file, even on a case-insensitive file system.
+// of letters, digits, '_' and '-' (at most 64 bytes) is used directly unless it is
+// a Windows device name, starts with the hash prefix, or looks like a legacy bare
+// hash. Every other ID maps to h_<32 lowercase hex>.json, the first 16 bytes of
+// its SHA-256, so IDs that differ only by case stay distinct on disk.
 func SafeSessionFileName(sessionID string) string {
 	cleaned := strings.TrimSpace(sessionID)
 	if cleaned == "" {
 		cleaned = "default"
 	}
 
-	if safeSessionIDRegex.MatchString(cleaned) && len(cleaned) <= 64 && !isReservedWindowsName(cleaned) && !strings.HasPrefix(cleaned, hashedSessionPrefix) {
+	if len(cleaned) <= 64 && safeSessionIDRegex.MatchString(cleaned) && !isReservedWindowsName(cleaned) &&
+		!strings.HasPrefix(cleaned, hashedSessionPrefix) && !legacySessionHash.MatchString(cleaned) {
 		return cleaned + ".json"
 	}
 
@@ -139,9 +159,14 @@ func SafeSessionFileName(sessionID string) string {
 	return hashedSessionPrefix + hex.EncodeToString(h[:16]) + ".json"
 }
 
-// SessionFilePath returns the absolute file path for a session's cache file.
+// SessionFilePath returns the absolute file path for a session's cache file,
+// or "" when the account home is unavailable.
 func SessionFilePath(sessionID string) string {
-	return filepath.Join(GetSessionsDir(), SafeSessionFileName(sessionID))
+	dir := GetSessionsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, SafeSessionFileName(sessionID))
 }
 
 // IsNegativeIntent checks if a prompt expresses an explicit command to abort, cancel, or stop.
@@ -490,9 +515,12 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files.
+// ClearAllSessions deletes all cached session files, including legacy files and markers.
 func ClearAllSessions() error {
 	sessionsDir := GetSessionsDir()
+	if sessionsDir == "" {
+		return errSessionStateUnavailable
+	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -547,6 +575,9 @@ func ListSessions() ([]*SessionState, error) {
 func ScanSessions() (*SessionScan, error) {
 	scan := &SessionScan{}
 	sessionsDir := GetSessionsDir()
+	if sessionsDir == "" {
+		return nil, errSessionStateUnavailable
+	}
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -576,7 +607,7 @@ func ScanSessions() (*SessionScan, error) {
 			}
 			continue
 		}
-		if strings.HasSuffix(name, ".json") && markers[name] == nil {
+		if strings.HasSuffix(name, ".json") && !isLegacySessionFile(name) && markers[name] == nil {
 			markers[name] = &sessionMarkers{}
 		}
 	}
@@ -635,6 +666,9 @@ func IsJevguardPath(targetPath string) bool {
 // IsJevguardPathIn.
 func CanonicalJevguardDir() (string, error) {
 	cleanHome := GetJevguardDir()
+	if cleanHome == "" {
+		return "", nil
+	}
 	canonHome, err := boundary.CanonicalizePath(cleanHome)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err

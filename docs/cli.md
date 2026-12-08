@@ -49,7 +49,7 @@ For each registered jev-guard hook (the gate, and Claude Code's `PostToolUse`, `
 
 When an agent has a registered gate, `doctor` also reports where it gets prompt intent, and warns if Claude Code or Codex is missing the `UserPromptSubmit` or `Stop` hook, which older setups can be. It always reports `antigravity_transcript_intent`: `[OK]` when off, and `[WARN]` when on, because an agent with shell access can still forge a transcript.
 
-`doctor` warns when `JEV_GUARD_HOME` is set. jev-guard ignores it: session state always lives in `~/.jevguard/sessions` under the OS account home, next to the user config and trust registry, so neither `JEV_GUARD_HOME` nor `HOME` can redirect it.
+`doctor` warns when `JEV_GUARD_HOME` is set. Session state lives in `~/.jevguard/sessions` under the OS account home, alongside the user config and trust registry. These paths are independent of `JEV_GUARD_HOME` and `HOME`. On Linux, release builds require a usable home for the current UID in `/etc/passwd`. If the account home is unavailable, commands that need it fail and the hook gate holds tool calls.
 
 `version`/`-v` and `help`/`-h` also work as aliases for `--version` and `--help`.
 
@@ -148,6 +148,7 @@ jev-guard status                   # also: jev-guard cache status, jev-guard cac
 - `ingest` exits 1 when it records no prompt (an empty prompt, or a payload it cannot read or parse). If it still knows the session, from `--session`, the payload, or `default` for valid JSON without a session ID, it first clears that session's previous prompt and turn. A recorded abort, a taint, and an unreadable session file are kept.
 - `end-turn` clears only that session's intent, prints nothing to stdout, and always exits 0. A recorded abort ("stop") is kept until the TTL expires or the next prompt replaces it. A session file that cannot be read is also kept, since its abort state is unknown.
 - `clear-intent` without `--session`, a stdin payload, or `--all` prints usage and exits 1.
+- Session loads and `status` ignore legacy files named with a bare 32-digit hexadecimal hash. `clear-intent --all` also removes those files and their markers.
 - `status` lists unreadable session files together with their error, reports `antigravity_transcript_intent`, and shows when a session is tainted by untrusted tool output, with the tool name and time.
 - `ingest --turn-key <id>` stores an opaque string turn ID, the same value a Codex `turn_id` provides. Payloads with a string `turn_id` set it automatically, and a tool call whose `turn_id` differs or is missing does not get that intent. A blank key gives no intent for any call, though a stop prompt saved with one still holds. `status` shows it as the session's turn.
 - The bare `jev-guard` command also handles Claude Code `PostToolUse` payloads, which taint the session. It never gates them.

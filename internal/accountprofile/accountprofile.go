@@ -1,17 +1,13 @@
 // Package accountprofile resolves the OS account's home directory, which holds the
 // user-owned jev-guard config, trust registry, and runtime session state.
 //
-// The home comes from user.Current, never from HOME, JEV_GUARD_HOME, or other
-// environment variables that a repository or hook process can override. Tests can
-// forbid the lookup with ForbidForTesting so that any code path reaching the real
-// account profile fails fast instead of reading or writing it, and point the state
-// directory at a temp directory with SetStateDirForTesting.
+// On supported platforms the home comes from the OS account database, independently
+// of HOME and JEV_GUARD_HOME. Tests can use ForbidForTesting to catch attempts to
+// access the real account profile and SetStateDirForTesting to use temporary state.
 package accountprofile
 
 import (
 	"fmt"
-	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -28,26 +24,31 @@ const StateDirName = ".jevguard"
 
 // StateDir returns the jev-guard state directory, <account home>/.jevguard, which
 // holds runtime session state. It is the directory set by SetStateDirForTesting
-// when one is set. If the account home is unavailable it falls back to the OS
-// temp directory. It panics after ForbidForTesting unless a test directory is set.
+// when one is set. It returns "" if the account home is unavailable. It panics
+// after ForbidForTesting unless a test directory is set.
 func StateDir() string {
 	if dir := stateDirOverride.Load(); dir != nil {
 		return *dir
 	}
-	home := HomeDir()
+	return stateDirForHome(HomeDir())
+}
+
+func stateDirForHome(home string) string {
 	if home == "" {
-		home = os.TempDir()
+		return ""
 	}
 	return filepath.Join(home, StateDirName)
 }
 
 // SetStateDirForTesting points StateDir at dir, an in-process seam that nothing in
-// the environment or on disk can set. It returns a function that restores the
-// previous directory. It is test-only: internal/testprofile sets it for every
-// guarded test binary, and testprofile.UseStateDir sets it for one test.
+// the environment or on disk can set. An empty dir simulates unavailable state.
+// It returns a function that restores the previous directory. The testprofile
+// package sets it for each guarded test binary and can override it for one test.
 func SetStateDirForTesting(dir string) (restore func()) {
-	clean := filepath.Clean(dir)
-	prev := stateDirOverride.Swap(&clean)
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
+	prev := stateDirOverride.Swap(&dir)
 	return func() { stateDirOverride.Store(prev) }
 }
 
@@ -64,11 +65,11 @@ func HomeDir() string {
 	if forbidden.Load() {
 		panic(fmt.Sprintf("accountprofile: %s resolved the real account profile in a test; use an explicit temp user config or trust registry path", caller()))
 	}
-	current, err := user.Current()
-	if err != nil || strings.TrimSpace(current.HomeDir) == "" {
+	home := accountHome()
+	if !filepath.IsAbs(home) {
 		return ""
 	}
-	return current.HomeDir
+	return home
 }
 
 // caller names HomeDir's caller and the function that called it, for example
