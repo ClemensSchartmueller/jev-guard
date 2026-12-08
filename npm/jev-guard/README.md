@@ -12,9 +12,18 @@ See the [project README](https://github.com/ClemensSchartmueller/jev-guard#readm
 
 ## Releasing
 
-The `release.yml` workflow publishes this package only after the matching GitHub Release and its checksum file are uploaded. Its `npm` job writes `checksums.json` from the `build` job's workflow artifacts with `scripts/write-checksums.js` (never from the public release), checks that all five platform digests are present, runs `npm test`, and confirms with `npm pack --dry-run` that `checksums.json` is packed before publishing. `checksums.json` is git-ignored; a package published without it fails closed. The npm package version must equal the Git tag without its leading `v`. The package configuration and workflow are ready for public publishing, but npm account setup remains with the owner:
+The `release.yml` workflow publishes this package after uploading the matching GitHub Release and its checksum file. Its `npm` job generates `checksums.json` from the `build` job's workflow artifacts, checks all five platform digests, runs `npm test`, and confirms that `npm pack --dry-run` lists `checksums.json`. The generated manifest is git-ignored. The npm package version must equal the Git tag without its leading `v`.
 
-1. Confirm that the npm user or organization scope `@clemensschartmueller` exists and that you can publish within it.
-2. Before merging a version bump, bootstrap `@clemensschartmueller/jev-guard@0.2.0` from `npm/jev-guard` in an owner-authenticated environment with `npm publish --access public`. First review it with `npm pack --dry-run`. The first npm publication must use a version whose GitHub Release already contains `checksums.txt` and matching binaries; `v0.2.0` has those assets. Otherwise the launcher installs but cannot download its binary.
-3. In the new package's npm settings, configure a [GitHub Actions trusted publisher](https://docs.npmjs.com/trusted-publishers/) with organization/user `ClemensSchartmueller`, repository `jev-guard`, workflow filename `release.yml`, environment `npm-publish`, and permission to run `npm publish`. Configure it just before the next release: npm requires its first successful trusted publish within two days.
-4. After the other release changes and version bump are merged, tag the next version (for example, `v0.3.0`) and let `release.yml` publish it via OIDC. Verify the npm package is public and installable. A published name/version cannot be reused, so bump the version for each later release.
+### Manual first publication
+
+1. Sign in to npm as a publisher for the package's scope. Use an unpublished npm version whose matching GitHub Release already serves the binaries built from the same tag.
+2. Extract all five binaries from that tag's `build` job artifacts into one directory. From `npm/jev-guard`, generate the embedded manifest and inspect the package.
+
+   ```sh
+   node scripts/write-checksums.js /path/to/build-artifacts checksums.json
+   npm test
+   npm pack --dry-run
+   ```
+
+3. Confirm the dry run lists `checksums.json`, then run `npm publish --access public`.
+4. Configure a GitHub Actions trusted publisher with organization/user `ClemensSchartmueller`, repository `jev-guard`, workflow filename `release.yml`, environment `npm-publish`, and permission to run `npm publish`. Subsequent version tags trigger publication via OIDC. [npm trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/)

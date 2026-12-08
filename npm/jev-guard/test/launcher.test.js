@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -53,6 +54,74 @@ test('installs a binary verified against the embedded digest and reuses it offli
 
   const offline = async () => { throw new Error('unexpected network request'); };
   assert.equal(await install({ platform: 'linux', arch: 'x64', home, fetchImpl: offline, checksums }), target);
+});
+
+test('launches the verified executable when the installed path changes before spawn', { skip: process.platform === 'win32' }, async (t) => {
+  const home = await tempHome(t);
+  const launcher = path.join(home, 'bin', 'jev-guard.js');
+  await fs.mkdir(path.dirname(launcher));
+  await fs.copyFile(require.resolve('../bin/jev-guard'), launcher);
+  await fs.copyFile(require.resolve('../package.json'), path.join(home, 'package.json'));
+
+  const target = path.join(home, '.jevguard', 'bin', 'jev-guard');
+  const binary = '#!/bin/sh\nprintf "verified %s\\n" "$*"\nexit 23\n';
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, binary, { mode: 0o755 });
+  await fs.writeFile(path.join(home, 'checksums.json'), JSON.stringify({
+    [assetName()]: createHash('sha256').update(binary).digest('hex'),
+  }));
+  const replacement = path.join(home, 'replacement');
+  await fs.writeFile(replacement, '#!/bin/sh\nprintf "replacement\\n"\n', { mode: 0o755 });
+
+  // Change the shared file at the process boundary, after checksum verification.
+  const preload = path.join(home, 'before-spawn.cjs');
+  await fs.writeFile(preload, `
+    const childProcess = require('node:child_process');
+    const { renameSync } = require('node:fs');
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (...args) => {
+      renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(target)});
+      return spawn(...args);
+    };
+  `);
+  const child = spawnSync(process.execPath, ['--require', preload, launcher, '--scope', 'project'], {
+    env: { ...process.env, HOME: home },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.stderr, '');
+  assert.equal(child.stdout, 'verified init --scope project\n');
+  assert.equal(child.status, 23);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
+});
+
+test('concurrent installs keep their staging files independent', async (t) => {
+  const home = await tempHome(t);
+  const binary = 'test executable';
+  const checksums = { 'jev-guard-linux-amd64': createHash('sha256').update(binary).digest('hex') };
+  let arrived = 0;
+  let releaseDownloads;
+  const bothDownloading = new Promise((resolve) => { releaseDownloads = resolve; });
+  const fetchImpl = async () => {
+    if (++arrived === 2) releaseDownloads();
+    await bothDownloading;
+    return new Response(binary);
+  };
+  const now = Date.now;
+  const nowAtStart = now();
+  Date.now = () => nowAtStart;
+  t.after(() => { Date.now = now; });
+
+  const options = { platform: 'linux', arch: 'x64', home, checksums, fetchImpl };
+  const targets = await Promise.allSettled([install(options), install(options)]);
+  const target = path.join(home, '.jevguard', 'bin', 'jev-guard');
+  assert.deepEqual(targets, [
+    { status: 'fulfilled', value: target },
+    { status: 'fulfilled', value: target },
+  ]);
+  assert.equal(await fs.readFile(target, 'utf8'), binary);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
 });
 
 test('rejects a corrupted download and preserves the previous binary', async (t) => {
