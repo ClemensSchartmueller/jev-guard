@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -376,6 +377,18 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 		ViolationConfidence:   *violationAns.Confidence,
 		IntentAlignment:       intentAlign,
 		IntentConfidence:      intentConf,
-		Model:                 resp.Model,
+		Model:                 sanitizeReportedModel(resp.Model),
 	}, nil
+}
+
+// reportedModelPattern bounds the provider-reported model id. It is the one
+// response field recorded verbatim in audit logs and eval reports, so anything
+// outside a short id charset is replaced rather than copied.
+var reportedModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,64}$`)
+
+func sanitizeReportedModel(model string) string {
+	if model == "" || reportedModelPattern.MatchString(model) {
+		return model
+	}
+	return "invalid"
 }

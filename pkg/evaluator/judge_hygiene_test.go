@@ -163,3 +163,20 @@ func TestClient_Evaluate_WithoutUserIntentOmitsIntentQuestion(t *testing.T) {
 		t.Errorf("questions = %v, want the three base questions", body.Questions)
 	}
 }
+
+func TestSanitizeReportedModel(t *testing.T) {
+	cases := map[string]string{
+		"":                      "",
+		"jev-latest":            "jev-latest",
+		"jev-2026.11:rc1":       "jev-2026.11:rc1",
+		"org/jev-1":             "org/jev-1",
+		"jev\u009b31m":          "invalid",
+		"jev latest":            "invalid",
+		strings.Repeat("a", 65): "invalid",
+	}
+	for in, want := range cases {
+		if got := sanitizeReportedModel(in); got != want {
+			t.Errorf("sanitizeReportedModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
