@@ -16,7 +16,7 @@ type Resolver struct {
 	WorkspaceRoots []string
 }
 
-// NewResolver initializes a Resolver with workspace paths, discovering git root if none provided.
+// NewResolver initializes a Resolver with workspace paths, falling back to cwd if none are declared.
 func NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
 	roots := make([]string, 0, len(declaredRoots))
 	declared := false
@@ -31,25 +31,19 @@ func NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
 		}
 	}
 
-	// The cwd or Git root is used only when the agent declared no workspace root. A declared
-	// root that cannot be resolved (a resolution limit, ENOTDIR, EACCES, a symlink loop) must
-	// not be replaced by them, because they can be broader than what was declared. With no
-	// usable root, nothing is contained and the call is asked about.
+	// The cwd is used only when the agent declared no workspace root. A declared root that
+	// cannot be resolved (a resolution limit, ENOTDIR, EACCES, a symlink loop) must not be
+	// replaced by it, because it can be broader than what was declared. With no usable root,
+	// nothing is contained and the call is asked about. Discovery stops at the cwd: an
+	// enclosing Git repository would widen the boundary to directories beside the project.
 	if !declared {
 		effectiveCwd := cwd
 		if effectiveCwd == "" {
 			effectiveCwd, _ = os.Getwd()
 		}
 		if effectiveCwd != "" {
-			gitRoot := findGitRoot(effectiveCwd)
-			if gitRoot != "" {
-				if cleanGit, err := canonicalizePath(gitRoot); err == nil {
-					roots = append(roots, cleanGit)
-				}
-			} else {
-				if cleanCwd, err := canonicalizePath(effectiveCwd); err == nil {
-					roots = append(roots, cleanCwd)
-				}
+			if cleanCwd, err := canonicalizePath(effectiveCwd); err == nil {
+				roots = append(roots, cleanCwd)
 			}
 		}
 	}
