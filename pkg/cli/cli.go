@@ -412,8 +412,7 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	// If prompt not provided in CLI flags, attempt to read piped JSON from Stdin
 	if prompt == "" && r.Stdin != nil {
 		if r.IsTerminal != nil && r.IsTerminal() {
-			fmt.Fprintln(r.Stderr, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
-			return ActionHandled, 1
+			return r.failIngest(sessionID, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
 		}
 		stdinBytes, err := io.ReadAll(r.Stdin)
 		if err != nil {
@@ -441,8 +440,7 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	}
 
 	if strings.TrimSpace(prompt) == "" {
-		fmt.Fprintln(r.Stderr, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
-		return ActionHandled, 1
+		return r.failIngest(sessionID, "Error: ingest requires a non-empty prompt via --prompt or piped JSON payload on stdin")
 	}
 
 	if sessionID == "" {
@@ -474,6 +472,22 @@ func (r *Runner) handleIngest(args []string) (Action, int) {
 	}
 
 	return ActionHandled, 0
+}
+
+// failIngest reports an ingest that recorded no prompt and returns exit code 1. When
+// the target session is known (from -s, the parsed payload, or "default" for a valid
+// payload without a session ID), it first clears that session's positive intent, so
+// the previous prompt's intent does not carry over to the prompt that was lost. An
+// abort, a taint, and an unreadable session file are kept.
+func (r *Runner) failIngest(sessionID, message string) (Action, int) {
+	fmt.Fprintln(r.Stderr, message)
+	if sessionID == "" {
+		return ActionHandled, 1
+	}
+	if err := session.ClearPositiveIntent(sessionID); err != nil {
+		fmt.Fprintf(r.Stderr, "Error: failed to clear previous intent for session '%s': %v\n", sessionID, err)
+	}
+	return ActionHandled, 1
 }
 
 func (r *Runner) handleClearIntent(args []string) (Action, int) {
