@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -117,17 +120,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	if offline {
 		report(doctorOK, "Network: skipped (--offline)")
 	} else {
-		timeout := time.Duration(effectiveTimeout(cfg.TimeoutMs)) * time.Millisecond
-		if cfg.Timeout > 0 {
-			timeout = cfg.Timeout
-		}
-		client := r.HTTPClient
-		if client == nil {
-			client = defaultDoctorClient()
-		}
-		c := *client
-		c.Timeout = timeout
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c, timeout := r.doctorClient(cfg)
 		start := time.Now()
 		resp, err := c.Get(baseURL)
 		if err != nil {
@@ -139,7 +132,10 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 4. Model and feature flags.
-	report(doctorOK, "Model: %s; fastpath: %t; context awareness: %t", effectiveValue(cfg.Model, "jev-latest"), cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
+	model := effectiveValue(cfg.Model, evaluator.DefaultModel)
+	level, detail := r.probeModel(cfg, model, baseURL, offline)
+	report(level, "Model: %s (%s)%s", model, modelPinning(model), detail)
+	report(doctorOK, "Features: fastpath: %t; context awareness: %t", cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
 
 	switch source := cfg.Sources["antigravity_transcript_intent"]; {
 	case !cfg.IsAntigravityTranscriptIntentEnabled():
@@ -543,4 +539,136 @@ func resolveExecutable(exe string) (string, bool) {
 // exactly as they are for real evaluations.
 func defaultDoctorClient() *http.Client {
 	return &http.Client{Transport: evaluator.NewTransport()}
+}
+
+// modelPinning says whether a configured model name is a floating alias, which
+// the provider may move to a newer version at any time, or a pinned version.
+func modelPinning(model string) string {
+	switch model {
+	case "jev-latest", "jev-preview":
+		return "floating alias"
+	}
+	return "pinned version"
+}
+
+// doctorClient returns the isolated client doctor uses for its network checks:
+// it never follows redirects and stops after the configured evaluation timeout.
+func (r *Runner) doctorClient(cfg *config.Config) (*http.Client, time.Duration) {
+	timeout := time.Duration(effectiveTimeout(cfg.TimeoutMs)) * time.Millisecond
+	if cfg.Timeout > 0 {
+		timeout = cfg.Timeout
+	}
+	client := r.HTTPClient
+	if client == nil {
+		client = defaultDoctorClient()
+	}
+	c := *client
+	c.Timeout = timeout
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c, timeout
+}
+
+// maxModelsResponseBytes caps how much of a /v1/models response doctor reads.
+const maxModelsResponseBytes = 1 << 20
+
+// maxListedModels bounds how many available model names a failed check prints.
+const maxListedModels = 20
+
+// listedModelPattern bounds the provider-listed model names doctor prints;
+// other names are untrusted text and are counted but not shown.
+var listedModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,64}$`)
+
+// modelsURL derives the models listing URL from a validated evaluation
+// endpoint ending in /v1/systemone. It returns "" when the probe must be skipped.
+func modelsURL(baseURL string) string {
+	if config.ValidateBaseURL(baseURL) != nil {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || !strings.HasSuffix(u.Path, "/v1/systemone") {
+		return ""
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/systemone") + "/models"
+	u.RawPath = ""
+	return u.String()
+}
+
+// probeModel checks that the configured model is offered by the provider. It
+// returns the doctor level and a suffix for the Model line. Error details are
+// limited to status codes: response bodies are never printed.
+func (r *Runner) probeModel(cfg *config.Config, model, baseURL string, offline bool) (string, string) {
+	var target string
+	switch {
+	case offline:
+		return doctorOK, "; availability not checked (--offline)"
+	case cfg.APIKey == "":
+		return doctorOK, "; availability not checked (no API key)"
+	default:
+		if target = modelsURL(baseURL); target == "" {
+			return doctorOK, "; availability not checked (base_url is not a validated /v1/systemone endpoint)"
+		}
+	}
+	client, _ := r.doctorClient(cfg)
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s", target)
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: %s", target, doctorTransportFailure(err))
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return doctorFail, fmt.Sprintf("; %s rejected the API key (HTTP %d)", target, resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s (HTTP %d)", target, resp.StatusCode)
+	case readErr != nil:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response could not be read", target)
+	case len(body) > maxModelsResponseBytes:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response larger than 1 MiB", target)
+	}
+	var listing struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(body, &listing) != nil {
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response is not a model list", target)
+	}
+	var names []string
+	hidden := 0
+	for _, m := range listing.Models {
+		if m.Name == model {
+			return doctorOK, "; available at " + target
+		}
+		if listedModelPattern.MatchString(m.Name) && len(names) < maxListedModels {
+			names = append(names, m.Name)
+		} else {
+			hidden++
+		}
+	}
+	available := "none"
+	if len(names) > 0 {
+		available = strings.Join(names, ", ")
+	}
+	if hidden > 0 {
+		available += fmt.Sprintf(" (and %d more not shown)", hidden)
+	}
+	return doctorFail, fmt.Sprintf("; not offered by %s; available: %s", target, available)
+}
+
+// doctorTransportFailure describes a failed request without the request URL,
+// which the caller already prints.
+func doctorTransportFailure(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return "timed out"
+		}
+		return urlErr.Err.Error()
+	}
+	return err.Error()
 }

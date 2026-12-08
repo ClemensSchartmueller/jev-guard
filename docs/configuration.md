@@ -81,7 +81,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Mode** | `mode` | — | `"enforcing"` | `"enforcing"` or `"audit"` (see [Operating modes](#operating-modes)) |
 | **API key** | `api_key` / `typesafe_api_key` | `TYPESAFE_API_KEY` | `""` | TypeSafe AI API key |
 | **Base URL** | `base_url` | — | TypeSafe API default | HTTPS endpoint, or loopback HTTP endpoint |
-| **Model** | `model` | — | `"jev-latest"` | System One evaluation model |
+| **Model** | `model` | — | `"jev-latest"` | System One evaluation model: a floating alias or a pinned version (see [Model pinning](#model-pinning)). User config only |
 | **Timeout** | `timeout_ms` | — | `1500` | Evaluation HTTP timeout in milliseconds |
 | **Fast path** | `fastpath_enabled` | — | `true` | Enable the local sub-millisecond filter |
 | **Context awareness** | `context_awareness_enabled` | — | `true` | Enable session intent caching and intent-aware evaluation |
@@ -93,6 +93,20 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
 
 **Invalid values.** If the user config is not valid JSON, it is ignored entirely and the enforcing built-in defaults apply. An invalid `mode` or `base_url` is ignored and also forces `mode` to `enforcing` as a safe fallback. An out-of-range `intent_ttl_minutes` (must be 1–1440) is ignored and the default `30` is used. An `antigravity_transcript_intent` that is not `true` or `false` means off. Problems are printed to stderr as `jev-guard: ...` diagnostics and reported by `jev-guard doctor`.
+
+### Model pinning
+
+The default `model` is `jev-latest`, a floating alias: TypeSafe moves it to newer Jev versions, so a jev-guard install that is rarely upgraded keeps working when an older version is retired. `jev-preview` is also a floating alias. Any other name, such as `jev-1.14.0`, pins that version:
+
+```json
+{
+  "model": "jev-1.14.0"
+}
+```
+
+A pinned version gives deterministic evaluation behavior and provenance, but TypeSafe retires old versions after a deprecation window. Once a pinned version is retired, every call the fast path cannot decide fails safe to confirmation until you change `model`. Run `jev-guard doctor` after pinning and from time to time: it labels the model as floating or pinned and checks that TypeSafe still offers it (see [Setup and diagnostics](cli.md#setup-and-diagnostics)).
+
+`model` can be set only in the user config. No environment variable sets it, and project configs, trusted or not, cannot change it.
 
 ## Operating modes
 
@@ -194,7 +208,7 @@ While a session is tainted by untrusted tool output, entries for decisions that 
 
 The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` opens the log the same way (without creating it) and reports such a target as `[FAIL]`.
 
-When TypeSafe answered the call, the entry also has `"model"`: the model id TypeSafe reported, for example a specific Jev version behind `jev-latest`. Comparing it across entries shows when the model behind a floating alias changed. Fast-path and fail-safe entries have no `model`.
+When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). With a floating alias such as `jev-latest` configured, the reported id may be the alias itself, so the log alone may not show when the version behind it changed; pin a version (see [Model pinning](#model-pinning)) when you need that record. Fast-path and fail-safe entries have no `model`.
 
 ## Recommended `.gitignore` entries
 
