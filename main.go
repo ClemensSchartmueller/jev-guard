@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"runtime/debug"
 
 	"jev-guard/internal/gate"
 	"jev-guard/pkg/cli"
@@ -10,6 +11,7 @@ import (
 )
 
 func main() {
+	configureGC()
 	args := os.Args[1:]
 	// A hook flag fixes the response protocol before stdin is read, so even
 	// an unreadable payload is answered in the form the harness obeys.
@@ -31,4 +33,16 @@ func main() {
 		exitCode = gate.ExecuteGate(harness.HarnessUnknown)
 	}
 	os.Exit(exitCode)
+}
+
+func configureGC() {
+	// Each CLI process handles one command or hook before exiting. Keep the
+	// memory limit active so large inputs can still trigger a collection.
+	const cliMemoryLimit = 128 << 20
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set && debug.SetMemoryLimit(-1) > cliMemoryLimit {
+		debug.SetMemoryLimit(cliMemoryLimit)
+	}
+	if _, set := os.LookupEnv("GOGC"); !set {
+		debug.SetGCPercent(-1)
+	}
 }

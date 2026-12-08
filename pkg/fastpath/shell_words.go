@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jev-guard/pkg/boundary"
 )
 
 // maxShellNesting bounds how deep strings that a program will run are read as commands.
@@ -20,9 +22,132 @@ const (
 	maxShellPayloads  = 4096                      // nested commands read
 )
 
+// Evaluation shares lexical results and path lookups among the checks for one
+// tool call. Each check still enforces its own budget and shell interpretation.
+type Evaluation struct {
+	Paths     *boundary.PathLookups
+	lexed     map[lexKey]lexedWords
+	reads     map[string]shellRead
+	keysBytes int
+}
+
+type lexMode uint8
+
+const (
+	lexPOSIX lexMode = iota
+	lexPowerShell
+	lexCmd
+	lexPOSIXCommands
+	lexPowerShellCommands
+	lexCmdCommands
+)
+
+type lexKey struct {
+	text string
+	mode lexMode
+}
+
+type lexedWords struct {
+	words, patterns []string
+	expands         []bool
+}
+
+func (e *Evaluation) lex(text string, mode lexMode) lexedWords {
+	// When there is no control syntax, command-position and argument
+	// readers use the same words. Pattern tracking does not change them.
+	if mode >= lexPOSIXCommands && !strings.ContainsAny(text, ";&|()\n#<>") {
+		mode -= lexPOSIXCommands
+	}
+	key := lexKey{text, mode}
+	if e != nil {
+		if result, ok := e.lexed[key]; ok {
+			return result
+		}
+	}
+	var result lexedWords
+	switch mode {
+	case lexPOSIX, lexPOSIXCommands:
+		result.words, result.patterns, result.expands = posixRead(text, mode == lexPOSIX, mode == lexPOSIXCommands)
+	case lexPowerShell, lexPowerShellCommands:
+		result.words, result.patterns, result.expands = powerShellRead(text, mode == lexPowerShell, mode == lexPowerShellCommands)
+	case lexCmd, lexCmdCommands:
+		result.words, result.expands = cmdRead(text, mode == lexCmdCommands)
+	}
+	if e != nil {
+		e.rememberLex(key, result)
+	}
+	return result
+}
+
+// Bound the extra storage retained when the readers see many distinct texts.
+func (e *Evaluation) rememberLex(key lexKey, words lexedWords) {
+	if len(e.lexed) >= 256 || e.keysBytes+len(key.text) > maxGuardCommandBytes {
+		return
+	}
+	if e.lexed == nil {
+		e.lexed = make(map[lexKey]lexedWords)
+	}
+	e.lexed[key] = words
+	e.keysBytes += len(key.text)
+}
+
+// Bare trusted prefixes cannot affect quoting, wildcard tracking or the word
+// boundaries in their argument suffix. Reuse the dialect readings for that suffix.
+func (e *Evaluation) rememberSuffix(command, prefix, suffix string) {
+	if suffix == "" || strings.Trim(command[len(prefix):], " \t\r\n") != suffix || strings.IndexFunc(prefix, func(r rune) bool {
+		return !(r == ' ' || r == '-' || r == '.' || r == '_' ||
+			r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+	}) >= 0 {
+		return
+	}
+	count := len(strings.Fields(prefix))
+	for _, mode := range []lexMode{lexPOSIX, lexPowerShell, lexCmd} {
+		key := lexKey{suffix, mode}
+		if _, ok := e.lexed[key]; ok {
+			continue
+		}
+		if full, ok := e.lexed[lexKey{command, mode}]; ok && count <= len(full.words) {
+			e.rememberLex(key, lexedWords{full.words[count:], full.patterns, full.expands[count:]})
+		}
+	}
+}
+
+type shellRead struct {
+	words, patterns []string
+	incomplete      string
+}
+
+func (e *Evaluation) rememberRead(text string, read shellRead) {
+	if len(e.reads) >= 16 || len(text) > maxGuardCommandBytes {
+		return
+	}
+	if e.reads == nil {
+		e.reads = make(map[string]shellRead)
+	}
+	e.reads[text] = read
+}
+
+func (e *Evaluation) read(text string) shellRead {
+	if read, ok := e.reads[text]; ok {
+		return read
+	}
+	r := e.reader()
+	words, patterns := r.read(text, false)
+	read := shellRead{words, patterns, r.incomplete()}
+	e.rememberRead(text, read)
+	return read
+}
+
+func (e *Evaluation) reader() *shellReader {
+	r := newShellReader()
+	r.evaluation = e
+	return r
+}
+
 // shellReader reads commands under one work budget. The zero value is not ready; use
 // newShellReader.
 type shellReader struct {
+	evaluation              *Evaluation
 	bytes, tokens, payloads int
 	deadline                time.Time
 	exhausted               bool
@@ -120,9 +245,9 @@ func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns [
 			nested[payload] = true
 			visit(payload, depth+1)
 		}
-		posix, posixPatterns, posixExpands := posixRead(text, true)
-		ps, psPatterns, psExpands := powerShellRead(text, true)
-		cmd, cmdExpands := cmdRead(text)
+		posix := r.evaluation.lex(text, lexPOSIX)
+		ps := r.evaluation.lex(text, lexPowerShell)
+		cmd := r.evaluation.lex(text, lexCmd)
 		fields := strings.Fields(text)
 		// Raw text: a $ in it is unquoted unless the word also holds a single quote.
 		fieldExpands := make([]bool, len(fields))
@@ -131,22 +256,32 @@ func (r *shellReader) read(command string, skipHeredocs bool) (words, patterns [
 		}
 		// An apostrophe is not a quote in cmd.exe, so a word holding one came from text that
 		// the other shells read as quoted. Its quotes would be removed wrongly here.
-		kept, keptExpands := cmd[:0], cmdExpands[:0]
-		for i, word := range cmd {
-			if !strings.Contains(word, "'") {
-				kept = append(kept, word)
-				keptExpands = append(keptExpands, cmdExpands[i])
+		kept, keptExpands := cmd.words, cmd.expands
+		for i, word := range cmd.words {
+			if strings.ContainsRune(word, '\'') {
+				// The cached command words are also used by command-position checks.
+				kept = append([]string(nil), cmd.words[:i]...)
+				keptExpands = append([]bool(nil), cmd.expands[:i]...)
+				for j := i + 1; j < len(cmd.words); j++ {
+					if !strings.ContainsRune(cmd.words[j], '\'') {
+						kept = append(kept, cmd.words[j])
+						keptExpands = append(keptExpands, cmd.expands[j])
+					}
+				}
+				break
 			}
 		}
-		readings := [][]string{posix, ps, kept, fields}
-		expands := [][]bool{posixExpands, psExpands, keptExpands, fieldExpands}
-		for _, pattern := range append(posixPatterns, psPatterns...) {
-			if !seenPatterns[pattern] {
-				seenPatterns[pattern] = true
-				patterns = append(patterns, pattern)
+		readings := [][]string{posix.words, ps.words, kept, fields}
+		expands := [][]bool{posix.expands, ps.expands, keptExpands, fieldExpands}
+		for _, reading := range []lexedWords{posix, ps} {
+			for _, pattern := range reading.patterns {
+				if !seenPatterns[pattern] {
+					seenPatterns[pattern] = true
+					patterns = append(patterns, pattern)
+				}
 			}
 		}
-		if !r.spend(0, len(posixPatterns)+len(psPatterns)) {
+		if !r.spend(0, len(posix.patterns)+len(ps.patterns)) {
 			return
 		}
 		for n, reading := range readings {

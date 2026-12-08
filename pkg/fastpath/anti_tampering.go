@@ -44,6 +44,12 @@ func SetAntiTamperingDeadlineForTesting(deadline time.Time) (restore func()) {
 // text names no protected file. Changes to harness hook configuration get ASK
 // (source fastpath_hook_config). Returns nil when the call is clean.
 func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return (&Evaluation{Paths: new(boundary.PathLookups)}).CheckAntiTampering(call)
+}
+
+// CheckAntiTampering runs the invariant using this invocation's cached lexical
+// and path observations.
+func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
 	if call == nil {
 		return nil
 	}
@@ -53,20 +59,20 @@ func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationRes
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPath(call.TargetPath) || hasJevguardArg(call) || patchTargetsJevguard(call) {
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
-	} else if deny, limit := commandWordsMentionJevguard(call); deny {
+	} else if deny, limit := e.commandWordsMentionJevguard(call); deny {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
 	} else if limit != "" {
 		overLimit = limit
 	} else {
-		self := checkSelfInvocation(call)
+		self := e.checkSelfInvocationUntil(call, newAntiTamperingDeadline())
 		if IsTamperingDenial(self) {
 			return self
 		}
-		if hook := checkHookConfigChanges(call); hook != nil {
+		if hook := e.checkHookConfigChanges(call); hook != nil {
 			return hook
 		}
 		return self
@@ -112,8 +118,8 @@ const maxTamperingPathLookups = 8192
 // All commands of a call share one shell-reading budget and the transcript guard's limits; a
 // call over them is reported in limit, never as clean. A denial found before the budget ran
 // out still counts.
-func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
-	c := &commandCheck{reader: newShellReader(), dirs: callWorkingDirs(call), resolved: map[string]bool{}}
+func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+	c := &commandCheck{reader: e.reader(), dirs: callWorkingDirs(call), resolved: map[string]bool{}}
 	c.reader.deadline = newAntiTamperingDeadline()
 	if home, err := os.UserHomeDir(); err == nil {
 		c.home = home
@@ -134,6 +140,9 @@ func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, l
 			return false
 		}
 		read, patterns := c.reader.read(command, false)
+		if len(seen) == 1 && command == call.Command && !c.reader.exhausted {
+			e.rememberRead(command, shellRead{read, patterns, c.reader.incomplete()})
+		}
 		words += len(read)
 		return c.wordsTargetJevguard(read, patterns)
 	}
@@ -355,7 +364,7 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 		c.exceed("the security directory could not be resolved: " + c.securityHomeErr.Error())
 		return false
 	}
-	in, err := session.IsJevguardPathIn(c.securityHome, path)
+	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.reader.evaluation.Paths)
 	if errors.Is(err, boundary.ErrOSNameTooLong) {
 		// The OS rejected a name in the path as too long, within the path length limit, so
 		// the command cannot open this path either (common for long non-path words on
@@ -668,7 +677,7 @@ func expandBraceSequences(pattern string) string {
 
 // patchTargetsJevguard checks normalized targets and patch headers found in raw
 // arguments. Relative targets are resolved against each working directory.
-func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
+func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
 	targets := append([]string(nil), call.AdditionalTargets...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
@@ -683,14 +692,14 @@ func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 		}
 	}
 	for _, target := range targets {
-		if session.IsJevguardPath(target) {
+		if session.IsJevguardPathWithLookups(target, e.Paths) {
 			return true
 		}
 		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
 			continue
 		}
 		for _, dir := range dirs {
-			if session.IsJevguardPath(boundary.JoinPath(dir, target)) {
+			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
 				return true
 			}
 		}
@@ -706,10 +715,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // TargetPath, so a second path (such as "source" next to "dest") cannot slip through.
 // File-name patterns are checked with patternTargetsJevguard, because a glob need not
 // name the file exactly.
-func hasJevguardArg(call *harness.NormalizedToolCall) bool {
+func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(call.RawArgs[key]) {
-			if session.IsJevguardPath(value) {
+			if session.IsJevguardPathWithLookups(value, e.Paths) {
 				return true
 			}
 		}
@@ -834,38 +843,53 @@ func expandBraces(pattern string, limit int) ([]string, bool) {
 // findBraceGroup finds the first unescaped {...} group with a top-level comma and returns
 // the positions of its braces and commas, or -1 when there is none.
 func findBraceGroup(s string) (int, int, []int) {
-	for open := 0; open < len(s); open++ {
-		if s[open] == '\\' {
-			open++
-			continue
-		}
-		if s[open] != '{' {
-			continue
-		}
-		depth := 0
-		var commas []int
-		for i := open; i < len(s); i++ {
-			switch s[i] {
-			case '\\':
-				i++
-			case '{':
-				depth++
-			case '}':
-				depth--
-				if depth == 0 {
-					if len(commas) > 0 {
-						return open, i, commas
-					}
-					i = len(s)
+	if !strings.ContainsRune(s, ',') {
+		return -1, -1, nil
+	}
+	type group struct {
+		depth  int
+		commas []int
+	}
+	var smallStack [16]int
+	opens := smallStack[:0]
+	var withCommas []group
+	open, close := -1, -1
+	var commas []int
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '{':
+			opens = append(opens, i)
+		case ',':
+			depth := len(opens)
+			if depth != 0 {
+				if n := len(withCommas); n == 0 || withCommas[n-1].depth != depth {
+					withCommas = append(withCommas, group{depth: depth})
 				}
-			case ',':
-				if depth == 1 {
-					commas = append(commas, i)
+				last := &withCommas[len(withCommas)-1]
+				last.commas = append(last.commas, i)
+			}
+		case '}':
+			depth := len(opens)
+			if depth == 0 {
+				continue
+			}
+			if n := len(withCommas); n > 0 && withCommas[n-1].depth == depth {
+				// An enclosing group wins if it closes and has its own comma.
+				// A nested group can still win when its outer brace never closes.
+				if start := opens[depth-1]; open < 0 || start < open {
+					open, close, commas = start, i, withCommas[n-1].commas
 				}
+				withCommas = withCommas[:n-1]
+			}
+			opens = opens[:depth-1]
+			if open >= 0 && len(opens) == 0 {
+				return open, close, commas
 			}
 		}
 	}
-	return -1, -1, nil
+	return open, close, commas
 }
 
 // stringArgValues returns the string values of a raw argument: the value itself, or

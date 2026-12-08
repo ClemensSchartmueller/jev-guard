@@ -20,6 +20,7 @@ func TestAccountProfileLoadersFailFastInTests(t *testing.T) {
 		"TrustRegistryPath":    {func() { TrustRegistryPath() }, "config.TestAccountProfileLoadersFailFastInTests"},
 		"LoadConfig":           {func() { LoadConfig(dir) }, "config.LoadConfig"},
 		"LoadConfigForCall":    {func() { LoadConfigForCall(&harness.NormalizedToolCall{Cwd: dir}) }, "config.LoadConfigForCall"},
+		"LoadHookConfig":       {func() { _, _ = LoadHookConfig(&harness.NormalizedToolCall{Cwd: dir}, nil, false) }, "config.LoadHookConfig"},
 		"InspectProjectConfig": {func() { _, _ = InspectProjectConfig(dir) }, "config.InspectProjectConfig"},
 		"EnsureUserConfig":     {func() { _ = EnsureUserConfig() }, "config.EnsureUserConfig"},
 	}
