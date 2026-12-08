@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"jev-guard/pkg/session"
 )
@@ -371,24 +373,47 @@ const codexFallbackDenyReason = "Blocked by jev-guard"
 // Codex releases. Codex runs headless with no prompt to escalate to, so ASK
 // and FORCE_ASK deny too. ALLOW is answered as for Claude Code.
 func formatCodexResponse(result EvaluationResult) (int, []byte, error) {
-	if !isBlockedDecision(result.Decision) {
-		return formatClaudeResponse(result)
-	}
+	decision := "allow"
 	reason := result.Reason
-	if strings.TrimSpace(reason) == "" {
-		reason = codexFallbackDenyReason
+	if isBlockedDecision(result.Decision) {
+		decision = "deny"
+		if strings.TrimSpace(reason) == "" {
+			reason = codexFallbackDenyReason
+		}
 	}
-	bytes, err := json.Marshal(ClaudeHookOutput{
+	output, err := json.Marshal(ClaudeHookOutput{
 		HookSpecificOutput: ClaudeHookAction{
 			HookEventName:            "PreToolUse",
-			PermissionDecision:       "deny",
+			PermissionDecision:       decision,
 			PermissionDecisionReason: reason,
 		},
 	})
 	if err != nil {
 		return 1, nil, fmt.Errorf("failed to marshal codex hook response: %w", err)
 	}
-	return 0, bytes, nil
+	return 0, escapeCodexJSON(output), nil
+}
+
+// Keep marshaled JSON ASCII so PowerShell can relay it across code pages.
+func escapeCodexJSON(output []byte) []byte {
+	first := bytes.IndexFunc(output, func(r rune) bool { return r >= utf8.RuneSelf })
+	if first == -1 {
+		return output
+	}
+	escaped := make([]byte, 0, len(output))
+	escaped = append(escaped, output[:first]...)
+	for _, r := range string(output[first:]) {
+		switch {
+		case r < utf8.RuneSelf:
+			escaped = append(escaped, byte(r))
+		case r <= 0xffff:
+			escaped = fmt.Appendf(escaped, `\u%04x`, r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			escaped = fmt.Appendf(escaped, `\u%04x\u%04x`, high, low)
+		}
+	}
+	return escaped
 }
 
 func isBlockedDecision(decision Decision) bool {

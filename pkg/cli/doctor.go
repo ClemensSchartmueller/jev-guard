@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,7 +188,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		var checked []string
 		for _, s := range scopes {
 			checked = append(checked, s.path)
-			entry, status := findHookEntry(s.path, agent, "PreToolUse", "gate")
+			entries, status := findHookEntries(s.path, agent, "PreToolUse", "gate")
 			switch status {
 			case "invalid":
 				found = true
@@ -197,9 +198,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
 				found, registered = true, true
-				level, detail := checkHookLaunch(agent, entry, home)
+				level, detail := checkHookLaunch(agent, entries[0], home)
 				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
-				if agent == "codex" && codexGateLacksFlag(entry) {
+				if agent == "codex" && slices.ContainsFunc(entries, codexGateLacksFlag) {
 					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
 				}
 			}
@@ -290,8 +291,8 @@ func codexGateLacksFlag(entry hookEntry) bool {
 // jev-guard hook with role for event, and that hook.
 func findManagedHook(paths []string, agent, event, role string) (string, hookEntry, bool) {
 	for _, path := range paths {
-		if entry, status := findHookEntry(path, agent, event, role); status == "found" {
-			return path, entry, true
+		if entries, status := findHookEntries(path, agent, event, role); status == "found" {
+			return path, entries[0], true
 		}
 	}
 	return "", hookEntry{}, false
@@ -384,17 +385,17 @@ func nearestExistingDir(dir string) string {
 	}
 }
 
-// findHookEntry returns the first jev-guard hook with role (see hookRole) for
+// findHookEntries returns all jev-guard hooks with role (see hookRole) for
 // event in a settings file, and a status of "found", "missing" (no file),
 // "invalid" (bad JSON), "disabled" or "none" (no such jev-guard hook).
-func findHookEntry(path, agent, event, role string) (hookEntry, string) {
+func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return hookEntry{}, "missing"
+		return nil, "missing"
 	}
 	var root map[string]interface{}
 	if json.Unmarshal(data, &root) != nil || root == nil {
-		return hookEntry{}, "invalid"
+		return nil, "invalid"
 	}
 	key := "hooks"
 	if agent == "antigravity" {
@@ -402,8 +403,9 @@ func findHookEntry(path, agent, event, role string) (hookEntry, string) {
 	}
 	section, _ := root[key].(map[string]interface{})
 	if agent == "antigravity" && section["enabled"] == false {
-		return hookEntry{}, "disabled"
+		return nil, "disabled"
 	}
+	var foundEntries []hookEntry
 	entries, _ := section[event].([]interface{})
 	for _, entry := range entries {
 		item, ok := entry.(map[string]interface{})
@@ -432,10 +434,13 @@ func findHookEntry(path, agent, event, role string) (hookEntry, string) {
 					}
 				}
 			}
-			return found, "found"
+			foundEntries = append(foundEntries, found)
 		}
 	}
-	return hookEntry{}, "none"
+	if len(foundEntries) == 0 {
+		return nil, "none"
+	}
+	return foundEntries, "found"
 }
 
 // hookExecutable extracts the first shell word of a hook command. It handles
