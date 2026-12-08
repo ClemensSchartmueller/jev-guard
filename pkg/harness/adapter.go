@@ -283,8 +283,10 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 	switch harnessType {
 	case HarnessAntigravity:
 		code, output, err = formatAntigravityResponse(call, result)
-	case HarnessClaudeCode, HarnessCodex:
+	case HarnessClaudeCode:
 		code, output, err = formatClaudeResponse(result)
+	case HarnessCodex:
+		code, output, err = formatCodexResponse(result)
 	default:
 		code, output, err = formatDefaultResponse(result)
 	}
@@ -296,8 +298,11 @@ func holdOnFormatError(harnessType HarnessType, code int, output []byte, err err
 	if err == nil {
 		return code, output, nil
 	}
-	if harnessType == HarnessAntigravity {
+	switch harnessType {
+	case HarnessAntigravity:
 		return 0, []byte(`{"decision":"force_ask","reason":"Failed to format hook response"}`), err
+	case HarnessCodex:
+		return 0, []byte(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Failed to format hook response"}}`), err
 	}
 	return 2, []byte("Failed to format hook response"), err
 }
@@ -337,8 +342,8 @@ func shouldApplyCommandOverride(call *NormalizedToolCall, decision Decision) boo
 
 func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
 	if isBlockedDecision(result.Decision) {
-		// Claude Code and Codex reject tools when hook exits with non-zero (code 2) and prints message to stderr.
-		// Since Claude Code and Codex bypass interactive prompts in autonomous/headless modes (--dangerously-skip-permissions, --yolo, -p),
+		// Claude Code rejects tools when the hook exits with code 2 and prints the message to stderr.
+		// Since Claude Code can bypass interactive prompts in autonomous/headless modes (--dangerously-skip-permissions, -p),
 		// any escalation (Ask / ForceAsk) defaults to a fail-safe block (exit code 2).
 		return 2, []byte(result.Reason), nil
 	}
@@ -353,6 +358,35 @@ func formatClaudeResponse(result EvaluationResult) (int, []byte, error) {
 	bytes, err := json.Marshal(out)
 	if err != nil {
 		return 1, nil, fmt.Errorf("failed to marshal claude hook response: %w", err)
+	}
+	return 0, bytes, nil
+}
+
+// codexFallbackDenyReason stands in for a blank reason: Codex rejects a deny
+// without a non-empty permissionDecisionReason.
+const codexFallbackDenyReason = "Blocked by jev-guard"
+
+// formatCodexResponse blocks with a JSON deny on exit 0 rather than exit 2:
+// PowerShell, which runs Codex hooks on Windows, loses exit code 2 in older
+// Codex releases. Codex runs headless with no prompt to escalate to, so ASK
+// and FORCE_ASK deny too. ALLOW is answered as for Claude Code.
+func formatCodexResponse(result EvaluationResult) (int, []byte, error) {
+	if !isBlockedDecision(result.Decision) {
+		return formatClaudeResponse(result)
+	}
+	reason := result.Reason
+	if strings.TrimSpace(reason) == "" {
+		reason = codexFallbackDenyReason
+	}
+	bytes, err := json.Marshal(ClaudeHookOutput{
+		HookSpecificOutput: ClaudeHookAction{
+			HookEventName:            "PreToolUse",
+			PermissionDecision:       "deny",
+			PermissionDecisionReason: reason,
+		},
+	})
+	if err != nil {
+		return 1, nil, fmt.Errorf("failed to marshal codex hook response: %w", err)
 	}
 	return 0, bytes, nil
 }

@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
 
@@ -23,6 +25,7 @@ func TestReadStandardInputAtLimit(t *testing.T) {
 func TestRunGateHoldsOnFailures(t *testing.T) {
 	const antigravityInput = `{"toolCall":{"name":"view_file","args":{}}}`
 	const claudeInput = `{"tool_name":"Read","tool_input":{}}`
+	const codexInput = `{"tool_name":"Read","turn_id":"t1","tool_input":{}}`
 
 	for _, tc := range []struct {
 		name, input, reason string
@@ -58,6 +61,32 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 			reason: "exceeded its evaluation deadline", protocol: harness.HarnessUnknown,
 			deadline: 30 * time.Millisecond,
 		},
+		{
+			name: "oversized Codex input", input: strings.Repeat(" ", maxHookInput+1),
+			reason: "hook payload exceeds", protocol: harness.HarnessCodex,
+		},
+		{
+			name: "empty Codex input", input: "",
+			reason: "Failed to parse", protocol: harness.HarnessCodex,
+		},
+		{
+			name: "invalid Codex input", input: "{",
+			reason: "Failed to parse", protocol: harness.HarnessCodex,
+		},
+		{
+			name: "Antigravity payload under the Codex flag", input: antigravityInput,
+			reason: "Unexpected hook payload format", protocol: harness.HarnessCodex,
+		},
+		{
+			name: "panic in Codex evaluation", input: codexInput,
+			reason: hookInternalError, protocol: harness.HarnessCodex,
+			initialize: func() error { panic("internal detail") },
+		},
+		{
+			name: "Codex deadline", input: codexInput,
+			reason: "exceeded its evaluation deadline", protocol: harness.HarnessCodex,
+			deadline: 30 * time.Millisecond,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -89,6 +118,10 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 				}
 				return
 			}
+			if tc.protocol == harness.HarnessCodex {
+				requireCodexDeny(t, code, stdout.Bytes(), tc.reason)
+				return
+			}
 			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.reason) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 			}
@@ -97,14 +130,14 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 }
 
 func TestRunGateRecoversPanicDuringReplyDelivery(t *testing.T) {
-	for _, protocol := range []harness.HarnessType{harness.HarnessAntigravity, harness.HarnessUnknown} {
+	for _, protocol := range []harness.HarnessType{harness.HarnessAntigravity, harness.HarnessCodex, harness.HarnessUnknown} {
 		var output bytes.Buffer
 		sink := &panicOnceWriter{Writer: &output}
 		code := runGate(context.Background(), protocol, func() error { return nil }, hookStreams{
 			input: strings.NewReader("{"), output: sink, stderr: sink,
 		})
 		want := 2
-		if protocol == harness.HarnessAntigravity {
+		if protocol != harness.HarnessUnknown {
 			want = 0
 		}
 		if code != want {
@@ -113,6 +146,45 @@ func TestRunGateRecoversPanicDuringReplyDelivery(t *testing.T) {
 		if !strings.Contains(output.String(), hookInternalError) {
 			t.Fatalf("%s reply = %q, want internal error hold", protocol, output.String())
 		}
+	}
+}
+
+// requireCodexDeny checks a Codex PreToolUse block on the wire: a JSON deny on
+// stdout with exit 0 whose reason mentions want.
+func requireCodexDeny(t *testing.T, code int, stdout []byte, want string) {
+	t.Helper()
+	var reply struct {
+		HookSpecificOutput struct {
+			HookEventName, PermissionDecision, PermissionDecisionReason string
+		}
+	}
+	err := json.Unmarshal(stdout, &reply)
+	got := reply.HookSpecificOutput
+	if code != 0 || err != nil || got.HookEventName != "PreToolUse" || got.PermissionDecision != "deny" ||
+		strings.TrimSpace(got.PermissionDecisionReason) == "" || !strings.Contains(got.PermissionDecisionReason, want) {
+		t.Fatalf("exit = %d, stdout = %q, err = %v; want a Codex JSON deny mentioning %q", code, stdout, err, want)
+	}
+}
+
+// Under --codex-hook a Claude-style payload without a usable turn_id is still
+// answered in the Codex protocol, so a block exits 0 with a JSON deny.
+func TestRunGateCodexHookTreatsPayloadsWithoutTurnIDAsCodex(t *testing.T) {
+	for name, turn := range map[string]string{"missing": "", "unusable": `,"turn_id":{"x":1}`, "empty": `,"turn_id":""`} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			profile := t.TempDir()
+			origLoad := gateLoadConfig
+			gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
+				return config.LoadConfigForCallWithPaths(call, filepath.Join(profile, ".jevguard.json"), filepath.Join(profile, "trusted-project-configs.json"))
+			}
+			defer func() { gateLoadConfig = origLoad }()
+			ws := t.TempDir()
+			input := `{"session_id":"cx","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":` +
+				jsonString(filepath.Join(ws, ".env")) + `},"cwd":` + jsonString(ws) + turn + `}`
+			var stdout, stderr bytes.Buffer
+			code := runGate(context.Background(), harness.HarnessCodex, func() error { return nil }, hookStreams{strings.NewReader(input), &stdout, &stderr})
+			requireCodexDeny(t, code, stdout.Bytes(), ".env")
+		})
 	}
 }
 

@@ -359,12 +359,12 @@ func TestFormatResponse_Claude(t *testing.T) {
 		Decision: DecisionForceAsk,
 		Reason:   "Forced prompt escalation",
 	}
-	exitCode, out, err = FormatResponse(HarnessCodex, resForceAsk)
+	exitCode, out, err = FormatResponse(HarnessClaudeCode, resForceAsk)
 	if err != nil {
 		t.Fatalf("unexpected error on force_ask: %v", err)
 	}
 	if exitCode != 2 {
-		t.Errorf("expected exit code 2 for force_ask in Codex, got %d", exitCode)
+		t.Errorf("expected exit code 2 for force_ask in Claude Code, got %d", exitCode)
 	}
 	if string(out) != "Forced prompt escalation" {
 		t.Errorf("expected error message in out, got %s", string(out))
@@ -621,18 +621,69 @@ func TestParsePayload_CodexTurnKey(t *testing.T) {
 	}
 }
 
-func TestFormatResponse_CodexBlockedVerdictsExitTwo(t *testing.T) {
+// requireCodexDeny checks the Codex PreToolUse deny wire format: JSON on
+// stdout with exit 0, so a shell that drops exit code 2 cannot turn a block
+// into an allow.
+func requireCodexDeny(t *testing.T, code int, out []byte, wantReason string) {
+	t.Helper()
+	var reply struct {
+		HookSpecificOutput map[string]string `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out, &reply); err != nil || code != 0 {
+		t.Fatalf("exit = %d, output = %q, err = %v; want exit 0 with JSON", code, out, err)
+	}
+	got := reply.HookSpecificOutput
+	if got["hookEventName"] != "PreToolUse" || got["permissionDecision"] != "deny" {
+		t.Fatalf("output = %q, want a PreToolUse deny", out)
+	}
+	if strings.TrimSpace(got["permissionDecisionReason"]) == "" {
+		t.Fatalf("output = %q, want a non-empty reason", out)
+	}
+	if wantReason != "" && got["permissionDecisionReason"] != wantReason {
+		t.Fatalf("reason = %q, want %q", got["permissionDecisionReason"], wantReason)
+	}
+}
+
+func TestFormatResponse_CodexBlockedVerdictsDenyWithJSON(t *testing.T) {
 	call := &NormalizedToolCall{Harness: HarnessCodex, TurnKey: "t1"}
 	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
-		code, out, err := FormatResponseForCall(call, EvaluationResult{Decision: d, Reason: "because"})
+		t.Run(string(d), func(t *testing.T) {
+			code, out, err := FormatResponseForCall(call, EvaluationResult{Decision: d, Reason: "because"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCodexDeny(t, code, out, "because")
+		})
+	}
+}
+
+func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
+	for _, reason := range []string{"", "  \n\t"} {
+		code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: DecisionDeny, Reason: reason})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code != 2 || string(out) != "because" {
-			t.Errorf("%s: code=%d out=%q, want 2 with plain reason", d, code, out)
+		requireCodexDeny(t, code, out, "")
+	}
+}
+
+func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
+	for _, h := range []HarnessType{HarnessCodex, HarnessClaudeCode} {
+		code, out, err := FormatResponse(h, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(string(out), "permissionDecision") {
-			t.Errorf("%s: must not emit JSON ask", d)
+		if code != 0 || string(out) != `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"ok"}}` {
+			t.Fatalf("%s: exit = %d, output = %q", h, code, out)
+		}
+	}
+}
+
+func TestFormatResponse_ClaudeBlockedVerdictsExitTwo(t *testing.T) {
+	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
+		code, out, err := FormatResponse(HarnessClaudeCode, EvaluationResult{Decision: d, Reason: "because"})
+		if err != nil || code != 2 || string(out) != "because" {
+			t.Errorf("%s: code=%d out=%q err=%v, want 2 with plain reason", d, code, out, err)
 		}
 	}
 }
@@ -655,6 +706,10 @@ func TestHoldOnFormatError(t *testing.T) {
 			code, output, err := holdOnFormatError(protocol, 1, nil, encodeErr)
 			if !errors.Is(err, encodeErr) {
 				t.Fatalf("error = %v, want %v", err, encodeErr)
+			}
+			if protocol == HarnessCodex {
+				requireCodexDeny(t, code, output, "")
+				return
 			}
 			if protocol != HarnessAntigravity {
 				if code != 2 || len(output) == 0 {
