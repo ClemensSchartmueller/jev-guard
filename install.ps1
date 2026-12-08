@@ -43,13 +43,23 @@ function New-StagingPath([string]$Prefix) {
 }
 
 function Get-Sha256([string]$Path) {
-    if (!(Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
-        throw "No SHA-256 tool found (Get-FileHash); refusing to install an unverified binary."
-    }
+    # Use .NET directly so verification works even when module discovery is broken.
     try {
-        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $Hasher = [System.Security.Cryptography.SHA256]::Create()
+        if ($null -eq $Hasher) { throw "SHA-256 provider is unavailable." }
+    } catch {
+        throw "No SHA-256 tool found ($($_.Exception.Message)); refusing to install an unverified binary."
+    }
+
+    $Stream = $null
+    try {
+        $Stream = [System.IO.File]::OpenRead($Path)
+        return [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace("-", "").ToLowerInvariant()
     } catch {
         throw "Could not compute the SHA-256 of the download ($($_.Exception.Message)); refusing to install an unverified binary."
+    } finally {
+        if ($null -ne $Stream) { $Stream.Dispose() }
+        $Hasher.Dispose()
     }
 }
 
