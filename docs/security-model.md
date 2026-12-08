@@ -92,6 +92,8 @@ The transcript guard keeps its own lookup bounds. Audit mode reports a `boundary
 
 One exception: a Claude Code `Read` of a file that Claude Code itself saved for the current session, exactly `~/.claude/projects/<project>/<session_id>/tool-results/<file>` with no symlinks leading out, is not treated as a boundary escape.
 
+The audit log opener on Unix and Windows applies no-follow protection only to the final path component and follows links in parent directories.
+
 ### Anti-tampering
 
 Changes to harness hook configuration impose a human approval floor (`ASK`, source `fastpath_hook_config`), regardless of intent or `fastpath_enabled`; later checks and the judge may return a stricter verdict. This covers project and user Claude settings (`settings.json`, `settings.local.json`), Codex `hooks.json` and `config.toml`, project `.agents/hooks.json`, and user `~/.gemini/config/hooks.json`. `$CODEX_HOME/{hooks.json,config.toml}` and `$CLAUDE_CONFIG_DIR/{settings.json,settings.local.json}` are also protected using the hook process environment. Write-like operations include file edits, patch headers, shell writes, redirects, deletion, renaming, copying onto configs, and in-place edits, including symlink aliases and shell glob/brace patterns. Destructive or rename operations on containing harness directories also require approval; reader commands and reader pipelines remain unchanged. The installer and guard share the hook-file list.

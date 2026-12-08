@@ -3,7 +3,6 @@
 package auditlog
 
 import (
-	"io/fs"
 	"os"
 )
 
@@ -17,4 +16,4 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 	return os.OpenFile(path, flag, 0600)
 }
 
-func clampMode(*os.File, fs.FileMode) error { return nil }
+func prepareFile(*os.File, os.FileInfo) error { return nil }
