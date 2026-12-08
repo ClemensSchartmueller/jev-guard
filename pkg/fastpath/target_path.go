@@ -81,7 +81,7 @@ func hasLocalPathArgument(value interface{}, pathField bool) bool {
 			len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' {
 			return true
 		}
-		if strings.Contains(p, "://") {
+		if strings.Contains(p, "://") && strings.IndexFunc(p, unicode.IsSpace) == -1 {
 			if u, err := url.Parse(p); err == nil && u.Scheme != "" && u.Host != "" {
 				return false
 			}
@@ -94,9 +94,9 @@ func hasLocalPathArgument(value interface{}, pathField bool) bool {
 }
 
 // IsNetworkTarget reports whether an outbound-only tool names a network URL.
-// Surrounding whitespace leaves the target unverifiable.
+// Unescaped whitespace leaves the target unverifiable.
 func IsNetworkTarget(tool, target string) bool {
-	return policy.IsOutboundTool(tool) && target == strings.TrimSpace(target) && isURL(target)
+	return policy.IsOutboundTool(tool) && isURL(target) && strings.IndexFunc(target, unicode.IsSpace) == -1
 }
 
 // unverifiableTargetReason is reported when a tool target cannot be tied to the one path the
@@ -111,6 +111,7 @@ const unverifiableTargetReason = "Target path cannot be verified: it does not na
 //
 // ok is false when the target cannot be tied to the path the tool opens: leading or trailing
 // whitespace (Unicode included, on any target, since " file:///x" is a relative name), a
+// network URL with unescaped whitespace, a
 // "file:" URI without "//", or a file URI that does not parse, names a host other than
 // "localhost", carries user info, a port, a query, a fragment or a NUL, decodes to an empty
 // path or one with surrounding whitespace, or names a drive without a separator ("C:x" is
@@ -121,7 +122,10 @@ func LocalTargetPaths(target string) ([]string, bool) {
 		return nil, false
 	}
 	if isURL(target) {
-		return []string{target}, true
+		if strings.IndexFunc(target, unicode.IsSpace) == -1 {
+			return []string{target}, true
+		}
+		return nil, false
 	}
 	if !isFileURI(target) {
 		// "file:/x" is a file URI to RFC 8089 parsers but a relative name to the resolver.

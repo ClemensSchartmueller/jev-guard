@@ -26,6 +26,16 @@ type hookField struct {
 // selected protocol. When acceptPost is true it can dispatch PostToolUse before
 // any tool arguments are decoded.
 func ParseHookPayload(raw []byte, acceptPost bool) (*NormalizedToolCall, bool, error) {
+	return parseHookPayload(raw, acceptPost, HarnessUnknown)
+}
+
+// ParseGatePayload uses the gate's explicit protocol when normalizing calls that
+// share an envelope. Auto-detecting gates also accept the PostToolUse envelope.
+func ParseGatePayload(raw []byte, expected HarnessType) (*NormalizedToolCall, bool, error) {
+	return parseHookPayload(raw, expected == HarnessUnknown, expected)
+}
+
+func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*NormalizedToolCall, bool, error) {
 	clean := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	if len(bytes.TrimSpace(clean)) == 0 {
 		return nil, false, ErrEmptyPayload
@@ -39,7 +49,7 @@ func ParseHookPayload(raw []byte, acceptPost bool) (*NormalizedToolCall, bool, e
 			return call, true, nil
 		}
 	}
-	call, err := payload.normalize()
+	call, err := payload.normalize(expected)
 	return call, false, err
 }
 
@@ -169,7 +179,7 @@ func (p *hookPayload) postToolUse() *NormalizedToolCall {
 }
 
 // normalize decodes only the fields of the detected pre-tool harness.
-func (p *hookPayload) normalize() (*NormalizedToolCall, error) {
+func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, error) {
 	if p.badNumber != nil {
 		return nil, fmt.Errorf("failed to unmarshal JSON payload: number %s is outside the float64 range", p.badNumber)
 	}
@@ -203,7 +213,7 @@ func (p *hookPayload) normalize() (*NormalizedToolCall, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
 		}
-		return normalizeClaudePayload(&payload), nil
+		return normalizeClaudePayload(&payload, expected), nil
 	}
 	return nil, ErrUnknownPayload
 }

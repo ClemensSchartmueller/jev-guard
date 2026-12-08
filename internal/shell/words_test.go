@@ -8,6 +8,29 @@ import (
 	"testing"
 )
 
+func TestVisitInvocationsNormalizesProgramWords(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		bash          bool
+	}{
+		{"empty quoted fragment", "sample''_tool notes", true},
+		{"quoted word fragment", `s"ample"_tool notes`, true},
+		{"POSIX escape", `sample\_tool notes`, true},
+		{"PowerShell escape", "sample`_tool notes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewReader()
+			var visited bool
+			reader.VisitInvocations(tc.command, 0, tc.bash, func(words []string) {
+				visited = visited || slices.Equal(words, []string{"sample_tool", "notes"})
+			})
+			if !visited || reader.Incomplete() != "" {
+				t.Fatal("expected a complete scan of the normalized program and argument")
+			}
+		})
+	}
+}
+
 func TestShellWordReaders(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

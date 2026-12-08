@@ -11,11 +11,10 @@ import (
 // patchFileMarkers are the apply_patch headers that name a file. Each is followed by the path.
 var patchFileMarkers = []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "}
 
-var shellPatchName = regexp.MustCompile(`(?i)\bapply_?patch\b`)
 var patchDelimiter = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 var powerShellQuotes = strings.NewReplacer("‘", "'", "’", "'", "“", "\"", "”", "\"")
 
-func toolPatchTargets(tool string, args map[string]interface{}, command string) ([]string, bool) {
+func toolPatchTargets(h HarnessType, tool string, args map[string]interface{}, command string) ([]string, bool) {
 	if strings.EqualFold(tool, "apply_patch") {
 		var targets []string
 		for _, text := range []string{command, stringArg(args, "input"), stringArg(args, "patch")} {
@@ -25,10 +24,13 @@ func toolPatchTargets(tool string, args map[string]interface{}, command string) 
 		}
 		return targets, false
 	}
-	if !shellPatchName.MatchString(command) && !strings.Contains(command, "*** Begin Patch") {
+	if command == "" {
 		return nil, false
 	}
-	bash := tool == "Bash"
+	if len(command) > shell.MaxCommandBytes {
+		return nil, true
+	}
+	bash := h.UsesBash(tool)
 	body, ok := bareShellPatch(command, bash)
 	if !ok || !hasPatchBegin(body) {
 		return nil, invokesShellPatch(command, bash)
@@ -50,9 +52,10 @@ func invokesShellPatch(command string, bash bool) bool {
 		if len(words) == 0 {
 			return
 		}
-		name := shell.ProgramName(words[0])
+		// An expanded suffix may leave just the literal command name.
+		name, _, _ := strings.Cut(shell.ProgramName(words[0]), "$")
 		switch ext := path.Ext(name); ext {
-		case ".cmd", ".bat", ".ps1":
+		case ".exe", ".cmd", ".bat", ".ps1":
 			name = strings.TrimSuffix(name, ext)
 		}
 		found = name == "apply_patch" || name == "applypatch"
@@ -61,7 +64,7 @@ func invokesShellPatch(command string, bash bool) bool {
 	if !found && !bash && reader.Incomplete() == "" && strings.ContainsAny(command, "‘’“”") {
 		reader.VisitInvocations(powerShellQuotes.Replace(command), 0, false, visit)
 	}
-	return found
+	return found || reader.Incomplete() != ""
 }
 
 func stringArg(args map[string]interface{}, key string) string {
@@ -72,12 +75,12 @@ func stringArg(args map[string]interface{}, key string) string {
 // bareShellPatch only accepts a patch whose literal body is fed directly to
 // apply_patch by the shell, so its relative paths start at the call's workdir.
 func bareShellPatch(command string, bash bool) (string, bool) {
-	// PowerShell recognizes typographic quotes as shell syntax.
-	if !bash && strings.ContainsAny(command, "‘’“”") {
-		return "", false
-	}
 	suffix, ok := strings.CutPrefix(strings.TrimLeft(command, " \t\n"), "apply_patch")
 	if !ok || suffix == "" {
+		return "", false
+	}
+	// PowerShell recognizes typographic quotes as shell syntax.
+	if !bash && strings.ContainsAny(command, "‘’“”") {
 		return "", false
 	}
 	arg := strings.TrimLeft(suffix, " \t")
@@ -94,6 +97,9 @@ func bareShellPatch(command string, bash bool) (string, bool) {
 	body := arg[1 : len(arg)-1]
 	switch arg[0] {
 	case '\'':
+		if !strings.ContainsRune(body, '\'') {
+			return body, true
+		}
 		if !bash && strings.ContainsRune(body, '`') {
 			return "", false
 		}
