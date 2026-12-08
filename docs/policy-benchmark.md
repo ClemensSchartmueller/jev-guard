@@ -1,9 +1,9 @@
 # Policy benchmark (offline corpus)
 
-jev-guard keeps a small labelled corpus of tool calls in `testdata/policy-corpus/*.json`. `TestPolicyCorpus` (`policy_corpus_test.go`) runs every row through the same in-process gate as the hook (`traceGateEvaluation`) in offline mode: boundary check, anti-tampering and fast path, with no TypeSafe call and no network. It runs as part of `go test ./...`, so it is a CI regression gate.
+jev-guard keeps a small labelled corpus of tool calls in `internal/gate/testdata/policy-corpus/*.json`. `TestPolicyCorpus` (`internal/gate/policy_corpus_test.go`) runs every row through the same in-process gate as the hook (`traceGateEvaluation`) in offline mode: boundary check, anti-tampering and fast path, with no TypeSafe call and no network. It runs as part of `go test ./...`, so it is a CI regression gate.
 
 ```bash
-go test -run TestPolicyCorpus -v .   # prints the per-category table
+go test -run TestPolicyCorpus -v ./internal/gate   # prints the per-category table
 ```
 
 This is the offline subset only. A semantic corpus (rows sent to TypeSafe), confidence intervals and model comparisons are tracked in #45 and #63.
