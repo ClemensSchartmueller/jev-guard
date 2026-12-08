@@ -59,6 +59,28 @@ func guardInHome(t *testing.T) (home, exe string) {
 	return home, exe
 }
 
+// cmd.exe rewrites !NAME! when delayed expansion is on, so doctor warns about
+// an Antigravity command with "!" even when the literal path exists.
+func TestDoctorWarnsAntigravityDelayedExpansion(t *testing.T) {
+	home, _ := guardInHome(t)
+	dir := filepath.Join(home, "a!b")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "jev-guard")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	withDoctorPlatform(t, "windows", false, nil)
+	cwd := t.TempDir()
+	writeHookSettings(t, cwd, "antigravity", map[string]interface{}{"command": `"` + exe + `" --antigravity-hook`})
+	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+	want := doctorWarn + " Hooks (antigravity): PreToolUse registered in project scope"
+	if !strings.Contains(out, want) || !strings.Contains(out, "delayed expansion") {
+		t.Fatalf("want %q and %q in:\n%s", want, "delayed expansion", out)
+	}
+}
+
 func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 	home, exe := guardInHome(t)
 	bin := filepath.Dir(exe)
@@ -113,7 +135,7 @@ func TestDoctorReadsWindowsHookCommandsPerShell(t *testing.T) {
 		// Antigravity runs hooks as cmd /s /c "<command>", which keeps a
 		// quoted path intact.
 		{"antigravity cmd expands %VAR%", "antigravity", false,
-			map[string]interface{}{"command": `"%JG_DIR%/jev-guard" --antigravity-hook`}, doctorOK, exe},
+			map[string]interface{}{"command": `"%JG_DIR%/jev-guard" --antigravity-hook`}, doctorOK, ""},
 		{"antigravity quoted path", "antigravity", false,
 			map[string]interface{}{"command": `"` + exe + `" --antigravity-hook`}, doctorOK, exe},
 		{"antigravity plain path", "antigravity", false,
