@@ -145,8 +145,11 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 	return c.parseResponseBody(io.LimitReader(resp.Body, maxResponseBytes), call.UserIntent != "", pathVerified)
 }
 
-// maxFileChangeRequestBytes is a conservative byte budget for Write/Edit.
-// Jev's default 32k per-question token limit also includes provider framing.
+// maxFileChangeRequestBytes is a deliberately conservative byte budget for
+// Write/Edit, measured on the encoded request. Jev's default limit is 32k
+// tokens per question including provider framing; bytes undercount tokens'
+// capacity, so some bodies that would fit get a fail-safe ASK instead of a
+// doomed slow timeout. Raise it only after calibrating against a real 400.
 const maxFileChangeRequestBytes = 30 << 10
 
 // maxResponseBytes bounds the judge's HTTP 200 body.
@@ -252,7 +255,15 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall, pathVerified
 		"questions": questions,
 	}
 
-	return json.Marshal(body)
+	// Leave <, > and & unescaped: HTML escaping turns each into six bytes and
+	// would push markup-heavy Write/Edit bodies over the encoded-size budget.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(body); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // builtInExecutionTools are the built-in shell/execution tools whose free-text
