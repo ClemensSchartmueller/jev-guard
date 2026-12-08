@@ -75,6 +75,12 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		fmt.Fprintf(r.Stderr, "Error: resolve jev-guard executable: %v\n", err)
 		return ActionHandled, 1
 	}
+	// The npm launcher runs init from a private copy beneath the install
+	// directory. Hooks must keep using the installed path after cleanup.
+	launchDir := filepath.Dir(exe)
+	if os.Getenv("JEV_GUARD_NPM_INIT") == "1" && strings.HasPrefix(filepath.Base(launchDir), ".npm-launch-") {
+		exe = filepath.Join(filepath.Dir(launchDir), filepath.Base(exe))
+	}
 	selected := selectInitAgents(agent, scope, cwd, home)
 	if agent == "" {
 		fmt.Fprintf(r.Stdout, "Detected agents: %s\n", strings.Join(selected, ", "))

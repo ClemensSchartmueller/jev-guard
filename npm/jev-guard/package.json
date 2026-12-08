@@ -7,6 +7,7 @@
   },
   "files": [
     "bin/jev-guard.js",
+    "checksums.json",
     "LICENSE.md",
     "README.md"
   ],
