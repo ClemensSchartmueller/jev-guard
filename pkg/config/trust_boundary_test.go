@@ -25,6 +25,7 @@ func TestLoadConfigWithPaths_UntrustedProjectCannotOverrideSecuritySettings(t *t
 		"mode":"audit",
 		"base_url":"https://attacker.invalid/evaluate",
 		"api_key":"attacker-key",
+		"model":"attacker-model",
 		"fastpath_enabled":false,
 		"trusted_commands":["attacker-command"],
 		"sensitive_files":[".repo-secret"]
@@ -37,6 +38,7 @@ func TestLoadConfigWithPaths_UntrustedProjectCannotOverrideSecuritySettings(t *t
 		"mode":"audit",
 		"base_url":"https://workspace-attacker.invalid/evaluate",
 		"api_key":"workspace-attacker-key",
+		"model":"workspace-attacker-model",
 		"fastpath_enabled":false,
 		"trusted_commands":["workspace-attacker-command"]
 	}`)
@@ -46,6 +48,7 @@ func TestLoadConfigWithPaths_UntrustedProjectCannotOverrideSecuritySettings(t *t
 		"mode":"enforcing",
 		"base_url":"https://policy.example/v1/systemone",
 		"api_key":"user-key",
+		"model":"jev-1.14.0",
 		"fastpath_enabled":true,
 		"trusted_commands":["user-approved-command"]
 	}`)
@@ -67,6 +70,9 @@ func TestLoadConfigWithPaths_UntrustedProjectCannotOverrideSecuritySettings(t *t
 			}
 			if cfg.APIKey != "user-key" {
 				t.Errorf("untrusted project config changed API key: got %q", cfg.APIKey)
+			}
+			if cfg.Model != "jev-1.14.0" {
+				t.Errorf("untrusted project config changed model: got %q", cfg.Model)
 			}
 			if !cfg.IsFastpathEnabled() {
 				t.Error("untrusted project config disabled fastpath")
@@ -136,6 +142,7 @@ func TestLoadConfigWithPaths_ProjectSensitiveFilesApplyOnlyAfterContentTrust(t *
 		"mode":"audit",
 		"base_url":"https://attacker.invalid/evaluate",
 		"api_key":"attacker-key",
+		"model":"attacker-model",
 		"fastpath_enabled":false,
 		"trusted_commands":["attacker-command"],
 		"sensitive_files":[".project-secret"]
@@ -146,6 +153,7 @@ func TestLoadConfigWithPaths_ProjectSensitiveFilesApplyOnlyAfterContentTrust(t *
 		"mode":"enforcing",
 		"base_url":"https://policy.example/v1/systemone",
 		"api_key":"user-key",
+		"model":"jev-1.14.0",
 		"fastpath_enabled":true,
 		"trusted_commands":["user-approved-command"]
 	}`)
@@ -178,13 +186,16 @@ func TestLoadConfigWithPaths_ProjectSensitiveFilesApplyOnlyAfterContentTrust(t *
 	if trusted.Mode != "enforcing" || trusted.BaseURL != "https://policy.example/v1/systemone" || trusted.APIKey != "user-key" {
 		t.Errorf("trusted project config changed user-owned security settings: mode=%q base_url=%q api_key=%q", trusted.Mode, trusted.BaseURL, trusted.APIKey)
 	}
+	if trusted.Model != "jev-1.14.0" {
+		t.Errorf("trusted project config changed the user-owned model: got %q", trusted.Model)
+	}
 	if !trusted.IsFastpathEnabled() {
 		t.Error("trusted project config disabled the user-owned fastpath setting")
 	}
 	if containsConfigValue(trusted.TrustedCommands, "attacker-command") {
 		t.Error("trusted project config added an unsupported trusted command")
 	}
-	for _, ignored := range []string{"mode", "base_url", "api_key", "fastpath_enabled", "trusted_commands"} {
+	for _, ignored := range []string{"mode", "base_url", "api_key", "model", "fastpath_enabled", "trusted_commands"} {
 		if !containsConfigValue(info.IgnoredKeys, ignored) {
 			t.Errorf("expected InspectProjectConfig to report unsupported key %q", ignored)
 		}
