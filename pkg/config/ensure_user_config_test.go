@@ -64,7 +64,7 @@ func TestEnsureUserConfigConcurrentFirstLaunch(t *testing.T) {
 			t.Fatalf("concurrent launch failed: %v", err)
 		}
 	}
-	if err := validateExistingUserConfig(path); err != nil {
+	if _, err := readValidatedUserConfig(path); err != nil {
 		t.Fatalf("concurrent launch left invalid config: %v", err)
 	}
 }

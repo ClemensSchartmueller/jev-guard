@@ -17,35 +17,13 @@ var (
 
 // ParsePayload inspects raw JSON and normalizes it into a unified tool call representation.
 func ParsePayload(raw []byte) (*NormalizedToolCall, error) {
-	clean := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
-	if len(strings.TrimSpace(string(clean))) == 0 {
-		return nil, ErrEmptyPayload
-	}
-
-	var root map[string]interface{}
-	if err := json.Unmarshal(clean, &root); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
-	}
-
-	if _, ok := root["toolCall"]; ok {
-		return parseAntigravityPayload(clean)
-	}
-
-	if _, ok := root["tool_name"]; ok {
-		return parseClaudePayload(clean)
-	}
-
-	return nil, ErrUnknownPayload
+	call, _, err := ParseHookPayload(raw, false)
+	return call, err
 }
 
-func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
-	var payload AntigravityPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
-	}
-
+func normalizeAntigravityPayload(payload *AntigravityPayload) *NormalizedToolCall {
 	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
-	cwd := resolveAntigravityCwd(&payload)
+	cwd := resolveAntigravityCwd(payload)
 
 	return &NormalizedToolCall{
 		Harness:        HarnessAntigravity,
@@ -59,7 +37,7 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 		TurnID:         payload.InvocationNum,
 		TranscriptPath: payload.TranscriptPath,
 		ModelName:      payload.ModelName,
-	}, nil
+	}
 }
 
 func resolveAntigravityCwd(payload *AntigravityPayload) string {
@@ -75,14 +53,9 @@ func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	return ""
 }
 
-func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
-	var payload ClaudePayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
-	}
-
+func normalizeClaudePayload(payload *ClaudePayload) *NormalizedToolCall {
 	cmd, target := extractCommandAndTarget(payload.ToolInput)
-	cwd := resolveClaudeCwd(&payload)
+	cwd := resolveClaudeCwd(payload)
 
 	sid := payload.SessionID
 	if sid == "" && payload.ToolInput != nil {
@@ -112,7 +85,7 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 		RawArgs:        payload.ToolInput,
 		SessionID:      sid,
 		HookEvent:      payload.HookEvent,
-	}, nil
+	}
 }
 
 // ParseIngestPayload parses prompt-bearing hook payloads or explicit ingest JSON.

@@ -120,12 +120,12 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 	if hookHasBackslash(command) {
 		targets = append(targets, hookCommandTargetsMode(hookPowerShellPaths(command), dirs, reader, depth, inheritedGlob, powerShell, strictPOSIX)...)
 	}
-	plainGlob := inheritedGlob || hookDotglob(command) || strings.Contains(command, "GLOBIGNORE")
+	plainGlob := inheritedGlob || hookDotglob(command, reader.evaluation) || strings.Contains(command, "GLOBIGNORE")
 	command = readHeredocBodies(command, func(body string, quoted bool, header string) {
 		shell := false
 		interpreter := false
 		for _, segment := range hookSegments(header) {
-			w := hookUnwrap(posixWords(segment), reader)
+			w := hookUnwrap(reader.evaluation.lex(segment, lexPOSIX).words, reader)
 			if len(w) > 0 && shellPrograms[programName(w[0])] {
 				shell = true
 			}
@@ -181,43 +181,47 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 		successful := end+1 < len(command) && command[end:end+2] == "&&"
 		offset = end + 1
 		// Expose redirection operators without touching operators inside quoted scripts.
-		var spaced strings.Builder
-		var quote byte
-		for i := 0; i < len(segment); i++ {
-			c := segment[i]
-			if c == '\\' && i+1 < len(segment) {
-				spaced.WriteByte(c)
-				i++
-				spaced.WriteByte(segment[i])
-				continue
-			}
-			if quote != 0 {
-				spaced.WriteByte(c)
-				if c == quote {
-					quote = 0
+		text := segment
+		if strings.ContainsAny(segment, "<>") {
+			var spaced strings.Builder
+			var quote byte
+			for i := 0; i < len(segment); i++ {
+				c := segment[i]
+				if c == '\\' && i+1 < len(segment) {
+					spaced.WriteByte(c)
+					i++
+					spaced.WriteByte(segment[i])
+					continue
 				}
-				continue
-			}
-			if c == '\'' || c == '"' {
-				quote = c
-			}
-			if c == '&' && i+1 < len(segment) && segment[i+1] == '>' {
-				continue
-			}
-			if c == '>' || c == '<' {
-				spaced.WriteByte(' ')
-				spaced.WriteByte(c)
-				if c == '>' {
-					for i+1 < len(segment) && strings.ContainsRune(">|&", rune(segment[i+1])) {
-						i++
+				if quote != 0 {
+					spaced.WriteByte(c)
+					if c == quote {
+						quote = 0
 					}
+					continue
 				}
-				spaced.WriteByte(' ')
-			} else {
-				spaced.WriteByte(c)
+				if c == '\'' || c == '"' {
+					quote = c
+				}
+				if c == '&' && i+1 < len(segment) && segment[i+1] == '>' {
+					continue
+				}
+				if c == '>' || c == '<' {
+					spaced.WriteByte(' ')
+					spaced.WriteByte(c)
+					if c == '>' {
+						for i+1 < len(segment) && strings.ContainsRune(">|&", rune(segment[i+1])) {
+							i++
+						}
+					}
+					spaced.WriteByte(' ')
+				} else {
+					spaced.WriteByte(c)
+				}
 			}
+			text = spaced.String()
 		}
-		words := posixWords(spaced.String())
+		words := reader.evaluation.lex(text, lexPOSIX).words
 		posix := words
 		nestedWindows := powerShell || hookHasBackslash(segment)
 		for _, w := range words {
@@ -228,9 +232,9 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 		}
 		windows := nestedWindows && !strictPOSIX
 		if windows {
-			words, _, _ = powerShellRead(spaced.String(), false)
+			words = reader.evaluation.lex(text, lexPowerShell).words
 			if len(words) > 0 && programName(words[0]) == "cmd" {
-				words, _ = cmdRead(spaced.String())
+				words = reader.evaluation.lex(text, lexCmd).words
 			}
 		}
 
