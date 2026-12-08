@@ -7,6 +7,8 @@
 - Project scope: `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`.
 - User scope (`--scope user`): `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`.
 
+In project scope, `init` refuses to write when `.claude`, `.codex`, or `.agents` in the current directory is a symbolic link, junction, or file instead of a real directory. User-scope directories may be symlinks (for example, from a dotfile manager). A new settings file is created with mode `0600`. When `init` rewrites an existing one, it keeps the owner's read and write bits and drops any group or other write and execute bits (`(mode & 0644) | 0600`).
+
 Contents:
 
 - [Claude Code](#claude-code-claudesettingsjson)
