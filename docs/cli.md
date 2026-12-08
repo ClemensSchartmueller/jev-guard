@@ -78,7 +78,7 @@ ASK: Access to sensitive file or credential pattern: .env (source: fastpath_sens
 - `--cmd CMD` simulates a Claude Code `Bash` call.
 - `--tool NAME --target PATH` simulates any other tool in a Claude Code-shaped payload, passing the target under the tool's canonical path argument (`TargetFile` for `write_to_file`/`replace_file_content`, `AbsolutePath` for `view_file`, `notebook_path` for `NotebookEdit`, `path` for Glob/Grep/LS, otherwise `file_path`).
 - `--payload FILE` uses a raw hook JSON payload of any harness. Use it to reproduce an exact Antigravity or Codex call.
-- `--cwd DIR` sets the working directory (default: current directory).
+- `--cwd DIR` sets the working directory (default: current directory for synthesized calls). With `--payload`, it supplies the harness working directory. Any declared workspace roots still apply.
 - `--intent TEXT` simulates the user's prompt for intent-aware decisions, for example `--cmd "rm -rf build" --intent "Delete the build folder"`. It sets the intent exactly as the hook does, so the fast path defers intent-covered sensitive access to TypeSafe. A stop/cancel prompt (such as `--intent stop`) reproduces the hook's aborted-session hold. It is ignored when `context_awareness_enabled` is false (reported in `--explain` and `--json` as `intent_applied: false`). The session cache is never read or written and the Antigravity transcript is never read, so a cached intent, an abort, or a live conversation never affects `eval`, even with a `--payload` that has a `transcriptPath`. `--explain` and `--json` report `antigravity_transcript_intent`, and with it on, `eval` applies the transcript guard as the hook does.
 - `--offline` skips the TypeSafe network call. If the fast path has no verdict, the result says the call "would be sent to TypeSafe".
 - `--explain` prints the user config and applied trusted project config paths, mode and rule sources, normalized tool call, anti-tampering result, boundary result, fast path result, TypeSafe judgments, final decision, harness-specific output, and the exit code the hook would return.
@@ -100,9 +100,10 @@ Flags take values as `--flag value` or `--flag=value`. Boolean flags accept expl
 
 | `boundary_status` | Meaning | `boundary_contained` |
 | :--- | :--- | :--- |
-| `contained` | The target resolved inside the workspace. | `true` |
-| `escaped` | The target is outside the workspace or could not be resolved. | `false` |
-| `no_target` | The call has no target path (such as a shell command); treated as contained, as in the hook. | `true` |
+| `contained` | The call passed the workspace check for its targets, including additional path arguments and patch targets. | `true` |
+| `escaped` | A target or working directory is outside the workspace or could not be verified. | `false` |
+| `no_workspace_root` | The call requires a workspace root and the harness did not supply one. | `false` |
+| `no_target` | There are no targets to check and the call passed the workspace check. | `true` |
 | `skipped` | The boundary stage did not run, either because a stop/cancel `--intent` held the call as an aborted session or because anti-tampering denied it (`tampering_denied: true`). | `null` |
 
 Use `boundary_status` to tell a skipped check from an uncontained target. `boundary_contained` is kept for compatibility and is `null` only when the stage was skipped.

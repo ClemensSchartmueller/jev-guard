@@ -1,9 +1,104 @@
 package harness
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // patchFileMarkers are the apply_patch headers that name a file. Each is followed by the path.
 var patchFileMarkers = []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "}
+
+var shellPatchName = regexp.MustCompile(`\bapply_patch\b`)
+var patchDelimiter = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+func toolPatchTargets(tool string, args map[string]interface{}, command string) ([]string, bool) {
+	if strings.EqualFold(tool, "apply_patch") {
+		var targets []string
+		for _, text := range []string{command, stringArg(args, "input"), stringArg(args, "patch")} {
+			if hasPatchBegin(text) {
+				targets = append(targets, PatchFileTargets(text)...)
+			}
+		}
+		return targets, false
+	}
+	if !shellPatchName.MatchString(command) && !strings.Contains(command, "*** Begin Patch") {
+		return nil, false
+	}
+	body, ok := bareShellPatch(command)
+	if !ok || !hasPatchBegin(body) {
+		return nil, true
+	}
+	targets := PatchFileTargets(body)
+	return targets, len(targets) == 0
+}
+
+func stringArg(args map[string]interface{}, key string) string {
+	value, _ := args[key].(string)
+	return value
+}
+
+// bareShellPatch only accepts a patch whose literal body is fed directly to
+// apply_patch by the shell, so its relative paths start at the call's workdir.
+func bareShellPatch(command string) (string, bool) {
+	suffix, ok := strings.CutPrefix(strings.TrimLeft(command, " \t\n"), "apply_patch")
+	if !ok || suffix == "" {
+		return "", false
+	}
+	arg := strings.TrimLeft(suffix, " \t")
+	if delimiter, ok := strings.CutPrefix(arg, "<<"); ok {
+		return heredocPatch(delimiter)
+	}
+	if arg == suffix {
+		return "", false
+	}
+	arg = strings.TrimRight(arg, " \t\n")
+	if len(arg) < 2 || arg[0] != arg[len(arg)-1] {
+		return "", false
+	}
+	body := arg[1 : len(arg)-1]
+	switch arg[0] {
+	case '\'':
+		// joinArgv writes an embedded apostrophe as a double-quoted word
+		// fragment between two single-quoted fragments.
+		parts := strings.Split(body, `'"'"'`)
+		for _, part := range parts {
+			if strings.ContainsRune(part, '\'') {
+				return "", false
+			}
+		}
+		return strings.Join(parts, "'"), true
+	case '"':
+		return body, !strings.ContainsAny(body, "\"$`\\")
+	default:
+		return "", false
+	}
+}
+
+func heredocPatch(text string) (string, bool) {
+	head, rest, ok := strings.Cut(text, "\n")
+	if !ok {
+		return "", false
+	}
+	delimiter := strings.Trim(head, " \t")
+	quoted := len(delimiter) >= 2 && (delimiter[0] == '\'' || delimiter[0] == '"') && delimiter[0] == delimiter[len(delimiter)-1]
+	if quoted {
+		delimiter = delimiter[1 : len(delimiter)-1]
+	}
+	if !patchDelimiter.MatchString(delimiter) {
+		return "", false
+	}
+	body := rest
+	for rest != "" {
+		line, tail, _ := strings.Cut(rest, "\n")
+		if line == delimiter {
+			body = body[:len(body)-len(rest)]
+			return body, strings.Trim(tail, " \t\n") == "" &&
+				(quoted || !strings.ContainsAny(body, "$`\\"))
+		}
+		rest = tail
+	}
+	return "", false
+}
 
 // PatchFileTargets returns the paths an apply_patch body names, read the way Codex's patch
 // parser reads them: lines split on "\n" with a trailing "\r" dropped, surrounding whitespace

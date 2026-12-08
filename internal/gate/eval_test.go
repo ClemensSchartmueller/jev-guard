@@ -223,6 +223,42 @@ func TestEvalExplainShowsStages(t *testing.T) {
 	}
 }
 
+func TestEvalPayloadBoundaryDetails(t *testing.T) {
+	e := newEvalEnv(t, "")
+	ws := e.workspace()
+	for _, tc := range []struct {
+		name        string
+		payload     string
+		override    bool
+		status      string
+		contained   bool
+		explanation string
+	}{
+		{"missing root", `{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`, false, "no_workspace_root", false, "no workspace root reported by the harness"},
+		{"working directory override", `{"toolCall":{"name":"view_file","args":{"AbsolutePath":` + jsonString(filepath.Join(ws, "notes.txt")) + `}}}`, true, "contained", true, "target is inside the workspace"},
+		{"contained extra targets", `{"tool_name":"move_file","tool_input":{"path":["notes.txt","other.txt"]}}`, true, "contained", true, "all targets are inside the workspace"},
+		{"escaped extra target", `{"tool_name":"move_file","tool_input":{"path":["../notes.txt"]}}`, true, "escaped", false, "a target or the working directory is OUTSIDE the workspace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(e.root, "payload.json")
+			if err := os.WriteFile(path, []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--payload", path, "--offline"}
+			if tc.override {
+				args = append(args, "--cwd", ws)
+			}
+			rep := e.report(args...)
+			if rep.BoundaryStatus != tc.status || rep.Contained == nil || *rep.Contained != tc.contained {
+				t.Errorf("boundary status = %q, boundary contained = %v, want %q and %t", rep.BoundaryStatus, rep.Contained, tc.status, tc.contained)
+			}
+			if out := e.mustRun(append(args, "--explain")...); !strings.Contains(out, tc.explanation) {
+				t.Errorf("boundary explanation missing %q in:\n%s", tc.explanation, out)
+			}
+		})
+	}
+}
+
 func TestExplainCommandRejectsOutputFlags(t *testing.T) {
 	e := newEvalEnv(t, "")
 	for _, flag := range []string{"--json", "--explain", "--explain=false"} {

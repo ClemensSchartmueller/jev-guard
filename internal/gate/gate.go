@@ -446,18 +446,10 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	return trace
 }
 
-// isNetworkURL reports whether target has a URL scheme other than file://.
-func isNetworkURL(target string) bool {
-	// Surrounding whitespace makes the target unverifiable (fastpath.LocalTargetPaths), never a
-	// URL that skips the boundary check.
-	if target != strings.TrimSpace(target) {
+func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
+	if call.PatchTargetsUnverified {
 		return false
 	}
-	lower := strings.ToLower(target)
-	return strings.Contains(lower, "://") && !strings.HasPrefix(lower, "file://")
-}
-
-func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
 		return false
 	}
@@ -476,7 +468,7 @@ func targetContained(call *harness.NormalizedToolCall, target string, checker fa
 	// and would turn every WebFetch into a boundary escape. Only outbound tools get this:
 	// any other tool's "x://../.." target is still resolved, because the OS reads it as a
 	// relative path.
-	if policy.IsOutboundTool(call.ToolName) && isNetworkURL(target) {
+	if fastpath.IsNetworkTarget(call.ToolName, target) {
 		return true
 	}
 	if checker == nil {

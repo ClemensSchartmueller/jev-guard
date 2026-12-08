@@ -5,7 +5,14 @@ import (
 	"strings"
 
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/policy"
 )
+
+// IsNetworkTarget reports whether an outbound-only tool names a network URL.
+// Surrounding whitespace leaves the target unverifiable.
+func IsNetworkTarget(tool, target string) bool {
+	return policy.IsOutboundTool(tool) && target == strings.TrimSpace(target) && isURL(target)
+}
 
 // unverifiableTargetReason is reported when a tool target cannot be tied to the one path the
 // tool will open, so no local check can vouch for it.
