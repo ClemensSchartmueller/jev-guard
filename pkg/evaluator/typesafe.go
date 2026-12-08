@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"jev-guard/pkg/config"
@@ -122,13 +122,15 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("http request to typesafe api failed: %w", err)
+		return nil, fmt.Errorf("http request to typesafe api failed: %s", transportFailure(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		// The body is untrusted upstream text; reporting it would carry it into
 		// verdict reasons, stderr, and audit logs. Only the status code is kept.
+		// A bounded drain lets the connection be reused without retaining it.
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
 		return nil, fmt.Errorf("%w: status %d", ErrAPIFailure, resp.StatusCode)
 	}
 
@@ -139,6 +141,29 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 
 // maxResponseBytes bounds the judge's HTTP 200 body.
 const maxResponseBytes = 1 << 20
+
+// maxDrainBytes bounds how much of a non-200 body is discarded so the
+// keep-alive connection can be reused; larger bodies just close it.
+const maxDrainBytes = 4 << 10
+
+// transportFailure returns a fixed diagnostic for an http.Client.Do error.
+// net/http builds some of these errors from response bytes (redirect Location
+// values, malformed header lines, TLS peer details), so the error text itself
+// is never reported. Only local causes are distinguished.
+func transportFailure(err error) string {
+	var netErr net.Error
+	var opErr *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "request timed out"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "connection failed"
+	default:
+		return "request failed"
+	}
+}
 
 var destructiveCriteria = []string{
 	"Read-only inspection or trivial non-destructive query",
@@ -207,12 +232,16 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 }
 
 // builtInExecutionTools are the built-in shell/execution tools whose free-text
-// narrative arguments are withheld from the judge.
-var builtInExecutionTools = map[string]bool{
-	"Bash":         true,
-	"PowerShell":   true,
-	"exec_command": true,
-	"run_command":  true,
+// narrative arguments are withheld from the judge. Names match case-insensitively.
+var builtInExecutionTools = []string{"Bash", "PowerShell", "exec_command", "run_command"}
+
+func isBuiltInExecutionTool(name string) bool {
+	for _, tool := range builtInExecutionTools {
+		if strings.EqualFold(name, tool) {
+			return true
+		}
+	}
+	return false
 }
 
 // narrativeArgs are agent-written explanations that do not affect what runs.
@@ -220,17 +249,38 @@ var builtInExecutionTools = map[string]bool{
 var narrativeArgs = []string{"description", "justification"}
 
 // judgedRawArgs returns the raw arguments to send to the judge. For built-in
-// execution tools it is a copy without narrativeArgs; the caller's map is never
-// modified. Other tools, including MCP tools, are sent unchanged.
+// execution tools it is a deep copy without narrativeArgs, so it never aliases
+// the caller's data. Other tools, including MCP tools, are sent unchanged.
 func judgedRawArgs(call *harness.NormalizedToolCall) map[string]interface{} {
-	if call.RawArgs == nil || !builtInExecutionTools[call.ToolName] {
+	if call.RawArgs == nil || !isBuiltInExecutionTool(call.ToolName) {
 		return call.RawArgs
 	}
-	args := maps.Clone(call.RawArgs)
+	args := deepCloneJSON(call.RawArgs).(map[string]interface{})
 	for _, key := range narrativeArgs {
 		delete(args, key)
 	}
 	return args
+}
+
+// deepCloneJSON copies the maps and slices of a decoded JSON value; scalars are
+// immutable and shared.
+func deepCloneJSON(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k, e := range v {
+			out[k] = deepCloneJSON(e)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, e := range v {
+			out[i] = deepCloneJSON(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 type apiResponse struct {
@@ -277,7 +327,8 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 	var resp apiResponse
 	decoder := json.NewDecoder(reader)
 	if err := decoder.Decode(&resp); err != nil {
-		return nil, fmt.Errorf("%w: failed to decode response: %v", ErrAPIFailure, err)
+		// The decoder error quotes response bytes; report a fixed diagnostic.
+		return nil, fmt.Errorf("%w: failed to decode response", ErrAPIFailure)
 	}
 	if err := decoder.Decode(new(interface{})); err != io.EOF {
 		return nil, fmt.Errorf("%w: trailing response data", ErrAPIFailure)
