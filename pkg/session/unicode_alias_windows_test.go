@@ -1,7 +1,7 @@
 //go:build windows
 
 // Review of PR #79: a valid path over 32,767 UTF-8 bytes, far under Windows' limit of 32,767
-// UTF-16 units, ending in a directory alias of JEV_GUARD_HOME, must be recognised. This
+// UTF-16 units, ending in a directory alias of the jev-guard directory, must be recognised. This
 // package's TestMain isolates the profile. Requires Windows symlink privileges.
 package session
 
