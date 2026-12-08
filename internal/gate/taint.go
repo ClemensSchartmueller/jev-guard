@@ -188,15 +188,23 @@ func touchesExecutionSensitivePath(call *harness.NormalizedToolCall) bool {
 
 // pathScope resolves paths for the execution-sensitive check: relative paths
 // against the call's cwd, then symlinks. The whole resolved path is checked,
-// so every sensitive ancestor counts, including one above a declared or
-// discovered workspace root (a root inside .claude/hooks hides nothing). The
-// one exception is a Git worktree directly under .claude/worktrees (Claude
-// Code's isolated worktrees): when that is the innermost workspace root
-// containing the path, its .claude/worktrees/<name> container is skipped and
-// only the path inside the worktree and the path above .claude are checked.
+// so every sensitive ancestor counts, including one above a declared workspace
+// root or the cwd (a root inside .claude/hooks hides nothing). The one
+// exception is a Git worktree directly under .claude/worktrees (Claude Code's
+// isolated worktrees): when the innermost workspace root containing the path
+// is that worktree or lies inside it, the worktree's .claude/worktrees/<name>
+// container is skipped and only the path inside the worktree and the path
+// above .claude are checked. Paths outside every root get no exemption, so a
+// cwd below the worktree root does not widen it to the rest of the worktree.
 type pathScope struct {
 	cwd   string
-	roots []string
+	roots []scopeRoot
+}
+
+// scopeRoot is a canonical workspace root and the Claude Code worktree that
+// contains it, or "" when it is not inside one.
+type scopeRoot struct {
+	path, worktree string
 }
 
 func newPathScope(call *harness.NormalizedToolCall) pathScope {
@@ -205,19 +213,26 @@ func newPathScope(call *harness.NormalizedToolCall) pathScope {
 		cwd, _ = os.Getwd()
 	}
 	scope := pathScope{cwd: cwd}
-	for _, root := range call.WorkspaceRoots {
-		if canon, err := boundary.CanonicalizePath(root); err == nil && canon != "" {
-			scope.roots = append(scope.roots, canon)
-		}
+	roots := call.WorkspaceRoots
+	if len(roots) == 0 && cwd != "" {
+		// As in the boundary resolver, discovery stops at the cwd.
+		roots = []string{cwd}
 	}
-	if len(scope.roots) == 0 && cwd != "" {
-		if canonCwd, err := boundary.CanonicalizePath(cwd); err == nil {
-			if root := boundary.FindGitRoot(canonCwd); root != "" {
-				scope.roots = append(scope.roots, root)
-			}
+	for _, root := range roots {
+		if canon, err := boundary.CanonicalizePath(root); err == nil && canon != "" {
+			scope.roots = append(scope.roots, scopeRoot{path: canon, worktree: enclosingClaudeWorktree(canon)})
 		}
 	}
 	return scope
+}
+
+// enclosingClaudeWorktree returns the Git root at or above dir when it is a
+// Claude Code worktree (see isClaudeWorktree), or "".
+func enclosingClaudeWorktree(dir string) string {
+	if root := boundary.FindGitRoot(dir); root != "" && isClaudeWorktree(root) {
+		return root
+	}
+	return ""
 }
 
 func (s pathScope) isExecutionSensitive(p string) bool {
@@ -241,18 +256,18 @@ func (s pathScope) isExecutionSensitive(p string) bool {
 	if resolved == "" {
 		return false
 	}
-	root := ""
+	var root scopeRoot
 	for _, r := range s.roots {
-		if boundary.IsSubPath(r, resolved) && len(r) > len(root) {
+		if boundary.IsSubPath(r.path, resolved) && len(r.path) > len(root.path) {
 			root = r
 		}
 	}
-	if root != "" && isClaudeWorktree(root) {
-		rel, err := filepath.Rel(root, resolved)
+	if root.worktree != "" {
+		rel, err := filepath.Rel(root.worktree, resolved)
 		if err != nil {
 			return true
 		}
-		container := filepath.Dir(filepath.Dir(filepath.Dir(root)))
+		container := filepath.Dir(filepath.Dir(filepath.Dir(root.worktree)))
 		return isExecutionSensitivePath(container) || isExecutionSensitivePath(rel)
 	}
 	return isExecutionSensitivePath(resolved)
