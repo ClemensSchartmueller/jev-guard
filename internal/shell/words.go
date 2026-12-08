@@ -361,8 +361,30 @@ func interpreterName(name string) string {
 // where quote characters are data and substitutions still execute. Inside double quotes a
 // single quote is an ordinary character, and substitutions still run. Inside a $(...) span,
 // quoted parentheses do not end the span.
+//
+// Bash reads $'...' with backslash escapes, so an escaped quote does not end it, while
+// other shells (PowerShell) read the same text as $ and an ordinary single-quoted string.
+// The text is scanned both ways and the spans are combined, so either reading can only
+// add spans.
 func CommandSubstitutions(s string, heredoc ...bool) []string {
 	inHeredoc := len(heredoc) > 0 && heredoc[0]
+	spans := commandSubstitutions(s, inHeredoc, false)
+	if strings.Contains(s, "$'") {
+		seen := make(map[string]bool, len(spans))
+		for _, span := range spans {
+			seen[span] = true
+		}
+		for _, span := range commandSubstitutions(s, inHeredoc, true) {
+			if !seen[span] {
+				seen[span] = true
+				spans = append(spans, span)
+			}
+		}
+	}
+	return spans
+}
+
+func commandSubstitutions(s string, inHeredoc, ansiC bool) []string {
 	var spans []string
 	depth, start := 0, 0
 	double := false // at depth 0: inside a double-quoted string
@@ -400,6 +422,12 @@ func CommandSubstitutions(s string, heredoc ...bool) []string {
 			}
 			spans = append(spans, s[i+1:end])
 			i = end
+		case ansiC && c == '$' && i+1 < len(s) && s[i+1] == '\'' && (depth > 0 || !double && !inHeredoc):
+			for i += 2; i < len(s) && s[i] != '\''; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
 		case c == '$' && i+1 < len(s) && s[i+1] == '(':
 			if depth == 0 {
 				start = i + 2
