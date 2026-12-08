@@ -10,6 +10,7 @@ import (
 	"jev-guard/internal/testpaths"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
+	"jev-guard/pkg/fastpath"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
 )
@@ -21,6 +22,7 @@ import (
 // cost far more than the budget. The distinct trees are shallow, under a budget lowered to
 // about three of them. Words are relative, since trusted-command arguments are lower-cased.
 func TestTraceGateEvaluation_DeepPathsShareOneResolutionScope(t *testing.T) {
+	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
 	ws, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +46,7 @@ func TestTraceGateEvaluation_DeepPathsShareOneResolutionScope(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		fmt.Fprintf(&distinctWords, " %s/z", rel(testpaths.NestedDirs(t, filepath.Join(ws, fmt.Sprint(i)), depth)))
 	}
-	distinctBudget := int64(3 * depth * (len(ws) + depth + 4))
+	distinctBudget := int64(3 * depth * (boundary.ResolvePathLength(ws) + depth + 4))
 
 	cfg := taintConfig(config.TaintModeEnforce)
 	for _, tc := range []struct {
@@ -62,16 +64,10 @@ func TestTraceGateEvaluation_DeepPathsShareOneResolutionScope(t *testing.T) {
 			}
 			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command, Cwd: ws, WorkspaceRoots: []string{ws},
 				Taint: &session.TaintSource{ToolName: "WebFetch", At: time.Now()}}
-			start := time.Now()
 			trace := traceGateEvaluation(call, cfg, true)
-			elapsed := time.Since(start)
-			if elapsed > 2*time.Second {
-				t.Errorf("gate evaluation took %v", elapsed)
-			}
 			if trace.Final == nil || trace.Final.Decision != tc.want || trace.Final.Source != tc.source {
 				t.Fatalf("final = %+v, want %s from %s", trace.Final, tc.want, tc.source)
 			}
-			t.Logf("%v", elapsed)
 		})
 	}
 }

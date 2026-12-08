@@ -11,6 +11,7 @@ import (
 var (
 	lockTimeout = 2 * time.Second
 	lockPoll    = 5 * time.Millisecond
+	lockNow     = time.Now
 	lockSleep   = time.Sleep
 
 	// lockTouchInterval is how stale a lock file's modification time may get
@@ -93,7 +94,7 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 		}
 		step = func() bool { return true }
 	}
-	deadline := time.Now().Add(lockTimeout)
+	deadline := lockNow().Add(lockTimeout)
 	for {
 		if !step() {
 			return nil, nil
@@ -133,7 +134,7 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 		} else if !wait {
 			return nil, nil
 		}
-		if !time.Now().Before(deadline) {
+		if !lockNow().Before(deadline) {
 			return nil, fmt.Errorf("%w after %s waiting for session lock %s", ErrLockTimeout, lockTimeout, path)
 		}
 		lockSleep(lockPoll)
