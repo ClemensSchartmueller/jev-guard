@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -114,22 +115,29 @@ func TestShellPatchFileTargetsAreChecked(t *testing.T) {
 
 func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
+	t.Chdir(ws)
 	for _, tc := range []struct {
 		name, tool, content string
 		contained           bool
+		codex               bool
 	}{
-		{"PowerShell curly apostrophe", "PowerShell", "author’s note", false},
-		{"unknown shell curly quotes", "exec_command", "example “quote”", false},
-		{"unknown shell backtick", "run_command", "example `code`", false},
-		{"Bash literal quotes", "Bash", "author’s “note”", true},
-		{"Bash literal backtick", "Bash", "example `code`", true},
-		{"plain body", "PowerShell", "example text", true},
+		{"PowerShell curly apostrophe", "PowerShell", "author’s note", false, false},
+		{"unknown shell curly quotes", "exec_command", "example “quote”", false, false},
+		{"unknown shell literal backtick", "run_command", "example `code`", true, false},
+		{"Codex patch with typographic quotes", "Bash", "author’s “note”", false, true},
+		{"Bash literal quotes", "Bash", "author’s “note”", true, false},
+		{"Bash literal backtick", "Bash", "example `code`", true, false},
+		{"plain body", "PowerShell", "example text", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			command := "apply_patch '*** Begin Patch\n*** Add File: notes.txt\n+" + tc.content + "\n*** End Patch'"
-			_, trace := gateDecisionForPayload(t, map[string]interface{}{
+			payload := map[string]interface{}{
 				"tool_name": tc.tool, "tool_input": map[string]interface{}{"command": command}, "cwd": ws,
-			})
+			}
+			if tc.codex {
+				payload["turn_id"] = "turn-1"
+			}
+			_, trace := gateDecisionForPayload(t, payload)
 			if trace.Contained != tc.contained {
 				t.Errorf("contained = %t, want %t", trace.Contained, tc.contained)
 			}
@@ -175,6 +183,64 @@ func TestShellPatchCommandPosition(t *testing.T) {
 				t.Errorf("expected ordinary evaluation, got %+v contained=%t", trace.Final, trace.Contained)
 			}
 		})
+	}
+}
+
+func TestPatchScanLimitRequiresApproval(t *testing.T) {
+	ws, _, _ := literalTargetTree(t)
+	command := "#" + strings.Repeat("x", shell.MaxCommandBytes) + "\napply_patch"
+	call, trace := gateDecisionForPayload(t, map[string]interface{}{
+		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": command}, "cwd": ws,
+	})
+	if !call.PatchTargetsUnverified {
+		t.Error("patch targets were treated as verified after the scan reached its limit")
+	}
+	requireDecision(t, "patch over the command limit", trace, harness.DecisionAsk, "")
+}
+
+func TestPatchScanCoversCommandsWithoutMarkers(t *testing.T) {
+	ws, _, _ := literalTargetTree(t)
+	call, trace := gateDecisionForPayload(t, map[string]interface{}{
+		"tool_name": "Bash", "tool_input": map[string]interface{}{
+			"command": "eval eval eval eval eval echo notes",
+		}, "cwd": ws,
+	})
+	if !call.PatchTargetsUnverified {
+		t.Error("nested commands were treated as verified without a complete scan")
+	}
+	requireDecision(t, "nested command over the scan limit", trace, harness.DecisionAsk, "")
+}
+
+func TestNetworkTargetRequiresOneURL(t *testing.T) {
+	ws, _, _ := literalTargetTree(t)
+	link := "https://example.test/notes%20archive"
+	mixed := link + " /workspace/notes.txt"
+	for _, tc := range []struct {
+		name string
+		call map[string]interface{}
+	}{
+		{"outbound tool", map[string]interface{}{
+			"tool_name": "WebFetch", "tool_input": map[string]interface{}{"url": mixed}, "cwd": ws,
+		}},
+		{"nested argument without a workspace", map[string]interface{}{
+			"toolCall": map[string]interface{}{"name": "lookup", "args": map[string]interface{}{
+				"options": map[string]interface{}{"resource": mixed},
+			}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, trace := gateDecisionForPayload(t, tc.call)
+			requireDecision(t, tc.name, trace, harness.DecisionAsk, "fastpath_boundary")
+			if trace.WouldSendToJudge {
+				t.Error("ambiguous URL was referred to the judge")
+			}
+		})
+	}
+	_, trace := gateDecisionForPayload(t, map[string]interface{}{
+		"tool_name": "WebFetch", "tool_input": map[string]interface{}{"url": link}, "cwd": ws,
+	})
+	if !trace.Contained {
+		t.Error("URL with an encoded space was treated as a local path")
 	}
 }
 

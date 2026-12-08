@@ -18,6 +18,11 @@ const (
 	HarnessUnknown     HarnessType = "unknown"
 )
 
+// UsesBash reports whether the harness guarantees Bash for this tool.
+func (h HarnessType) UsesBash(tool string) bool {
+	return h == HarnessClaudeCode && tool == "Bash"
+}
+
 // IsMCPTool reports whether the tool name has the MCP namespace prefix.
 func IsMCPTool(toolName string) bool {
 	return strings.HasPrefix(strings.ToLower(toolName), "mcp__")

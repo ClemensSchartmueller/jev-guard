@@ -86,17 +86,9 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	}
 
 	expected := protocol.Load().(harness.HarnessType)
-	call, post, err := harness.ParseHookPayload(input, expected == harness.HarnessUnknown)
+	call, post, err := harness.ParseGatePayload(input, expected)
 	if err != nil {
 		return failure("Failed to parse tool call payload: " + err.Error())
-	}
-	// The explicit Codex entry point handles missing or unusable turn IDs.
-	// Codex reports the tool's workdir in cwd and sets the hook process
-	// directory to the workspace root.
-	if expected == harness.HarnessCodex && call.Harness == harness.HarnessClaudeCode {
-		call.Harness = harness.HarnessCodex
-		call.BoundaryCwd = ""
-		call.AgentCwd = call.Cwd != ""
 	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")

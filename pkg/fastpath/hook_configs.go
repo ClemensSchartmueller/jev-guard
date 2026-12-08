@@ -57,8 +57,20 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 			commands = append(commands, reader.CommandPayloads(words)...)
 		}
 	}
+	bash := call.Harness.UsesBash(call.ToolName)
+	powerShell := call.Harness == harness.HarnessClaudeCode && strings.EqualFold(call.ToolName, "PowerShell")
+	seenCommands := map[string]bool{}
 	for _, command := range commands {
-		targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, strings.EqualFold(call.ToolName, "PowerShell"), call.ToolName == "Bash")...)
+		if command == "" || seenCommands[command] {
+			continue
+		}
+		seenCommands[command] = true
+		if call.Harness != harness.HarnessClaudeCode {
+			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, false, true)...)
+			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, true, false)...)
+		} else {
+			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, powerShell, bash)...)
+		}
 	}
 	if reader.Incomplete() != "" {
 		return hookConfigLimit()
