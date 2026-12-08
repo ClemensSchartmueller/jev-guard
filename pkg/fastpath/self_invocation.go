@@ -444,7 +444,7 @@ func guardInvocationDecision(words []string, readers ...*shellReader) harness.De
 		for _, ext := range []string{".cmd", ".bat", ".ps1"} {
 			name = strings.TrimSuffix(name, ext)
 		}
-		match := name == "jev-guard"
+		match := name == "jev-guard" || isPublishedGuardName(name)
 		badPattern := strings.Contains(name, "[:") || strings.Contains(name, "[=") || strings.Contains(name, "[.")
 		patterns, _ := expandBraces(name, 64)
 		for _, pattern := range patterns {
@@ -596,4 +596,18 @@ func groupStdin(text string) string {
 		out.WriteByte(text[i])
 	}
 	return out.String()
+}
+
+// isPublishedGuardName reports whether a lowercased program name, with its executable
+// extension removed, is another name the guard binary ships or installs under: a release
+// asset (jev-guard-<os>-<arch>) or the Windows 8.3 short name of any of them (JEV-GU~1).
+func isPublishedGuardName(name string) bool {
+	if strings.HasPrefix(name, "jev-guard-") {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(name, "jev-gu~")
+	if !ok || suffix == "" {
+		return false
+	}
+	return strings.Trim(suffix, "0123456789") == ""
 }
