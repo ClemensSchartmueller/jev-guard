@@ -6,6 +6,7 @@ import (
 	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -278,6 +279,37 @@ func TestSafeSessionFileName(t *testing.T) {
 	got := SafeSessionFileName("session/with/slashes")
 	if strings.Contains(got, "/") || strings.Contains(got, "\\") {
 		t.Errorf("expected slashes to be stripped or hashed, got %s", got)
+	}
+}
+
+// Only lowercase IDs are stored under their own name. Any other ID, including one that
+// differs from another only by letter case, maps to a prefixed hash, so distinct session
+// IDs never share a file on a case-insensitive file system.
+func TestSafeSessionFileNameHashesAllButLowercaseIDs(t *testing.T) {
+	for _, id := range []string{"abc", "my-session_123", "0199a5c2-7b1e-4f3a-9c41-2d6f0e8b5a17"} {
+		if got := SafeSessionFileName(id); got != id+".json" {
+			t.Errorf("SafeSessionFileName(%q) = %q, want %q", id, got, id+".json")
+		}
+	}
+	// SHA-256("Abc") begins 06d90109c8cce34ec0c776950465421e; the name keeps its first 16 bytes.
+	if got := SafeSessionFileName("Abc"); got != "h_06d90109c8cce34ec0c776950465421e.json" {
+		t.Errorf("SafeSessionFileName(%q) = %q", "Abc", got)
+	}
+	hashed := regexp.MustCompile(`^h_[0-9a-f]{32}\.json$`)
+	seen := map[string]string{}
+	for _, id := range []string{"abc", "Abc", "ABC", "aBc", "Session-1", "SESSION-1", "session/with/slashes", "con", "CON", strings.Repeat("a", 65), "h_06d90109c8cce34ec0c776950465421e"} {
+		name := SafeSessionFileName(id)
+		if id != "abc" && !hashed.MatchString(name) && name != id+".json" {
+			t.Errorf("SafeSessionFileName(%q) = %q, want a verbatim lowercase name or h_<32-hex>.json", id, name)
+		}
+		if id != strings.ToLower(id) && !hashed.MatchString(name) {
+			t.Errorf("SafeSessionFileName(%q) = %q; an ID with uppercase letters must be hashed", id, name)
+		}
+		folded := strings.ToLower(name)
+		if other, dup := seen[folded]; dup {
+			t.Errorf("session IDs %q and %q share the file name %q on a case-insensitive file system", other, id, name)
+		}
+		seen[folded] = id
 	}
 }
 
