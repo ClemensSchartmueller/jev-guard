@@ -13,3 +13,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Verification
+
+Run `./scripts/check.sh` before pushing (pins Go from `go.mod`, checks formatting, cross-OS `go vet`, Go tests, and npm launcher tests).
