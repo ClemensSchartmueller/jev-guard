@@ -26,6 +26,10 @@ func checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Ti
 }
 
 func (e *Evaluation) checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Time) *harness.EvaluationResult {
+	if call.ToolName == "apply_patch" {
+		// Codex applies the patch body itself; the files it names are checked as targets.
+		return nil
+	}
 	r := e.reader()
 	r.deadline = deadline
 	var result *harness.EvaluationResult
@@ -440,7 +444,7 @@ func guardInvocationDecision(words []string, readers ...*shellReader) harness.De
 		for _, ext := range []string{".cmd", ".bat", ".ps1"} {
 			name = strings.TrimSuffix(name, ext)
 		}
-		match := name == "jev-guard"
+		match := name == "jev-guard" || isPublishedGuardName(name)
 		badPattern := strings.Contains(name, "[:") || strings.Contains(name, "[=") || strings.Contains(name, "[.")
 		patterns, _ := expandBraces(name, 64)
 		for _, pattern := range patterns {
@@ -592,4 +596,21 @@ func groupStdin(text string) string {
 		out.WriteByte(text[i])
 	}
 	return out.String()
+}
+
+// isPublishedGuardName reports whether a lowercased program name, with its executable
+// extension removed, is another name the guard binary ships or installs under: a release
+// asset (jev-guard-<os>-<arch>, any architecture) or the Windows 8.3 short name of any of
+// them (JEV-GU~1). Other names that merely start with "jev-guard-" are other programs.
+func isPublishedGuardName(name string) bool {
+	if rest, ok := strings.CutPrefix(name, "jev-guard-"); ok {
+		osName, arch, found := strings.Cut(rest, "-")
+		return found && (osName == "linux" || osName == "darwin" || osName == "windows") &&
+			arch != "" && strings.Trim(arch, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
+	}
+	suffix, ok := strings.CutPrefix(name, "jev-gu~")
+	if !ok || suffix == "" {
+		return false
+	}
+	return strings.Trim(suffix, "0123456789") == ""
 }

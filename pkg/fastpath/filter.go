@@ -80,6 +80,14 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		}
 	}
 
+	if call.PatchTargetsUnverified {
+		return &harness.EvaluationResult{
+			Decision:   harness.DecisionAsk,
+			Reason:     "Patch targets cannot be verified at the working directory",
+			Source:     "fastpath_boundary",
+			Confidence: 1.0,
+		}
+	}
 	if hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionAsk,
@@ -206,13 +214,20 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 		return reason, nil
 	}
 
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
+	targets := call.Targets()
+	if len(targets) == 0 {
+		// The command's arguments are still checked against the sensitive patterns.
+		return f.checkSensitiveTarget(call, "", arguments, e)
 	}
-	for _, targetRaw := range targets {
-		if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, e); reason != "" || err != nil {
-			return reason, err
+	for _, target := range targets {
+		paths, ok := LocalTargetPaths(target)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, targetRaw := range paths {
+			if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, e); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil
@@ -572,16 +587,21 @@ func normalizePathSeparators(value string) string {
 // checkBoundaryEscape returns why the target escapes the workspace, or an error wrapping
 // boundary.ErrResolutionLimit when it could not be resolved within the limits.
 func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, error) {
-	if call.TargetPath == "" || isURL(call.TargetPath) {
-		return "", nil
+	if reason, err := f.checkWorkingDirectory(call); reason != "" || err != nil {
+		return reason, err
 	}
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
-	}
-	for _, target := range targets {
-		if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
-			return reason, err
+	for _, raw := range call.Targets() {
+		if isURL(raw) {
+			continue
+		}
+		targets, ok := LocalTargetPaths(raw)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, target := range targets {
+			if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil
@@ -615,12 +635,75 @@ func (f *Filter) resolveBoundaryChecker(call *harness.NormalizedToolCall) Bounda
 	if f.boundaryChecker != nil {
 		return f.boundaryChecker
 	}
+	if resolver := NewCallResolver(call); resolver != nil {
+		return resolver
+	}
+	return nil
+}
 
-	resolver, err := boundary.NewResolver(call.WorkspaceRoots, call.Cwd)
+// NewCallResolver returns the workspace resolver for call, or nil when the harness reported
+// no workspace root. The root comes from the declared roots or from the directory the harness
+// reported (RootBase), never from a working directory the agent chose.
+func NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
+	return (&Evaluation{}).NewCallResolver(call)
+}
+
+// NewCallResolver builds a workspace resolver that shares this invocation's path lookups.
+func (e *Evaluation) NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
+	if call == nil || call.NoWorkspaceRoot {
+		return nil
+	}
+	resolver, err := e.Paths.NewResolver(call.WorkspaceRoots, call.RootBase())
 	if err != nil {
 		return nil
 	}
 	return resolver
+}
+
+// WorkingDirectoryContained reports whether the call's working directory is acceptable: one
+// the agent chose must lie inside the workspace root. Without a root, only calls
+// without a local target, working directory argument or command are contained.
+// A non-nil error wraps boundary.ErrResolutionLimit.
+func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker BoundaryChecker) (bool, error) {
+	if call.NoWorkspaceRoot {
+		if call.AgentCwd || strings.TrimSpace(call.Command) != "" {
+			return false, nil
+		}
+		for _, target := range call.Targets() {
+			if !IsNetworkTarget(call.ToolName, target) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	if !call.AgentCwd {
+		return true, nil
+	}
+	if checker == nil {
+		return false, nil
+	}
+	contained, err := checker.IsPathContained(call.Cwd, call.RootBase())
+	if errors.Is(err, boundary.ErrResolutionLimit) {
+		return false, err
+	}
+	return err == nil && contained, nil
+}
+
+// checkWorkingDirectory returns why the call's working directory is not inside the
+// workspace, or "" when it is (see WorkingDirectoryContained). A call that reports no
+// workspace root is only held when it names a local target or runs a command.
+func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
+	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
+	if err != nil {
+		return "", err
+	}
+	if contained {
+		return "", nil
+	}
+	if call.NoWorkspaceRoot {
+		return "Workspace boundaries cannot be resolved: the harness reported no workspace root", nil
+	}
+	return fmt.Sprintf("Working directory escapes workspace boundaries: %s", call.Cwd), nil
 }
 
 // isTrustedOperation reports whether the call is a trusted read. A non-nil error means a

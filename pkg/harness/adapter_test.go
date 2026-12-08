@@ -214,6 +214,28 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Allow(t *testing.T
 	}
 }
 
+// P-D: an allowed command is approved only as its exact text. A command containing syntax
+// that a permission pattern could read as a wildcard, a group or a second entry, or spanning
+// several lines, gets no override at all.
+func TestFormatResponseForCall_AntigravityPermissionOverridesAreExact(t *testing.T) {
+	for _, command := range []string{
+		"ls *", "cat ?.txt", "ls [ab]", "echo a) command(rm", "echo {a,b}", "ls\nrm x", "ls\n", " ls", "ls ", "ls\tx",
+	} {
+		call := &NormalizedToolCall{Harness: HarnessAntigravity, ToolName: "run_command", Command: command}
+		_, out, err := FormatResponseForCall(call, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed AntigravityDecisionOutput
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed.Decision != "allow" || len(parsed.PermissionOverrides) != 0 {
+			t.Errorf("command %q: got %+v, want allow without permission overrides", command, parsed)
+		}
+	}
+}
+
 func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) {
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
@@ -237,8 +259,9 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) 
 	if parsed.Decision != "force_ask" {
 		t.Errorf("expected decision 'force_ask' for Antigravity ask escalation, got '%s'", parsed.Decision)
 	}
-	if len(parsed.PermissionOverrides) != 1 || parsed.PermissionOverrides[0] != "command(npm test)" {
-		t.Errorf("expected permission override 'command(npm test)', got %v", parsed.PermissionOverrides)
+	// P-D: an approval prompt covers this one call; it must not carry a reusable approval.
+	if len(parsed.PermissionOverrides) != 0 {
+		t.Errorf("expected no permission overrides on an approval prompt, got %v", parsed.PermissionOverrides)
 	}
 }
 
@@ -265,8 +288,8 @@ func TestFormatResponseForCall_AntigravityForceAsk(t *testing.T) {
 	if parsed.Decision != "force_ask" {
 		t.Errorf("expected decision 'force_ask', got '%s'", parsed.Decision)
 	}
-	if len(parsed.PermissionOverrides) != 1 || parsed.PermissionOverrides[0] != "command(git diff .env)" {
-		t.Errorf("expected permission override 'command(git diff .env)', got %v", parsed.PermissionOverrides)
+	if len(parsed.PermissionOverrides) != 0 {
+		t.Errorf("expected no permission overrides on an approval prompt, got %v", parsed.PermissionOverrides)
 	}
 }
 
@@ -359,12 +382,12 @@ func TestFormatResponse_Claude(t *testing.T) {
 		Decision: DecisionForceAsk,
 		Reason:   "Forced prompt escalation",
 	}
-	exitCode, out, err = FormatResponse(HarnessCodex, resForceAsk)
+	exitCode, out, err = FormatResponse(HarnessClaudeCode, resForceAsk)
 	if err != nil {
 		t.Fatalf("unexpected error on force_ask: %v", err)
 	}
 	if exitCode != 2 {
-		t.Errorf("expected exit code 2 for force_ask in Codex, got %d", exitCode)
+		t.Errorf("expected exit code 2 for force_ask in Claude Code, got %d", exitCode)
 	}
 	if string(out) != "Forced prompt escalation" {
 		t.Errorf("expected error message in out, got %s", string(out))
@@ -411,8 +434,9 @@ func TestParsePayload_SessionExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if callClaude.SessionID != "claude-sess-888" {
-		t.Errorf("expected SessionID 'claude-sess-888', got '%s'", callClaude.SessionID)
+	// P-D: tool_input is agent-controlled, so it never names the session.
+	if callClaude.SessionID != "" {
+		t.Errorf("expected no SessionID from tool_input, got '%s'", callClaude.SessionID)
 	}
 }
 
@@ -621,18 +645,93 @@ func TestParsePayload_CodexTurnKey(t *testing.T) {
 	}
 }
 
-func TestFormatResponse_CodexBlockedVerdictsExitTwo(t *testing.T) {
+// requireCodexDeny checks the Codex PreToolUse deny wire format: JSON on
+// stdout with exit 0, so a shell that drops exit code 2 cannot turn a block
+// into an allow.
+func requireCodexDeny(t *testing.T, code int, out []byte, wantReason string) {
+	t.Helper()
+	var reply struct {
+		HookSpecificOutput map[string]string `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(out, &reply); err != nil || code != 0 {
+		t.Fatalf("exit = %d, output = %q, err = %v; want exit 0 with JSON", code, out, err)
+	}
+	got := reply.HookSpecificOutput
+	if got["hookEventName"] != "PreToolUse" || got["permissionDecision"] != "deny" {
+		t.Fatalf("output = %q, want a PreToolUse deny", out)
+	}
+	if strings.TrimSpace(got["permissionDecisionReason"]) == "" {
+		t.Fatalf("output = %q, want a non-empty reason", out)
+	}
+	if wantReason != "" && got["permissionDecisionReason"] != wantReason {
+		t.Fatalf("reason = %q, want %q", got["permissionDecisionReason"], wantReason)
+	}
+}
+
+func TestFormatResponse_CodexBlockedVerdictsDenyWithJSON(t *testing.T) {
 	call := &NormalizedToolCall{Harness: HarnessCodex, TurnKey: "t1"}
 	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
-		code, out, err := FormatResponseForCall(call, EvaluationResult{Decision: d, Reason: "because"})
+		t.Run(string(d), func(t *testing.T) {
+			code, out, err := FormatResponseForCall(call, EvaluationResult{Decision: d, Reason: "because"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCodexDeny(t, code, out, "because")
+		})
+	}
+}
+
+func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
+	for _, reason := range []string{"", "  \n\t"} {
+		code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: DecisionDeny, Reason: reason})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code != 2 || string(out) != "because" {
-			t.Errorf("%s: code=%d out=%q, want 2 with plain reason", d, code, out)
+		requireCodexDeny(t, code, out, "")
+	}
+}
+
+func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
+	const reason = "Blocked café 🔒 with a \"quote\" and \\"
+	for _, decision := range []Decision{DecisionDeny, DecisionAllow} {
+		t.Run(string(decision), func(t *testing.T) {
+			code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: decision, Reason: reason})
+			if err != nil || code != 0 {
+				t.Fatalf("exit = %d, error = %v", code, err)
+			}
+			for _, b := range out {
+				if b > 127 {
+					t.Fatalf("stdout must be ASCII, got %q", out)
+				}
+			}
+			var got ClaudeHookOutput
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.HookSpecificOutput.PermissionDecisionReason != reason {
+				t.Fatalf("decoded reason = %q, want %q", got.HookSpecificOutput.PermissionDecisionReason, reason)
+			}
+		})
+	}
+}
+
+func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
+	for _, h := range []HarnessType{HarnessCodex, HarnessClaudeCode} {
+		code, out, err := FormatResponse(h, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(string(out), "permissionDecision") {
-			t.Errorf("%s: must not emit JSON ask", d)
+		if code != 0 || string(out) != `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"ok"}}` {
+			t.Fatalf("%s: exit = %d, output = %q", h, code, out)
+		}
+	}
+}
+
+func TestFormatResponse_ClaudeBlockedVerdictsExitTwo(t *testing.T) {
+	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
+		code, out, err := FormatResponse(HarnessClaudeCode, EvaluationResult{Decision: d, Reason: "because"})
+		if err != nil || code != 2 || string(out) != "because" {
+			t.Errorf("%s: code=%d out=%q err=%v, want 2 with plain reason", d, code, out, err)
 		}
 	}
 }
@@ -655,6 +754,10 @@ func TestHoldOnFormatError(t *testing.T) {
 			code, output, err := holdOnFormatError(protocol, 1, nil, encodeErr)
 			if !errors.Is(err, encodeErr) {
 				t.Fatalf("error = %v, want %v", err, encodeErr)
+			}
+			if protocol == HarnessCodex {
+				requireCodexDeny(t, code, output, "")
+				return
 			}
 			if protocol != HarnessAntigravity {
 				if code != 2 || len(output) == 0 {

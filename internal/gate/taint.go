@@ -139,7 +139,7 @@ func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.Eva
 
 // writeTools are file tools that create or modify their target.
 var writeTools = map[string]bool{
-	"Edit": true, "MultiEdit": true, "Write": true, "NotebookEdit": true,
+	"Edit": true, "MultiEdit": true, "Write": true, "NotebookEdit": true, "apply_patch": true,
 	"write_to_file": true, "replace_file_content": true, "multi_replace_file_content": true,
 }
 
@@ -155,8 +155,15 @@ func touchesExecutionSensitivePath(call *harness.NormalizedToolCall) bool {
 func touchesExecutionSensitivePathWithLookups(call *harness.NormalizedToolCall, lookups *boundary.PathLookups) bool {
 	defer boundary.BeginEvaluation()()
 	scope := newPathScope(call, lookups)
-	if writeTools[call.ToolName] && scope.isExecutionSensitive(call.TargetPath) {
-		return true
+	if writeTools[call.ToolName] || call.Command != "" {
+		for _, path := range call.Targets() {
+			if scope.isExecutionSensitive(path) {
+				return true
+			}
+		}
+	}
+	if call.ToolName == "apply_patch" {
+		return false // the native patch body is data, not a shell command
 	}
 	for _, tok := range splitCommand(call.Command) {
 		if scope.isExecutionSensitive(tok) {

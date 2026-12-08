@@ -646,6 +646,11 @@ func ScanSessions() (*SessionScan, error) {
 // an unverifiable path must not downgrade it to an ASK the user could approve. A path over
 // the OS limit cannot be opened anyway, so denying it blocks nothing that could have run.
 func IsJevguardPath(targetPath string) bool {
+	return IsJevguardPathWithLookups(targetPath, nil)
+}
+
+// IsJevguardPathWithLookups checks a direct target within the invocation's path scope.
+func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups) bool {
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
@@ -653,7 +658,7 @@ func IsJevguardPath(targetPath string) bool {
 	if err != nil {
 		return true
 	}
-	in, err := IsJevguardPathIn(home, targetPath)
+	in, err := IsJevguardPathInWithLookups(home, targetPath, lookups)
 	return in || err != nil
 }
 
