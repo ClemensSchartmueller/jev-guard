@@ -111,9 +111,9 @@ func isUint(value string) bool {
 }
 
 // unsafeOptionStringBytes are the characters a safe option string never holds: quotes,
-// escapes, shell metacharacters and expansions, pattern characters, and "=", which would
-// make the equals form ambiguous.
-const unsafeOptionStringBytes = "\"'`\\$&|;<>(){}[]*?!^%@#~="
+// escapes, shell metacharacters and expansions, pattern characters, "=", which would make
+// the equals form ambiguous, and ",", which PowerShell reads as an array separator.
+const unsafeOptionStringBytes = "\"'`\\$&|;<>(){}[]*?!^%@#~=,"
 
 // isSafeOptionString reports whether a string value is printable ASCII without whitespace or
 // any unsafeOptionStringBytes, and does not start with "-", so it cannot pass for an option.

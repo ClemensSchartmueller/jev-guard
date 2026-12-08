@@ -1,0 +1,77 @@
+package fastpath
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+// PowerShell reads an unquoted comma as an array separator and passes each element to a
+// native program as its own argument, so every element must pass as an option or a
+// contained operand.
+func TestTrustedCommandsCheckEveryPowerShellArrayElement(t *testing.T) {
+	ws, outside := inspectionWorkspace(t)
+	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
+	requireTrustedCommands(t, ws, nil, []string{
+		"cat notes.txt,linked", "cat ,linked", "head -n 5 notes.txt,linked", "tail -n 5 notes.txt,linked",
+		"wc -l notes.txt,linked", "stat notes.txt,linked", "file notes.txt,linked",
+		"git diff ,linked", "git log notes.txt,linked", "git show notes.txt,linked",
+		"file notes.txt,-C,-m,magic", "file ,-C,-m,magic", "file notes.txt,'-C','-m',magic", "file notes.txt,-f,list.txt",
+		"wc notes.txt,--files0-from=list.txt", "tail notes.txt,-f", "tail notes.txt,--follow",
+		"git diff notes.txt,--ext-diff", "git show HEAD,--textconv", "cat notes.txt,", "cat ,",
+	})
+}
+
+// PowerShell separates words at vertical tab and form feed too; other shells do not. Control
+// characters other than tab never fast-path.
+func TestTrustedCommandsDeferControlCharacters(t *testing.T) {
+	ws, outside := inspectionWorkspace(t)
+	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
+	deferred := []string{
+		"cat notes.txt\vlinked", "head -n 5 notes.txt\flinked", "file notes.txt\v-C\v-m\vmagic",
+		"wc notes.txt\f--files0-from=list.txt", "tail notes.txt\v-f", "git diff notes.txt\f--ext-diff",
+		"git diff a\vlinked", "cat notes.txt\x00", "cat notes.txt\x1b", "cat notes.txt\x7f", "git status\v--short",
+	}
+	requireTrustedCommands(t, ws, []string{"cat -n\tnotes.txt", "git status --short\t-b"}, deferred)
+}
+
+// A BSD or POSIXLY_CORRECT getopt stops at the first operand and reads every later word as a
+// file name, so words after an operand must also be contained.
+func TestFileReadersContainWordsAfterTheFirstOperand(t *testing.T) {
+	ws, outside := inspectionWorkspace(t)
+	for _, name := range []string{"5", "+5", "-n", "-l", "-L", "-i", "-20", "-p"} {
+		linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, name))
+	}
+	requireTrustedCommands(t, ws, []string{
+		"head -n 5 notes.txt", "cat -n notes.txt", "wc notes.txt -w", "head notes.txt -c 3", "git log --stat src",
+	}, []string{
+		"head notes.txt -n 5", "tail notes.txt -n +5", "head notes.txt -20", "cat notes.txt -n",
+		"wc notes.txt -l", "stat notes.txt -L", "file notes.txt -i", "git log src -p",
+	})
+}
+
+// D:name is relative to the current directory of drive D, not to the working directory.
+func TestFileReadersDeferDriveRelativePaths(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	requireTrustedCommands(t, ws, nil, []string{
+		"cat D:secret.txt", "cat D:outside/notes.txt", "head -n 5 c:notes.txt", "cat C:", "git diff D:notes.txt",
+		"ls D:", "ls D:src",
+	})
+}
+
+// PowerShell takes an en dash, em dash or horizontal bar as a parameter prefix.
+func TestTrustedCommandsDeferUnicodeDashOptions(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	requireTrustedCommands(t, ws, nil, []string{
+		"cat –Wait notes.txt", "cat —Wait notes.txt", "cat ―Wait notes.txt",
+		"cat –Stream x notes.txt", "ls –Recurse", "git log –p", "head notes.txt —n 5",
+	})
+}
+
+// An unquoted # starts a comment in POSIX shells and PowerShell, dropping the words after it.
+func TestTrustedCommandsDeferComments(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	requireTrustedCommands(t, ws, nil, []string{
+		"cat # notes.txt", "head -n 5 # notes.txt", "tail -n 5 # notes.txt", "wc -l # notes.txt",
+		"stat # notes.txt", "file # notes.txt", "git status #x", "cat notes.txt,#x",
+	})
+}

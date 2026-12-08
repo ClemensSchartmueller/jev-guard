@@ -131,12 +131,14 @@ func TestFileReadersDeferShellPatternsAndEscapes(t *testing.T) {
 func TestEnvironmentAndVersionChecksTakeNoOperands(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
 	versions := []string{
-		"git --version", "git -v", "npm -v", "npm --version", "node --version", "cargo --version", "cargo -V",
-		"rustc --version", "rustc -V", "python3 --version", "python3 -V", "python -V",
+		"git --version", "git -v", "npm -v", "npm --version", "node --version", "node -v", "python3 --version",
+		"python3 -V", "python -V", "python --version", "go version",
 	}
 	deferred := []string{
 		"uname notes.txt", "uname -a notes.txt", "uname -x", "uname --kernel-name", "uname -as -",
-		"python -v", "python3 -v", "cargo -v", "rustc -v", "PYTHON -v", "git -V",
+		"python -v", "python3 -v", "PYTHON -v", "git -V",
+		// rustup reads toolchain files from the working directory before it runs cargo or rustc.
+		"cargo --version", "cargo -V", "rustc --version", "rustc -V",
 	}
 	for _, command := range versions {
 		deferred = append(deferred, command+" notes.txt", command+" -q", command+" --")
@@ -159,4 +161,57 @@ func TestTypedOptionValuesRejectShellSyntax(t *testing.T) {
 		"git --work-tree=src --version", "git -C src log", "git --no-pager diff",
 	)
 	requireTrustedCommands(t, ws, nil, deferred)
+}
+
+// Version managers pick the program a version query runs from files in the working
+// directory or its ancestors, so these queries defer when such a file exists there.
+func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
+	queries := []string{
+		"node -v", "node --version", "npm -v", "npm --version",
+		"python --version", "python -V", "python3 --version", "python3 -V",
+	}
+	for _, name := range []string{
+		".tool-versions", ".python-version", ".node-version", ".nvmrc", "mise.toml", ".mise.toml", ".rtx.toml",
+		"rust-toolchain", "rust-toolchain.toml", "package.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, where := range []string{"src", ".", ".."} {
+				ws, _ := inspectionWorkspace(t)
+				if err := os.WriteFile(filepath.Join(ws, where, name), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cwd := filepath.Join(ws, "src")
+				filter := NewDefaultFilter()
+				for _, command := range queries {
+					call := shellCall(ws, command)
+					call.Cwd = cwd
+					assertDeferred(t, filter, command+" under "+where+"/"+name, call)
+				}
+				// Other built-ins do not run a managed program.
+				for _, command := range []string{"git --version", "go version", "cat main.go"} {
+					call := shellCall(ws, command)
+					call.Cwd = cwd
+					assertTrustedAllow(t, filter, command+" under "+where+"/"+name, call)
+				}
+			}
+		})
+	}
+	t.Run("directory entry", func(t *testing.T) {
+		ws, _ := inspectionWorkspace(t)
+		if err := os.Mkdir(filepath.Join(ws, ".nvmrc"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		requireTrustedCommands(t, ws, nil, []string{"node -v"})
+	})
+	t.Run("dangling symlink", func(t *testing.T) {
+		ws, _ := inspectionWorkspace(t)
+		linkOrSkip(t, filepath.Join(ws, "missing"), filepath.Join(ws, ".python-version"))
+		requireTrustedCommands(t, ws, nil, []string{"python3 -V"})
+	})
+	t.Run("no working directory", func(t *testing.T) {
+		ws, _ := inspectionWorkspace(t)
+		call := shellCall(ws, "node -v")
+		call.Cwd = ""
+		assertDeferred(t, NewDefaultFilter(), "node -v without cwd", call)
+	})
 }

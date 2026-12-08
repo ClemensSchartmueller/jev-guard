@@ -63,6 +63,10 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 		return true, nil // No target specified to violate boundaries
 	}
 
+	if isWindowsDriveRelative(targetPath) {
+		// D:x resolves against the current directory of drive D, which is not known here.
+		return false, nil
+	}
 	absPath := targetPath
 	if !isAbsPath(targetPath) {
 		baseDir := cwd
@@ -105,6 +109,13 @@ func isSlashRoot(p string) bool {
 
 func isWindowsDriveAbs(p string) bool {
 	return len(p) >= 3 && isDriveLetter(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
+// isWindowsDriveRelative reports whether p names a drive without a root, such as C: or
+// C:x. Windows resolves it against that drive's current directory. On other systems it is
+// an ordinary relative name; treating it the same way there only makes the check stricter.
+func isWindowsDriveRelative(p string) bool {
+	return len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' && !isWindowsDriveAbs(p)
 }
 
 func isDriveLetter(c byte) bool {

@@ -741,6 +741,9 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 			return false, err
 		}
 		if operands, ok := e.trustedOperands(prefix, args); ok {
+			if trustedInspectionCommands[prefix].versionManaged && versionManagerFileInScope(call.Cwd) {
+				return false, nil
+			}
 			if !trustedInspectionCommands[prefix].pathOperands {
 				return true, nil
 			}
@@ -945,8 +948,9 @@ func isPotentialPath(arg string) bool {
 // isUnsafeShellArg reports whether a command argument must defer to semantic
 // evaluation because it cannot be boundary-checked locally: PowerShell provider
 // qualifiers (env:, HKCU:\, cert:, Registry::...) and home-relative paths (~).
-// A Windows drive-letter path (C:, C:\x, C:/x) is not considered unsafe here;
-// it is boundary-checked by the caller.
+// A drive-absolute Windows path (C:\x, C:/x) is not considered unsafe here; it is
+// boundary-checked by the caller. A drive-relative one (C:, C:x) is unsafe: it resolves
+// against the current directory of that drive, not the working directory.
 func isUnsafeShellArg(arg string) bool {
 	if strings.HasPrefix(arg, "~") {
 		return true
@@ -955,7 +959,7 @@ func isUnsafeShellArg(arg string) bool {
 	if idx < 0 {
 		return false
 	}
-	if idx == 1 && isDriveLetter(arg[0]) && !strings.Contains(arg[2:], ":") {
+	if idx == 1 && isDriveLetter(arg[0]) && len(arg) > 2 && (arg[2] == '/' || arg[2] == '\\') && !strings.Contains(arg[2:], ":") {
 		return false
 	}
 	return true
@@ -1010,9 +1014,18 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 // Git reflog selectors are literal arguments, rather than shell brace syntax.
 var gitReflogReference = regexp.MustCompile(`@\{(?:-?[0-9]+|u|upstream|push)\}`)
 
+// containsUntrustedShellSyntax reports whether a command holds syntax a trusted command
+// never needs: chaining, redirection, expansion, a "#" that can start a comment and drop the
+// words after it, or a control character other than tab, which PowerShell may read as a word
+// separator (vertical tab, form feed) where other shells do not.
 func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
-	if strings.ContainsAny(cmd, ";&|><`$(){}\n\r%!^") {
+	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#") {
 		return true
+	}
+	for i := 0; i < len(cmd); i++ {
+		if c := cmd[i]; c < ' ' && c != '\t' || c == 0x7f {
+			return true
+		}
 	}
 	if strings.Contains(cmd, "@") {
 		for _, word := range e.Lex(cmd, shell.LexPowerShell).Words {

@@ -1,6 +1,10 @@
 package fastpath
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -26,8 +30,11 @@ type trustedCommandSpec struct {
 	// allowSeparator admits "--". Every word after it is also checked as an operand.
 	allowSeparator bool
 	// nameOnly commands print names, not file contents, so shell patterns need not defer.
-	nameOnly    bool
-	extraOption func(string) bool
+	nameOnly bool
+	// versionManaged programs may be shims of a version manager that picks the program to
+	// run from files in the working directory or its ancestors (see versionManagerFiles).
+	versionManaged bool
+	extraOption    func(string) bool
 }
 
 var defaultTrustedPrefixes = config.DefaultTrustedCommands()
@@ -80,22 +87,66 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 		nameOnly: true, bundle: "asnrvmpio",
 		options: []string{"-a", "--all", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"},
 	},
-	"node -v":          {nameOnly: true},
-	"go version":       {nameOnly: true},
-	"python --version": {nameOnly: true},
 	// Exact version checks take no options or operands.
+	"go version":        {nameOnly: true},
 	"git --version":     {nameOnly: true},
 	"git -v":            {nameOnly: true},
-	"npm -v":            {nameOnly: true},
-	"npm --version":     {nameOnly: true},
-	"node --version":    {nameOnly: true},
-	"cargo --version":   {nameOnly: true},
-	"cargo -V":          {nameOnly: true},
-	"rustc --version":   {nameOnly: true},
-	"rustc -V":          {nameOnly: true},
-	"python3 --version": {nameOnly: true},
-	"python3 -V":        {nameOnly: true},
-	"python -V":         {nameOnly: true},
+	"node -v":           {nameOnly: true, versionManaged: true},
+	"node --version":    {nameOnly: true, versionManaged: true},
+	"npm -v":            {nameOnly: true, versionManaged: true},
+	"npm --version":     {nameOnly: true, versionManaged: true},
+	"python --version":  {nameOnly: true, versionManaged: true},
+	"python -V":         {nameOnly: true, versionManaged: true},
+	"python3 --version": {nameOnly: true, versionManaged: true},
+	"python3 -V":        {nameOnly: true, versionManaged: true},
+}
+
+// versionManagerFiles are the files version managers such as asdf, mise, pyenv, nodenv,
+// nvm, volta (package.json) and rustup read to select the program a shim runs. Such a file
+// can name a program inside the workspace, so a version query defers when one exists in the
+// working directory or an ancestor.
+var versionManagerFiles = []string{
+	".tool-versions", ".python-version", ".node-version", ".nvmrc", "mise.toml", ".mise.toml", ".rtx.toml",
+	"rust-toolchain", "rust-toolchain.toml", "package.json",
+}
+
+// maxVersionManagerDirs bounds the directories versionManagerFileInScope looks in.
+const maxVersionManagerDirs = 256
+
+// versionManagerFileInScope reports whether any versionManagerFiles entry exists in cwd or an
+// ancestor, following cwd both as spelled and with symlinks resolved. Only directory
+// entries are looked up, never read. Anything it cannot rule out counts as present: an
+// empty or relative cwd, a lookup error other than not-exist, or a walk past the bound.
+func versionManagerFileInScope(cwd string) bool {
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return true
+	}
+	for _, start := range []string{filepath.Clean(cwd), resolved} {
+		if versionManagerFileAbove(start) {
+			return true
+		}
+	}
+	return false
+}
+
+func versionManagerFileAbove(dir string) bool {
+	for range maxVersionManagerDirs {
+		for _, name := range versionManagerFiles {
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+	return true
 }
 
 // fileReader completes the spec of a command that reads or inspects the files it names: it
@@ -159,7 +210,11 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 		return nil, !slices.Contains(defaultTrustedPrefixes, key)
 	}
 	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
-		found, ok := spec.operands(e.Lex(args, mode).Words)
+		words := e.Lex(args, mode).Words
+		if mode == shell.LexPowerShell {
+			words = powerShellArrayElements(words)
+		}
+		found, ok := spec.operands(words)
 		if !ok {
 			return nil, false
 		}
@@ -172,9 +227,22 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 	return operands, true
 }
 
-// operands reads one shell reading of the arguments. Every word after a "--" separator is
-// returned as an operand, and must still pass as an option if it looks like one, since some
-// shells consume the separator.
+// powerShellArrayElements splits words at commas. PowerShell reads an unquoted comma as an
+// array separator and passes each element to a native program as its own argument. The
+// lexed words no longer show which commas were quoted, so quoted ones split too: that only
+// adds words to check.
+func powerShellArrayElements(words []string) []string {
+	var elements []string
+	for _, word := range words {
+		elements = append(elements, strings.Split(word, ",")...)
+	}
+	return elements
+}
+
+// operands reads one shell reading of the arguments. Every word after a "--" separator or
+// after the first operand is also returned as an operand, and must still pass as an option
+// if it looks like one: some shells consume the separator, and a getopt that stops at the
+// first operand (BSD, or GNU with POSIXLY_CORRECT) reads every later word as a file name.
 func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool) {
 	separated := false
 	for i := 0; i < len(words); i++ {
@@ -183,7 +251,7 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 		case s.allowSeparator && word == "--":
 			separated = true
 			continue
-		case !strings.HasPrefix(word, "-"):
+		case !looksLikeOption(word):
 			if !s.allowOperands {
 				return nil, false
 			}
@@ -194,12 +262,24 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 		if n == 0 {
 			return nil, false
 		}
-		if separated {
+		if separated || len(operands) > 0 {
 			operands = append(operands, words[i:i+n]...)
 		}
 		i += n - 1
 	}
 	return operands, len(operands) >= s.minOperands
+}
+
+// looksLikeOption reports whether a word starts with "-" or with a dash PowerShell also
+// takes as a parameter prefix: an en dash, em dash or horizontal bar. Only ASCII options are
+// ever allowed, so the others defer.
+func looksLikeOption(word string) bool {
+	for _, dash := range []string{"-", "\u2013", "\u2014", "\u2015"} {
+		if strings.HasPrefix(word, dash) {
+			return true
+		}
+	}
+	return false
 }
 
 // optionWords returns how many words, starting at words[i], spell one allowed option and

@@ -9,6 +9,8 @@ import (
 
 func TestBuiltInTrustedCommandOptions(t *testing.T) {
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
+	// Version queries need a working directory to look for version manager files in.
+	cwd := t.TempDir()
 	for _, tt := range []struct {
 		command string
 		allow   bool
@@ -55,7 +57,7 @@ func TestBuiltInTrustedCommandOptions(t *testing.T) {
 		{"git status @options", false},
 		{"git status $env:OPTIONS", false},
 	} {
-		call := &harness.NormalizedToolCall{ToolName: "run_command", Command: tt.command}
+		call := &harness.NormalizedToolCall{ToolName: "run_command", Command: tt.command, Cwd: cwd}
 		if tt.allow {
 			assertTrustedAllow(t, filter, tt.command, call)
 		} else {

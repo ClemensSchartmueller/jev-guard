@@ -135,3 +135,23 @@ func TestIsSubPathBackslashIsNameCharacterOffWindows(t *testing.T) {
 		t.Fatal(`"c:\ws\x" not inside "C:\ws" on windows`)
 	}
 }
+
+// A drive-relative Windows path resolves against the current directory of its drive, not
+// against cwd, so it is never contained. The rule holds on every OS so it stays tested.
+func TestIsPathContained_DriveRelativePathIsNotContained(t *testing.T) {
+	ws := realTempDir(t)
+	resolver, err := NewResolver([]string{ws}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"D:secret.txt", "D:outside/notes.txt", "c:notes.txt", "C:", `C:..\x`} {
+		if contained, err := resolver.IsPathContained(target, ws); contained {
+			t.Errorf("IsPathContained(%q) = true, %v; want false", target, err)
+		}
+	}
+	for _, target := range []string{filepath.Join(ws, "notes.txt"), "notes.txt", "src/a:b"} {
+		if contained, err := resolver.IsPathContained(target, ws); !contained || err != nil {
+			t.Errorf("IsPathContained(%q) = %v, %v; want true", target, contained, err)
+		}
+	}
+}
