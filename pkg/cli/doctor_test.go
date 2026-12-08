@@ -395,6 +395,59 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 	}
 }
 
+// doctor opens the audit log with the gate's no-follow opener, so a symlinked
+// log fails and its target is left alone.
+func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.Symlink(victim, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log:") {
+		t.Fatalf("symlinked audit target should fail, exit %d:\n%s", code, out)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "original\n" {
+		t.Fatalf("symlink target changed: %q, %v", data, err)
+	}
+}
+
+// doctor clamps an existing audit log to 0600 as the gate does, and leaves
+// the directory's permissions alone.
+func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.WriteFile(path, []byte("existing audit data\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0664); err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log:") {
+		t.Fatalf("writable audit target should pass, exit %d:\n%s", code, out)
+	}
+	for p, want := range map[string]os.FileMode{path: 0600, dir: 0755} {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s mode = %v (err %v), want %#o", p, info.Mode().Perm(), err, want)
+		}
+	}
+}
+
 func TestDoctorNamesTrustRecordForAnotherSpellingOfThePath(t *testing.T) {
 	realRepo, linkRepo := symlinkedProjectAlias(t)
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), realRepo, t.TempDir(), true)

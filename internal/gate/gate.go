@@ -432,15 +432,16 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 		return trace
 	}
 
-	trace.SemanticRan = true
-	trace.Judgments, trace.EvalErr = performSemanticEvaluation(ctx, call, cfg)
-
-	pol := policy.NewDefaultPolicy()
-	resolved := pol.ResolveWithEvidence(trace.Judgments, policy.BoundaryEvidence{
+	evidence := policy.BoundaryEvidence{
 		Contained:    trace.Contained,
 		PathVerified: isLocalPathVerified(call, trace.Contained),
 		Egress:       policy.IsEgressCall(call),
-	}, trace.EvalErr)
+	}
+	trace.SemanticRan = true
+	trace.Judgments, trace.EvalErr = performSemanticEvaluation(ctx, call, cfg, evidence.PathVerified)
+
+	pol := policy.NewDefaultPolicy()
+	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
 	trace.Final = applyAuditMode(applyTaint(call, resolved, cfg, sensitiveChecker(cfg)), mode)
 	return trace
 }
@@ -574,12 +575,12 @@ func pathProofResolvable(target, cwd string) bool {
 	}
 }
 
-func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config) (*evaluator.JevJudgments, error) {
+func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, error) {
 	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
-	return client.Evaluate(ctx, call)
+	return client.EvaluateWithPathVerification(ctx, call, pathVerified)
 }
 
 func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.EvaluationResult {

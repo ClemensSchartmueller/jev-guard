@@ -75,6 +75,12 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		fmt.Fprintf(r.Stderr, "Error: resolve jev-guard executable: %v\n", err)
 		return ActionHandled, 1
 	}
+	// The npm launcher runs init from a private copy beneath the install
+	// directory. Hooks must keep using the installed path after cleanup.
+	launchDir := filepath.Dir(exe)
+	if os.Getenv("JEV_GUARD_NPM_INIT") == "1" && strings.HasPrefix(filepath.Base(launchDir), ".npm-launch-") {
+		exe = filepath.Join(filepath.Dir(launchDir), filepath.Base(exe))
+	}
 	selected := selectInitAgents(agent, scope, cwd, home)
 	if agent == "" {
 		fmt.Fprintf(r.Stdout, "Detected agents: %s\n", strings.Join(selected, ", "))
@@ -82,6 +88,13 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	failed := false
 	for _, name := range selected {
 		path := initSettingsPath(name, scope, cwd, home)
+		if scope == "project" {
+			if err := requireRealProjectDir(filepath.Dir(path)); err != nil {
+				fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
+				failed = true
+				continue
+			}
+		}
 		changed, err := installAgentHooks(path, name, exe)
 		if err != nil {
 			fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
@@ -148,6 +161,25 @@ func selectInitAgents(requested, scope, cwd, home string) []string {
 		return detected
 	}
 	return initAgents
+}
+
+// requireRealProjectDir refuses a project harness directory (.claude, .codex,
+// .agents inside cwd) that exists as anything but a real directory, so init
+// never writes hook files through a symlink or junction planted in the
+// project. A missing directory is created later. User-scope directories are
+// not checked: dotfile managers commonly symlink them.
+func requireRealProjectDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing %s: not a real directory (a symbolic link, junction or file)", dir)
+	}
+	return nil
 }
 
 func initSettingsPath(agent, scope, cwd, home string) string {
@@ -249,7 +281,9 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		if err := json.Unmarshal(data, &root); err != nil || root == nil {
 			return false, fmt.Errorf("invalid JSON object at %s: %v", path, err)
 		}
-		mode = info.Mode().Perm()
+		// Keep the owner's read/write and at most read for others: a rewritten
+		// file is never group- or world-writable.
+		mode = info.Mode().Perm()&0644 | 0600
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
