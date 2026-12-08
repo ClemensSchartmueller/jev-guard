@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "jev-guard"
+            "command": "jev-guard --codex-hook"
           }
         ]
       }
