@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"jev-guard/internal/shell"
@@ -727,20 +728,52 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 		if suffix != "" && suffix[0] != ' ' {
 			continue
 		}
-		prefix := strings.ToLower(trusted)
+		prefix, builtIn := builtInPrefix(trusted)
+		if !builtIn {
+			prefix = trusted
+		} else if !prefixFlagsMatch(rawCmd[:len(trusted)], prefix) {
+			continue
+		}
 		args := strings.TrimSpace(suffix)
 		e.RememberSuffix(rawCmd, rawCmd[:len(trusted)], args)
 		contained, err := f.areCommandArgsContained(args, prefix, call, e)
 		if err != nil || !contained {
 			return false, err
 		}
-		if e.allowsTrustedCommandArgs(prefix, args) {
-			return true, nil
+		if operands, ok := e.trustedOperands(prefix, args); ok {
+			if !trustedInspectionCommands[prefix].pathOperands {
+				return true, nil
+			}
+			return f.areOperandsContained(operands, call)
 		}
 		// A longer user-owned prefix can explicitly opt in after a built-in
 		// option check fails. Shell and boundary checks still apply.
 	}
 	return false, nil
+}
+
+// areOperandsContained checks every operand of a command that reads the files it names,
+// bare names included: a name in the working directory can be a symlink out of the
+// workspace. An empty operand is never contained. A non-nil error wraps
+// boundary.ErrResolutionLimit.
+func (f *Filter) areOperandsContained(operands []string, call *harness.NormalizedToolCall) (bool, error) {
+	checker := f.resolveBoundaryChecker(call)
+	if checker == nil {
+		return false, nil
+	}
+	for _, operand := range operands {
+		if operand == "" || isUnsafeShellArg(operand) {
+			return false, nil
+		}
+		contained, err := checker.IsPathContained(operand, call.Cwd)
+		if errors.Is(err, boundary.ErrResolutionLimit) {
+			return false, err
+		}
+		if err != nil || !contained {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
@@ -804,7 +837,9 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 
 		// Disallow file output/writing flags in trusted read commands - defer to semantic evaluation
 		lowerArg := strings.ToLower(cleanArg)
-		if lowerArg == "-o" || strings.HasPrefix(lowerArg, "-o=") || strings.HasPrefix(lowerArg, "--output") || strings.HasPrefix(lowerArg, "--output-directory") {
+		// A built-in command whose own flag is spelled -o, such as uname -o, lists it exactly.
+		if (lowerArg == "-o" || strings.HasPrefix(lowerArg, "-o=") || strings.HasPrefix(lowerArg, "--output") || strings.HasPrefix(lowerArg, "--output-directory")) &&
+			!slices.Contains(trustedInspectionCommands[trustedPrefix].options, cleanArg) {
 			return false, nil
 		}
 

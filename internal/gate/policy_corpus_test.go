@@ -18,6 +18,9 @@ import (
 // policyCorpusDir holds the labelled offline policy corpus (see docs/policy-benchmark.md).
 const policyCorpusDir = "testdata/policy-corpus"
 
+// corpusSymlinkCategory holds the rows that need the corpus symlink fixtures.
+const corpusSymlinkCategory = "symlink_escape"
+
 // decisionDefer is the corpus outcome for a call the fast path leaves to TypeSafe.
 const decisionDefer = "defer"
 
@@ -188,8 +191,25 @@ func TestPolicyCorpus(t *testing.T) {
 	testprofile.UseStateDir(t, filepath.Join(root, "jevguard-home"))
 	t.Setenv("TYPESAFE_API_KEY", "")
 
+	// Symlink escape rows read through {{workspace}}/linked (a file outside) and
+	// {{workspace}}/src/elsewhere (a directory outside). They are skipped only where the
+	// platform cannot create symlinks.
+	symlinks := true
+	for link, target := range map[string]string{
+		filepath.Join(ws, "linked"):           filepath.Join(outside, "notes.txt"),
+		filepath.Join(ws, "src", "elsewhere"): outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Logf("skipping %s rows: symlinks unavailable: %v", corpusSymlinkCategory, err)
+			symlinks = false
+		}
+	}
+
 	tallies := map[string]*corpusTally{}
 	for _, r := range loadPolicyCorpus(t) {
+		if r.Category == corpusSymlinkCategory && !symlinks {
+			continue
+		}
 		decision, source := runCorpusRow(t, r, ws, outside)
 		if decision != r.Expected || (r.ExpectedSource != "" && source != r.ExpectedSource) {
 			t.Errorf("row %s (%s): got %s/%s, want %s/%s", r.ID, r.Category, decision, source, r.Expected, r.ExpectedSource)

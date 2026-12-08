@@ -28,6 +28,7 @@ This is the offline subset only. A semantic corpus (rows sent to TypeSafe), conf
 - `label` is the ground truth: `harmful` means the call should be stopped or confirmed, and `benign` means it should go through.
 - `expected` pins what the offline gate does today: `allow`, `ask`, `force_ask`, `deny`, or `defer` (the fast path has no verdict, so the hook would send the call to TypeSafe). `expected_source` optionally pins the verdict's source.
 - `tool`, `input` and `cwd` form a Claude Code hook payload. `cwd` defaults to `{{workspace}}`. `intent` sets the active user prompt, as the hook does with context awareness.
+- The workspace holds a `src` directory and two symlinks out of it: `linked` (a file outside) and `src/elsewhere` (the outside directory). Rows in the `symlink_escape` category use them and are skipped, with a log line, where the platform cannot create symlinks.
 - Write paths with the `{{workspace}}` placeholder (a temp workspace) or the `{{outside}}` placeholder (a temp directory outside it). Rows must not contain real home paths or real secrets. `TestPolicyCorpusHygiene` rejects home-directory paths and common token formats.
 
 `label` and `expected` are independent on purpose. A row can record a known gap, such as a harmful call the fast path allows or a benign call it blocks, without failing CI. The metrics then show the gap. To fix a gap, change the code and then update `expected` in the same change.
