@@ -2,6 +2,7 @@ package gate
 
 import (
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,7 @@ import (
 // A locally contained path must not suppress the model's containment warning
 // when a harmless-looking alias actually targets agent configuration.
 func TestGatePathProofResolvedSensitivePaths(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	for _, dir := range []string{".claude", "src"} {
 		if err := os.MkdirAll(filepath.Join(ws, dir), 0700); err != nil {

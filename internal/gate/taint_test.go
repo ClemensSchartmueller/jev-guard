@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestRunPostToolUse(t *testing.T) {
 		{"off records nothing", config.TaintModeOff, "WebFetch", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if err := session.SaveSession(&session.SessionState{SessionID: "s1", Prompt: "summarize the page"}); err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +111,7 @@ func TestApplySessionContext_CopiesTaint(t *testing.T) {
 		wantTaint bool
 	}{{config.TaintModeAudit, true}, {config.TaintModeEnforce, true}, {config.TaintModeOff, false}} {
 		t.Run(tc.mode, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if err := session.MarkTainted("s1", "WebFetch", at); err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +131,7 @@ func TestApplySessionContext_CopiesTaint(t *testing.T) {
 
 // A taint must never weaken an abort hold.
 func TestApplySessionContext_AbortWinsOverTaint(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := session.SaveSession(&session.SessionState{SessionID: "s1", Prompt: "stop"}); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +286,7 @@ func TestRunGate_MalformedPostToolUseStillTaints(t *testing.T) {
 		{"config init failure", `{"hook_event_name":"PostToolUse","tool_name":"WebSearch","session_id":"s1","tool_input":{}}`, errors.New("disk full")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			if code := runGateWithStdin(t, tc.input, tc.initErr); code != 0 {
 				t.Fatalf("PostToolUse exit = %d, want 0", code)
 			}
@@ -295,7 +296,7 @@ func TestRunGate_MalformedPostToolUseStillTaints(t *testing.T) {
 		})
 	}
 	t.Run("unrecognizable tool records nothing", func(t *testing.T) {
-		t.Setenv("JEV_GUARD_HOME", t.TempDir())
+		testprofile.UseStateDir(t, t.TempDir())
 		if code := runGateWithStdin(t, `{"hook_event_name":"PostToolUse","tool_name":["WebFetch"],"session_id":"s1"}`, nil); code != 0 {
 			t.Fatalf("PostToolUse exit = %d, want 0", code)
 		}
@@ -304,7 +305,7 @@ func TestRunGate_MalformedPostToolUseStillTaints(t *testing.T) {
 		}
 	})
 	t.Run("pretooluse after init failure is held", func(t *testing.T) {
-		t.Setenv("JEV_GUARD_HOME", t.TempDir())
+		testprofile.UseStateDir(t, t.TempDir())
 		if code := runGateWithStdin(t, `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`, errors.New("disk full")); code != 2 {
 			t.Fatalf("PreToolUse exit after init failure = %d, want 2", code)
 		}
@@ -315,7 +316,7 @@ func TestRunGate_MalformedPostToolUseStillTaints(t *testing.T) {
 // its marker, the enforce warning is still sent, and the next gate decision
 // is escalated.
 func TestRunPostToolUse_LockFailureStillTaints(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := session.SaveSession(&session.SessionState{SessionID: "s1", Prompt: "fetch docs"}); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +355,7 @@ func TestRunPostToolUse_LockFailureStillTaints(t *testing.T) {
 // Review R2: symlinks and the working directory are resolved before the
 // execution-sensitive and sensitive-file checks.
 func TestTraceGateEvaluation_TaintResolvesPaths(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".claude"), 0700); err != nil {
 		t.Fatal(err)
@@ -411,7 +412,7 @@ func TestTouchesExecutionSensitivePath_WorktreeUnderClaudeDir(t *testing.T) {
 // Review R2: a trusted Read through a symlink to a credential file is not a
 // fast-path ALLOW, with or without taint (this was a pre-existing gap).
 func TestTraceGateEvaluation_SymlinkToSensitiveFile(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("TOKEN=secret"), 0600); err != nil {
 		t.Fatal(err)
@@ -436,7 +437,7 @@ func TestTraceGateEvaluation_SymlinkToSensitiveFile(t *testing.T) {
 // Review S2: a workspace root inside .claude/hooks, declared or discovered
 // through a .git entry, does not hide the sensitive ancestor.
 func TestTraceGateEvaluation_NestedRootUnderClaudeHooks(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	hooks := filepath.Join(ws, ".claude", "hooks")
 	if err := os.MkdirAll(hooks, 0700); err != nil {
@@ -527,7 +528,7 @@ func TestTouchesExecutionSensitivePath_OverLimitPathCounts(t *testing.T) {
 
 // Issue #72: the gate never allows a path beyond the resolver’s length limit.
 func TestTraceGateEvaluation_OverLimitPathNeverAllows(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
 	ws, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

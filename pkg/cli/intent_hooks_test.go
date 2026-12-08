@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,7 +84,7 @@ func TestDoctorReportsTranscriptIntentSetting(t *testing.T) {
 }
 
 func TestStatusReportsTranscriptIntentSetting(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	runner, stdout, _ := newStdinRunner("")
 	if _, code := runner.EvaluateArgs([]string{"status"}); code != 0 {
 		t.Fatalf("status exit %d", code)
@@ -115,7 +116,7 @@ func TestInitAntigravityInstallsNoIntentHooks(t *testing.T) {
 }
 
 func TestStatusShowsCodexTurnKey(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	if err := session.SaveSession(&session.SessionState{SessionID: "codex-s", TurnKey: "turn-abc", Prompt: "do it"}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestStatusShowsCodexTurnKey(t *testing.T) {
 
 func TestIngestBlankTurnKeyFlagIsUnusable(t *testing.T) {
 	for _, args := range [][]string{{"--turn-key=", "--prompt", "build it"}, {"--turn-key=  ", "--prompt", "build it"}} {
-		t.Setenv("JEV_GUARD_HOME", t.TempDir())
+		testprofile.UseStateDir(t, t.TempDir())
 		runner, _, stderr := newStdinRunner("")
 		if _, code := runner.EvaluateArgs(append([]string{"ingest", "--session", "s"}, args...)); code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr.String())

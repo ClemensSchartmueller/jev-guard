@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,7 +16,7 @@ import (
 func setupTestJevguardDir(t *testing.T) string {
 	t.Helper()
 	tempDir := t.TempDir()
-	t.Setenv("JEV_GUARD_HOME", tempDir)
+	testprofile.UseStateDir(t, tempDir)
 	return tempDir
 }
 
@@ -212,7 +213,7 @@ func TestSession_TTLExpiration(t *testing.T) {
 func TestIsJevguardPath(t *testing.T) {
 	tempHome := setupTestJevguardDir(t)
 
-	// Absolute path inside JEV_GUARD_HOME
+	// Absolute path inside the state directory
 	inside := filepath.Join(tempHome, "sessions", "abc.json")
 	if !IsJevguardPath(inside) {
 		t.Errorf("expected %s to be recognized as jevguard path", inside)
