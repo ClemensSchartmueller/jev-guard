@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"jev-guard/internal/accountprofile"
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/harness"
 )
 
@@ -1339,14 +1340,7 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 	}
 
 	targetPath := c.resolveAuditLogPath(call)
-	dir := filepath.Dir(targetPath)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return fmt.Errorf("failed to create audit log directory %s: %w", dir, err)
-		}
-	}
-
-	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := auditlog.OpenAppend(targetPath)
 	if err != nil {
 		return fmt.Errorf("failed to open audit log file %s: %w", targetPath, err)
 	}
