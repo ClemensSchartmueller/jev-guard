@@ -61,8 +61,10 @@ const (
 )
 
 var (
-	abortPattern       = regexp.MustCompile(abortAffirmative + `|` + abortNegatedLegacy + `|` + abortNegatedImperative + `|` + abortNeverMind)
-	safeSessionIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
+	abortPattern = regexp.MustCompile(abortAffirmative + `|` + abortNegatedLegacy + `|` + abortNegatedImperative + `|` + abortNeverMind)
+	// safeSessionIDRegex admits the IDs stored under their own name. Lowercase only, so
+	// IDs that differ only by letter case cannot share a file on a case-insensitive file system.
+	safeSessionIDRegex = regexp.MustCompile(`^[a-z0-9_\-]+$`)
 
 	reservedWindowsNames = map[string]bool{
 		"CON": true, "PRN": true, "AUX": true, "NUL": true,
@@ -113,21 +115,28 @@ func GetSessionsDir() string {
 	return filepath.Join(GetJevguardDir(), "sessions")
 }
 
-// SafeSessionFileName generates a sanitized filename for a session ID.
+// hashedSessionPrefix starts the file name of every session ID that is not stored
+// under its own name.
+const hashedSessionPrefix = "h_"
+
+// SafeSessionFileName generates a sanitized filename for a session ID. A lowercase ID
+// of letters, digits, '_' and '-' (at most 64 bytes, not a Windows device name, and not
+// itself starting with the hash prefix) is used directly. Every other ID, including any
+// with an uppercase letter, maps to h_<32 lowercase hex>.json, the first 16 bytes of its
+// SHA-256, so distinct IDs never share a file, even on a case-insensitive file system.
 func SafeSessionFileName(sessionID string) string {
 	cleaned := strings.TrimSpace(sessionID)
 	if cleaned == "" {
 		cleaned = "default"
 	}
 
-	// If the session ID has safe chars (alphanumeric, dash, underscore) and is not a Windows reserved device name, use it directly.
-	if safeSessionIDRegex.MatchString(cleaned) && len(cleaned) <= 64 && !isReservedWindowsName(cleaned) {
+	if safeSessionIDRegex.MatchString(cleaned) && len(cleaned) <= 64 && !isReservedWindowsName(cleaned) && !strings.HasPrefix(cleaned, hashedSessionPrefix) {
 		return cleaned + ".json"
 	}
 
-	// Otherwise hash the session ID to prevent path traversal, filesystem issues, or Windows reserved device collisions.
+	// Hashing also prevents path traversal and Windows reserved device names.
 	h := sha256.Sum256([]byte(cleaned))
-	return hex.EncodeToString(h[:16]) + ".json"
+	return hashedSessionPrefix + hex.EncodeToString(h[:16]) + ".json"
 }
 
 // SessionFilePath returns the absolute file path for a session's cache file.
