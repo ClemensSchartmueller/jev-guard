@@ -45,6 +45,16 @@ Without `--agent`, `init` prints the agents it detected. With `--scope user`, it
 
 `doctor` reports each check as `[OK]`, `[WARN]`, or `[FAIL]`. It exits 1 if any check fails. A missing API key is only a `[WARN]`, but without a key, every call the fast path cannot decide is held for confirmation. For Claude Code it also reports the `PostToolUse` taint hook and the effective `taint_mode`. A missing taint hook is a `[WARN]`.
 
+The `Model:` line names the configured model and whether it is a floating alias (`jev-latest`, `jev-preview`) or a pinned version (any other name, such as `jev-1.14.0`). Without `--offline`, with an API key configured, and with a `base_url` that passes endpoint validation and ends in `/v1/systemone`, `doctor` also sends `GET /v1/models` to the same host (for example `https://api.typesafe.ai/v1/models`) with the API key, to check that the model is offered:
+
+- `[OK]` when the model is listed.
+- `[FAIL]` when a floating alias is not listed, for example a mistyped alias, and the names the listing does include. With that model, every call the fast path cannot decide would fail safe to confirmation.
+- `[WARN]` when a pinned version is not listed. TypeSafe's listing currently names aliases only and accepts versioned IDs whether or not they are listed, so `doctor` cannot verify the version this way.
+- `[FAIL]` when the endpoint rejects the API key (HTTP 401 or 403).
+- `[WARN]` for any other HTTP status (including a redirect), a network error or timeout, a response that is not a model list (a `models` array of entries with string `name`s), or one larger than 1 MiB.
+
+The request uses the same isolated transport and timeout as the network check and does not follow redirects. Errors report the HTTP status or a fixed message only; the response body, transport error text, and the API key are never printed, and listed names that contain the API key are not shown. When any condition above is not met, or the user config's `base_url` was rejected (so the API key is not sent to the default endpoint instead), `doctor` skips the request and reports `[OK]` with the floating or pinned label and the reason the check was skipped. Feature flags are reported on a separate `Features:` line.
+
 On Unix, `doctor` opens an existing audit log to verify it is writable and removes permission bits outside `0600`. An audit log that is a link, or has more than one hard link, is reported as `[FAIL]`; so is a log on a filesystem that reports an unusual link count.
 
 For each registered jev-guard hook (the gate, and Claude Code's `PostToolUse`, `UserPromptSubmit` and `Stop` hooks), `doctor` checks that the hook command starts an existing jev-guard binary. An exec-form hook (`command` plus an `args` array, which `init` writes for Claude Code) starts that executable directly, with no shell, so its `command` must be the binary's path as written. A shell-form command is read the way the harness's shell will read it. On macOS and Linux that is a POSIX shell, which expands `$HOME`, `${HOME}` and a leading `~`. On Windows, Claude Code uses the hook's `shell` field, or else Git Bash when it is installed, or else PowerShell. Codex uses PowerShell, and runs `commandWindows` instead of `command` when it is set. PowerShell runs a quoted path only after the call operator `&` and expands `$HOME` and `$env:NAME`. Antigravity uses `cmd /s /c "<command>"`, which runs a double-quoted path as is and expands `%NAME%`. Other variables are not resolved, and the check fails. A Claude Code hook that still starts but is written as a shell command gets a `[WARN]`, since it depends on which shell Claude Code finds; run `jev-guard init` again to switch it to exec form.
@@ -122,7 +132,7 @@ Self-invocation of read/evaluation CLI commands also sets an ASK floor. The fast
 
 ### Model field in `--json` output
 
-`typesafe_model` is the model id that TypeSafe reported as having answered. This can be a specific version even when the configured `model` is a floating alias such as `jev-latest`. The field is omitted when TypeSafe was not consulted (the fast path decided, `--offline`, or the request failed) or when the response did not report a model. `--explain` prints it as `model:` in the TypeSafe stage. `jev-guard doctor` shows the *configured* model.
+`typesafe_model` is the model id exactly as TypeSafe reported it in the response, after a charset check (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents that this is the versioned id that answered, even when a floating alias such as `jev-latest` is configured; jev-guard records the reported value as is and does not verify it. To fix which version is requested, pin a version in the user config (see [Model pinning](configuration.md#model-pinning)). The field is omitted when TypeSafe was not consulted (the fast path decided, `--offline`, or the request failed) or when the response did not report a model. `--explain` prints it as `model:` in the TypeSafe stage. `jev-guard doctor` shows the *configured* model.
 
 ## Session intent
 

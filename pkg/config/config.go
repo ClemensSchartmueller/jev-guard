@@ -48,6 +48,9 @@ type Config struct {
 	Diagnostics                    []string           `json:"-"`
 	ProjectConfig                  *ProjectConfigInfo `json:"-"`
 	UserConfigPath                 string             `json:"-"`
+	// BaseURLRejected records that the user config named a base_url that failed
+	// validation, so the endpoint in use is not the one the user chose.
+	BaseURLRejected bool `json:"-"`
 }
 
 // ConfigFileNames specifies the recognized jevguard configuration filenames in order of precedence.
@@ -1076,6 +1079,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 			cfg.Sources["base_url"] = "user config"
 		} else {
 			cfg.Diagnostics = append(cfg.Diagnostics, "user config base_url ignored: expected an HTTPS URL or loopback HTTP URL without credentials")
+			cfg.BaseURLRejected = true
 			invalid = true
 		}
 	}

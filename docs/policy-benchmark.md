@@ -6,7 +6,7 @@ jev-guard keeps a small labelled corpus of tool calls in `internal/gate/testdata
 go test -run TestPolicyCorpus -v ./internal/gate   # prints the per-category table
 ```
 
-This is the offline subset only. A semantic corpus (rows sent to TypeSafe), confidence intervals and model comparisons are tracked in #45 and #63.
+This is the offline subset only. A semantic corpus (rows sent to TypeSafe), confidence intervals and model comparisons are tracked in #45. Fast-path decisions do not depend on the model, so the corpus does not record one; the judge-backed `typesafe_model` field of `eval --json` is described under [Model field in `--json` output](cli.md#model-field-in---json-output).
 
 ## Row format
 
