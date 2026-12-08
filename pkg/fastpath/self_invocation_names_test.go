@@ -22,6 +22,8 @@ func TestSelfInvocationPublishedBinaryNames(t *testing.T) {
 		{"Bash", "./jev-guard-linux-arm64 eval --cmd ls", harness.DecisionAsk},
 		{"Bash", "./jev-guard-linux-x64 --version", ""},
 		{"Bash", "jev-guardian ingest", ""},
+		{"Bash", "jev-guard-other ingest", ""},
+		{"Bash", "jev-guard-linux- ingest", ""},
 		{"Bash", "ls ./jev-guard-linux-x64", ""},
 	} {
 		got := checkSelfInvocation(&harness.NormalizedToolCall{ToolName: tc.tool, Command: tc.cmd})

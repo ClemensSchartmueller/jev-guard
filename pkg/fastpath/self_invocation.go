@@ -600,10 +600,13 @@ func groupStdin(text string) string {
 
 // isPublishedGuardName reports whether a lowercased program name, with its executable
 // extension removed, is another name the guard binary ships or installs under: a release
-// asset (jev-guard-<os>-<arch>) or the Windows 8.3 short name of any of them (JEV-GU~1).
+// asset (jev-guard-<os>-<arch>, any architecture) or the Windows 8.3 short name of any of
+// them (JEV-GU~1). Other names that merely start with "jev-guard-" are other programs.
 func isPublishedGuardName(name string) bool {
-	if strings.HasPrefix(name, "jev-guard-") {
-		return true
+	if rest, ok := strings.CutPrefix(name, "jev-guard-"); ok {
+		osName, arch, found := strings.Cut(rest, "-")
+		return found && (osName == "linux" || osName == "darwin" || osName == "windows") &&
+			arch != "" && strings.Trim(arch, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 	}
 	suffix, ok := strings.CutPrefix(name, "jev-gu~")
 	if !ok || suffix == "" {
