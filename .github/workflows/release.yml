@@ -5,13 +5,20 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+# Every job declares the least privilege it needs.
+permissions: {}
+
+# The tag only reaches shell steps through this variable, and the build job
+# rejects anything but a stable vMAJOR.MINOR.PATCH tag before any later job runs.
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
   build:
     name: Build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -32,11 +39,20 @@ jobs:
             output: jev-guard-windows-amd64.exe
 
     steps:
+      - name: Validate release tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release tags must match vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: 'go.mod'
           # Deliberately uncached. A tag run can restore caches saved by main's
@@ -49,14 +65,17 @@ jobs:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+          OUTPUT: ${{ matrix.output }}
         run: |
-          go build -trimpath -ldflags="-s -w -X jev-guard/pkg/cli.Version=${{ github.ref_name }} -X jev-guard/pkg/cli.Commit=${{ github.sha }} -X 'jev-guard/pkg/cli.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" -o dist/${{ matrix.output }} .
+          build_date="$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"
+          go build -trimpath -ldflags="-s -w -X jev-guard/pkg/cli.Version=${RELEASE_TAG} -X jev-guard/pkg/cli.Commit=${GITHUB_SHA} -X jev-guard/pkg/cli.Date=${build_date}" -o "dist/${OUTPUT}" .
 
       - name: Upload Build Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: binary-${{ matrix.output }}
           path: dist/${{ matrix.output }}
+          if-no-files-found: error
           retention-days: 1
 
   release:
@@ -67,11 +86,13 @@ jobs:
       contents: write
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Verify npm package version matches tag
         run: |
-          test "v$(node -p "require('./npm/jev-guard/package.json').version")" = "${GITHUB_REF_NAME}"
+          test "v$(node -p "require('./npm/jev-guard/package.json').version")" = "${RELEASE_TAG}"
 
       # The release text comes from a reviewed, committed file, so the release
       # is public with its final wording from the start. A missing file stops
@@ -79,42 +100,48 @@ jobs:
       - name: Read release notes
         id: notes
         run: |
-          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          notes="docs/release-notes/${RELEASE_TAG}.md"
           test -s "$notes"
           title="$(head -n 1 "$notes")"
           case "$title" in
-            "# ${GITHUB_REF_NAME} "*) ;;
-            *) echo "::error::$notes must start with '# ${GITHUB_REF_NAME} — <title>'"; exit 1 ;;
+            "# ${RELEASE_TAG} "*) ;;
+            *) echo "::error::$notes must start with '# ${RELEASE_TAG} — <title>'"; exit 1 ;;
           esac
           echo "path=$notes" >> "$GITHUB_OUTPUT"
           echo "title=${title#\# }" >> "$GITHUB_OUTPUT"
 
       - name: Download Artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: binary-*
           path: dist
           merge-multiple: true
+          digest-mismatch: error
 
       - name: Generate SHA256 Checksums
         run: |
-          cd dist
-          sha256sum jev-guard-* > checksums.txt
+          # The manifest generator requires every supported binary before writing.
+          node npm/jev-guard/scripts/write-checksums.js dist "$RUNNER_TEMP/release-checksums.json"
+          jq -r 'to_entries[] | "\(.value)  \(.key)"' "$RUNNER_TEMP/release-checksums.json" > dist/checksums.txt
 
       - name: Upload Release Assets
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: ${{ steps.notes.outputs.title }}
           body_path: ${{ steps.notes.outputs.path }}
+          fail_on_unmatched_files: true
           files: |
-            dist/*
+            dist/jev-guard-*
+            dist/checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   npm:
     name: Publish npm launcher
-    needs: release
+    needs: [build, release]
     runs-on: ubuntu-24.04
+    # Trusted publishing is bound to this environment.
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -123,19 +150,40 @@ jobs:
         working-directory: npm/jev-guard
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
+      # The launcher verifies binaries against digests embedded in the package.
+      # They come from the build job's artifacts in this run, never from the
+      # public release.
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: ${{ runner.temp }}/binaries
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Embed binary checksums
+        env:
+          BINARIES: ${{ runner.temp }}/binaries
+        run: |
+          node scripts/write-checksums.js "$BINARIES" checksums.json
+          jq -e 'length == 5 and all(.[]; type == "string" and test("^[0-9a-f]{64}$"))' checksums.json
+
       - name: Test and inspect npm package
         run: |
           npm test
           npm pack --dry-run
+          npm pack --dry-run --json | jq -e 'any(.[0].files[]; .path == "checksums.json")'
 
       - name: Publish npm package
         run: npm publish --access public

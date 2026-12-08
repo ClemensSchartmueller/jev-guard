@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -246,6 +247,59 @@ func TestInitCommandRejectsInvalidOptions(t *testing.T) {
 		if action != ActionHandled || code != 1 || !strings.Contains(stderr.String(), "Error:") {
 			t.Fatalf("args %v: action=%v code=%d stderr=%q", args, action, code, stderr.String())
 		}
+	}
+}
+
+func TestInitFromNPMLaunchRegistersInstalledBinary(t *testing.T) {
+	const childEnv = "JEV_GUARD_TEST_NPM_INIT"
+	if os.Getenv(childEnv) == "1" {
+		runner := NewRunner(os.Stdout, os.Stderr, func() bool { return false })
+		action, code := runner.EvaluateArgs([]string{"init", "--agent", "claude"})
+		if action != ActionHandled || code != 0 {
+			t.Fatalf("init: action=%v code=%d", action, code)
+		}
+		return
+	}
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(root, ".jevguard", "bin")
+	launchDir := filepath.Join(binDir, ".npm-launch-test")
+	if err := os.MkdirAll(launchDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "jev-guard"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(launchDir, name)
+	if err := os.WriteFile(exe, binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestInitFromNPMLaunchRegistersInstalledBinary$")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), childEnv+"=1", "JEV_GUARD_NPM_INIT=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+
+	handlers := generatedHandlers(t, initSettingsPath("claude", "project", root, root), "claude")
+	preToolUse := handlers["PreToolUse"]
+	if len(preToolUse) != 1 {
+		t.Fatalf("got %d pre-tool hooks, want one", len(preToolUse))
+	}
+	if got, _ := handlerRuns(t, preToolUse[0]); got != filepath.Join(binDir, name) {
+		t.Fatalf("configured executable = %q, want installed binary", got)
 	}
 }
 
