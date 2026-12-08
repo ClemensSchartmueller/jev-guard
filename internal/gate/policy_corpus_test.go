@@ -3,6 +3,7 @@ package gate
 import (
 	"encoding/json"
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -184,7 +185,7 @@ func TestPolicyCorpus(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
-	t.Setenv("JEV_GUARD_HOME", filepath.Join(root, "jevguard-home"))
+	testprofile.UseStateDir(t, filepath.Join(root, "jevguard-home"))
 	t.Setenv("TYPESAFE_API_KEY", "")
 
 	tallies := map[string]*corpusTally{}

@@ -91,7 +91,7 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
 ### Other installation methods
 
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/ClemensSchartmueller/jev-guard/releases) (checksums in `checksums.txt`), then run `jev-guard init` in your project.
-- **From source:** clone this repository and run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows). Both install to `~/.jevguard/bin`. `install.sh` builds from source if Go is available, otherwise it downloads the latest release binary, and it only prints a reminder to add `~/.jevguard/bin` to your shell profile. `install.ps1` adds it to your user `PATH`. Then run `jev-guard init`.
+- **From source:** clone this repository and run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows). Both install to `~/.jevguard/bin`. They build from source if Go is available; otherwise they download a release binary, verify its SHA-256 against the release's `checksums.txt`, and refuse to install it if the check fails or no SHA-256 tool is available. Set `JEV_GUARD_VERSION` to pin a release tag such as `v0.6.0` (default: `latest`; `install.ps1` also takes `-Version`), or `JEV_GUARD_REPO` to download from another repository (`owner/name`). `install.sh` only prints a reminder to add `~/.jevguard/bin` to your shell profile. `install.ps1` adds it to your user `PATH` unless you pass `-NoPathUpdate`. Then run `jev-guard init`.
 - **Manual hook files:** see [docs/hooks.md](docs/hooks.md).
 
 ## How it works
@@ -120,7 +120,7 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
      ✅ ALLOW / ⚠️ ASK / ⛔ DENY  ──▶  translated into each agent's hook format
 ```
 
-Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block (exit code 2) with the reason sent to the agent, in every mode. That is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
+Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent, in every mode (exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` in Codex). That is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
 
 Your stated intent comes from your latest prompt: through hooks in Claude Code and Codex, and in Antigravity only if you opt in to reading the conversation transcript ([details and risk](docs/security-model.md#intent-per-agent)). If it is missing or unusable, `jev-guard` decides without it.
 

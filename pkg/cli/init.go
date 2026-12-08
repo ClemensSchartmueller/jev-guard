@@ -17,6 +17,10 @@ import (
 // AntigravityHookFlag selects the response protocol even if stdin cannot be parsed.
 const AntigravityHookFlag = "--antigravity-hook"
 
+// CodexHookFlag selects the Codex response protocol (a JSON deny on exit 0)
+// even if stdin cannot be parsed or carries no turn_id.
+const CodexHookFlag = "--codex-hook"
+
 const preToolUseTimeoutSeconds = 20
 
 var initAgents = []string{"claude", "codex", "antigravity"}
@@ -75,6 +79,12 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		fmt.Fprintf(r.Stderr, "Error: resolve jev-guard executable: %v\n", err)
 		return ActionHandled, 1
 	}
+	// The npm launcher runs init from a private copy beneath the install
+	// directory. Hooks must keep using the installed path after cleanup.
+	launchDir := filepath.Dir(exe)
+	if os.Getenv("JEV_GUARD_NPM_INIT") == "1" && strings.HasPrefix(filepath.Base(launchDir), ".npm-launch-") {
+		exe = filepath.Join(filepath.Dir(launchDir), filepath.Base(exe))
+	}
 	selected := selectInitAgents(agent, scope, cwd, home)
 	if agent == "" {
 		fmt.Fprintf(r.Stdout, "Detected agents: %s\n", strings.Join(selected, ", "))
@@ -82,6 +92,13 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	failed := false
 	for _, name := range selected {
 		path := initSettingsPath(name, scope, cwd, home)
+		if scope == "project" {
+			if err := requireRealProjectDir(filepath.Dir(path)); err != nil {
+				fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
+				failed = true
+				continue
+			}
+		}
 		changed, err := installAgentHooks(path, name, exe)
 		if err != nil {
 			fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
@@ -99,7 +116,7 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	}
 	fmt.Fprintln(r.Stdout, "Run `jev-guard config show` to check policy and API key status.")
 	if agent == "codex" || agent == "all" || containsAgent(selected, "codex") {
-		fmt.Fprintln(r.Stdout, "Codex: review and trust the Codex hooks with `/hooks` before they can run. New or changed hooks (including UserPromptSubmit and Stop) must be re-trusted.")
+		fmt.Fprintln(r.Stdout, "If init installed or updated the Codex gate, the gate is off until you approve it in `/hooks`. Review and approve any new or changed UserPromptSubmit and Stop hooks there too.")
 	}
 	return ActionHandled, 0
 }
@@ -150,6 +167,25 @@ func selectInitAgents(requested, scope, cwd, home string) []string {
 	return initAgents
 }
 
+// requireRealProjectDir refuses a project harness directory (.claude, .codex,
+// .agents inside cwd) that exists as anything but a real directory, so init
+// never writes hook files through a symlink or junction planted in the
+// project. A missing directory is created later. User-scope directories are
+// not checked: dotfile managers commonly symlink them.
+func requireRealProjectDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("refusing %s: not a real directory (a symbolic link, junction or file)", dir)
+	}
+	return nil
+}
+
 func initSettingsPath(agent, scope, cwd, home string) string {
 	return hookconfig.SettingsPath(agent, scope, cwd, home)
 }
@@ -185,9 +221,11 @@ func quoteHookExecutable(agent, exe string) (string, error) {
 //   - Windows, Codex, any other path: Codex runs hooks in PowerShell (cmd.exe
 //     only when no PowerShell is installed), so the path follows PowerShell's
 //     call operator as a single-quoted string.
-//   - Windows, Antigravity, any other path: it documents cmd /c but not how it
-//     quotes the command there, so the path is double-quoted, which cmd.exe
-//     reads only if the string reaches it unchanged. doctor warns about this.
+//   - Windows, Antigravity, any other path: Antigravity runs hooks as
+//     cmd /s /c "<command>", setting the command line itself, so cmd.exe gets
+//     the command unchanged and the path is double-quoted. A path with a
+//     character cmd.exe could still expand, or a quote, is rejected.
+//     The unquoted and short forms come first because they need no quoting.
 func quoteHookExecutableForOS(agent, exe, goos string, short func(string) string) (string, error) {
 	if strings.ContainsAny(exe, "\r\n\x00") {
 		return "", fmt.Errorf("path contains a control character")
@@ -247,7 +285,9 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		if err := json.Unmarshal(data, &root); err != nil || root == nil {
 			return false, fmt.Errorf("invalid JSON object at %s: %v", path, err)
 		}
-		mode = info.Mode().Perm()
+		// Keep the owner's read/write and at most read for others: a rewritten
+		// file is never group- or world-writable.
+		mode = info.Mode().Perm()&0644 | 0600
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
@@ -313,9 +353,10 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		"codex": {
 			matcher:   "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
 			onFailure: "block",
+			args:      []string{CodexHookFlag},
 		},
 		"antigravity": {
-			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
+			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
 			args:    []string{AntigravityHookFlag},
 		},
 	}[agent]

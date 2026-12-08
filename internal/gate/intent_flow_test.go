@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"jev-guard/internal/testprofile"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +20,13 @@ import (
 
 const transcriptModelRecord = `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"ok"}` + "\n"
 
-// agHome isolates the home directory and session cache, and writes a transcript for conv.
+// agHome isolates the home directory and session state directory, and writes a transcript for conv.
 func agHome(t *testing.T, conv, body string) (home, path string) {
 	t.Helper()
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv("JEV_GUARD_HOME", filepath.Join(home, ".jevguard"))
+	testprofile.UseStateDir(t, filepath.Join(home, ".jevguard"))
 	if err := os.MkdirAll(session.GetSessionsDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestNewIntentPathsRespectCanonicalReadTarget(t *testing.T) {
 // Turn scoping decides what the gate does, not only what is stored: only the matching
 // turn's intent defers a sensitive read to TypeSafe.
 func TestCodexFlow_StaleTurnIntentDoesNotDeferSensitiveRead(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"cx","turn_id":"turn-A","prompt":"show me the .env file"}`)
 	cwd := t.TempDir()
 	run := func(turn string) *gateTrace {
@@ -251,17 +252,17 @@ func TestCodexFlow_StaleTurnIntentDoesNotDeferSensitiveRead(t *testing.T) {
 	}
 }
 
-func TestCodexAbortHoldBlocksWithExitTwo(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+func TestCodexAbortHoldDeniesWithJSON(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"cx","turn_id":"turn-A","prompt":"Stop! Cancel all operations"}`)
 	call, cfg := toolCall(t, "cx", "turn-B")
 	hold := applySessionContext(call, cfg, io.Discard)
 	if hold == nil {
 		t.Fatal("expected a hold")
 	}
-	code, _, err := harness.FormatResponseForCall(call, *hold)
-	if err != nil || code != 2 || call.Harness != harness.HarnessCodex {
-		t.Fatalf("code=%d err=%v harness=%s", code, err, call.Harness)
+	code, out, err := harness.FormatResponseForCall(call, *hold)
+	if err != nil || code != 0 || call.Harness != harness.HarnessCodex || !strings.Contains(string(out), `"permissionDecision":"deny"`) {
+		t.Fatalf("code=%d out=%q err=%v harness=%s", code, out, err, call.Harness)
 	}
 }
 
@@ -337,7 +338,8 @@ func TestEvalReportsCodexHarnessFromStringTurnID(t *testing.T) {
 	}
 	rep := e.report("--payload="+payload, "--offline")
 	requireVerdict(t, rep, harness.DecisionAsk, "fastpath_sensitive")
-	if rep.Harness != string(harness.HarnessCodex) || rep.HookExitCode == nil || *rep.HookExitCode != 2 {
+	if rep.Harness != string(harness.HarnessCodex) || rep.HookExitCode == nil || *rep.HookExitCode != 0 ||
+		!strings.Contains(rep.HarnessOutput, `"permissionDecision":"deny"`) {
 		t.Errorf("%+v", rep)
 	}
 }
@@ -376,7 +378,7 @@ func TestTurnKeyRequiredOnBothSides(t *testing.T) {
 		{name: "no keys, no call turn", stored: session.SessionState{TurnID: 7}, wantIntent: prompt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			state := tc.stored
 			state.SessionID, state.Prompt = "shared", prompt
 			if err := session.SaveSession(&state); err != nil {
@@ -394,7 +396,7 @@ func TestTurnKeyRequiredOnBothSides(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+"/abort still holds", func(t *testing.T) {
-			t.Setenv("JEV_GUARD_HOME", t.TempDir())
+			testprofile.UseStateDir(t, t.TempDir())
 			state := tc.stored
 			state.SessionID, state.Prompt = "shared", "stop"
 			if err := session.SaveSession(&state); err != nil {
@@ -573,7 +575,7 @@ func TestUnusableTurnIDNeverYieldsIntent(t *testing.T) {
 	}
 	saveIngest := func(t *testing.T, turn, prompt string) {
 		t.Helper()
-		t.Setenv("JEV_GUARD_HOME", t.TempDir())
+		testprofile.UseStateDir(t, t.TempDir())
 		state, err := harness.ParseIngestPayload([]byte(`{"session_id":"shared","turn_id":` + turn + `,"prompt":` + jsonString(prompt) + `}`))
 		if err != nil {
 			t.Fatal(err)
@@ -625,7 +627,7 @@ func TestUnusableTurnIDNeverYieldsIntent(t *testing.T) {
 	})
 	// The same record through the real ingest command.
 	t.Run("ingest command", func(t *testing.T) {
-		t.Setenv("JEV_GUARD_HOME", t.TempDir())
+		testprofile.UseStateDir(t, t.TempDir())
 		ingest(t, `{"session_id":"shared","turn_id":"","prompt":"show me the .env file"}`)
 		call, hold := apply(t, "99")
 		if hold != nil || call.UserIntent != "" {

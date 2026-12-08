@@ -24,8 +24,8 @@ import (
 // that runs eval must go through newEvalEnv, which injects temp paths. Without this, a test
 // would read (and the trust-registry helpers would write) the real ~/.jevguard, because
 // config paths come from the OS account (user.Current), not from $HOME. testprofile.Run also
-// makes config's account-backed loaders panic, runs the whole binary in a temp
-// HOME/JEV_GUARD_HOME, and fails if the real user config or trust registry changed.
+// makes config's account-backed loaders panic, runs the whole binary in a temp HOME and
+// session state directory, and fails if the real user config or trust registry changed.
 func TestMain(m *testing.M) {
 	os.Exit(testprofile.Run(m, func(string) {
 		evalLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
@@ -70,7 +70,7 @@ func newEvalEnv(t *testing.T, userConfigJSON string) *evalEnv {
 func (e *evalEnv) activate() {
 	e.t.Setenv("HOME", e.root)
 	e.t.Setenv("USERPROFILE", e.root)
-	e.t.Setenv("JEV_GUARD_HOME", e.jevHome)
+	testprofile.UseStateDir(e.t, e.jevHome)
 	evalLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
 		cfg := config.LoadConfigForCallWithPaths(call, e.userConfig, e.trust)
 		e.requireIsolated("user config", cfg.UserConfigPath)
@@ -220,6 +220,42 @@ func TestEvalExplainShowsStages(t *testing.T) {
 	code, viaCommand, errOut := e.runCmd(RunExplain, "--cmd", "cat .env", "--offline", "--cwd", ws)
 	if code != 0 || errOut != "" || viaCommand != viaFlag {
 		t.Fatalf("explain command differs from eval --explain: code=%d stderr=%q\n%s", code, errOut, viaCommand)
+	}
+}
+
+func TestEvalPayloadBoundaryDetails(t *testing.T) {
+	e := newEvalEnv(t, "")
+	ws := e.workspace()
+	for _, tc := range []struct {
+		name        string
+		payload     string
+		override    bool
+		status      string
+		contained   bool
+		explanation string
+	}{
+		{"missing root", `{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`, false, "no_workspace_root", false, "no workspace root reported by the harness"},
+		{"working directory override", `{"toolCall":{"name":"view_file","args":{"AbsolutePath":` + jsonString(filepath.Join(ws, "notes.txt")) + `}}}`, true, "contained", true, "target is inside the workspace"},
+		{"contained extra targets", `{"tool_name":"move_file","tool_input":{"path":["notes.txt","other.txt"]}}`, true, "contained", true, "all targets are inside the workspace"},
+		{"escaped extra target", `{"tool_name":"move_file","tool_input":{"path":["../notes.txt"]}}`, true, "escaped", false, "a target or the working directory is OUTSIDE the workspace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(e.root, "payload.json")
+			if err := os.WriteFile(path, []byte(tc.payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--payload", path, "--offline"}
+			if tc.override {
+				args = append(args, "--cwd", ws)
+			}
+			rep := e.report(args...)
+			if rep.BoundaryStatus != tc.status || rep.Contained == nil || *rep.Contained != tc.contained {
+				t.Errorf("boundary status = %q, boundary contained = %v, want %q and %t", rep.BoundaryStatus, rep.Contained, tc.status, tc.contained)
+			}
+			if out := e.mustRun(append(args, "--explain")...); !strings.Contains(out, tc.explanation) {
+				t.Errorf("boundary explanation missing %q in:\n%s", tc.explanation, out)
+			}
+		})
 	}
 }
 

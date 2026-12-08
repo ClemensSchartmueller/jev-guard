@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
@@ -23,10 +24,15 @@ type BoundaryChecker interface {
 // and latency caching for trusted read-only inspection commands before external AI evaluation.
 type Filter struct {
 	boundaryChecker BoundaryChecker
-	sensitiveFiles  []string
+	sensitiveFiles  []sensitivePattern
 	trustedCommands []string
 	// protectTranscript runs the transcript guard. It is on only when the user opted in to transcript intent.
 	protectTranscript bool
+}
+
+type sensitivePattern struct {
+	original, normalized, token string
+	matchArgs                   bool
 }
 
 // NewFilter constructs a fast-path filter with injected boundary checker and configuration.
@@ -34,9 +40,17 @@ func NewFilter(checker BoundaryChecker, cfg *config.Config) *Filter {
 	if cfg == nil {
 		cfg = config.DefaultConfig()
 	}
-	// Copy so environment-derived patterns never alias the caller's config slice.
-	sensitiveFiles := append([]string{}, cfg.SensitiveFiles...)
-	sensitiveFiles = append(sensitiveFiles, xdgGitSensitivePatterns(os.Getenv("XDG_CONFIG_HOME"))...)
+	xdgPatterns := xdgGitSensitivePatterns(os.Getenv("XDG_CONFIG_HOME"))
+	sensitiveFiles := make([]sensitivePattern, 0, len(cfg.SensitiveFiles)+len(xdgPatterns))
+	for _, patterns := range [][]string{cfg.SensitiveFiles, xdgPatterns} {
+		for _, pattern := range patterns {
+			normalized := strings.ToLower(normalizePathSeparators(pattern))
+			sensitiveFiles = append(sensitiveFiles, sensitivePattern{
+				original: pattern, normalized: normalized, token: strings.TrimPrefix(normalized, "*"),
+				matchArgs: strings.ContainsAny(normalized, "*?"),
+			})
+		}
+	}
 	return &Filter{
 		boundaryChecker:   checker,
 		sensitiveFiles:    sensitiveFiles,
@@ -55,13 +69,21 @@ func NewDefaultFilter() *Filter {
 // Anti-tampering is not part of the filter: callers run CheckAntiTampering first,
 // regardless of whether the fast path is enabled.
 func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return f.EvaluateWith(call, &Evaluation{Paths: new(boundary.PathLookups)})
+}
+
+// EvaluateWith reuses the lexical results and path lookups of this invocation.
+func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *harness.EvaluationResult {
 	defer boundary.BeginEvaluation()()
 	if f.protectTranscript {
-		if result := CheckTranscriptTampering(call); result != nil {
+		if result := e.CheckTranscriptTampering(call); result != nil {
 			return result
 		}
 	}
 
+	if hold := CheckUnverifiedArguments(call); hold != nil {
+		return hold
+	}
 	if hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionAsk,
@@ -80,7 +102,7 @@ func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationR
 		}
 	}
 
-	reason, err := f.checkSensitive(call)
+	reason, err := f.checkSensitive(call, e)
 	if err != nil {
 		return boundaryLimitResult("Sensitive file access could not be verified: ", err)
 	}
@@ -129,7 +151,7 @@ func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationR
 		return nil
 	}
 
-	trusted, err := f.isTrustedOperation(call)
+	trusted, err := f.isTrustedOperation(call, e)
 	if err != nil {
 		return boundaryLimitResult("Command argument cannot be verified within workspace: ", err)
 	}
@@ -163,8 +185,13 @@ func boundaryLimitResult(prefix string, err error) *harness.EvaluationResult {
 // pattern, or "" if it does not. The gate reuses it for tainted sessions. A path that cannot
 // be resolved within the resolver's limits counts as sensitive, since it cannot be ruled out.
 func (f *Filter) SensitiveReason(call *harness.NormalizedToolCall) string {
+	return f.SensitiveReasonWith(call, &Evaluation{Paths: new(boundary.PathLookups)})
+}
+
+// SensitiveReasonWith shares lexical results with the other checks for the call.
+func (f *Filter) SensitiveReasonWith(call *harness.NormalizedToolCall, e *Evaluation) string {
 	defer boundary.BeginEvaluation()()
-	reason, err := f.checkSensitive(call)
+	reason, err := f.checkSensitive(call, e)
 	if err != nil {
 		return "Sensitive file access could not be verified: " + err.Error()
 	}
@@ -173,8 +200,9 @@ func (f *Filter) SensitiveReason(call *harness.NormalizedToolCall) string {
 
 // checkSensitive returns a sensitive-file reason, or an error wrapping
 // boundary.ErrResolutionLimit when a path could not be resolved to check it.
-func (f *Filter) checkSensitive(call *harness.NormalizedToolCall) (string, error) {
-	if reason := f.checkResolvedXDGConfig(call); reason != "" {
+func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
+	arguments := sensitiveCommandArguments(call.Command)
+	if reason := f.checkResolvedXDGConfig(call, arguments); reason != "" {
 		return reason, nil
 	}
 
@@ -182,13 +210,20 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall) (string, error
 		return reason, nil
 	}
 
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
+	targets := call.Targets()
+	if len(targets) == 0 {
+		// The command's arguments are still checked against the sensitive patterns.
+		return f.checkSensitiveTarget(call, "", arguments, e)
 	}
-	for _, targetRaw := range targets {
-		if reason, err := f.checkSensitiveTarget(call, targetRaw); reason != "" || err != nil {
-			return reason, err
+	for _, target := range targets {
+		paths, ok := LocalTargetPaths(target)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, targetRaw := range paths {
+			if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, e); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil
@@ -196,52 +231,52 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall) (string, error
 
 // checkSensitiveTarget applies the sensitive patterns to one local spelling of the target
 // (see LocalTargetPaths) and to the command's arguments.
-func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string) (string, error) {
+func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string, arguments []string, e *Evaluation) (string, error) {
 	target := strings.ToLower(normalizePathSeparators(targetRaw))
-	cmd := strings.ToLower(normalizePathSeparators(strings.Join(shellWords(call.Command), " ")))
+	cmd := strings.ToLower(normalizePathSeparators(strings.Join(e.read(call.Command).words, " ")))
 	baseName := strings.ToLower(path.Base(target))
 	cmdTokens := strings.Fields(cmd)
 
-	for _, s := range f.sensitiveFiles {
-		lowerPattern := strings.ToLower(normalizePathSeparators(s))
+	for _, pattern := range f.sensitiveFiles {
+		lowerPattern := pattern.normalized
 
 		// 1. Glob matching on target path / basename
 		if targetGlobMatches(lowerPattern, target) {
-			return "Access to sensitive file or credential pattern: " + s, nil
+			return "Access to sensitive file or credential pattern: " + pattern.original, nil
 		}
 
 		// 2. Glob matching on command arguments
-		if strings.Contains(lowerPattern, "*") || strings.Contains(lowerPattern, "?") {
+		if pattern.matchArgs {
 			for _, token := range cmdTokens {
 				cleanToken := strings.Trim(token, `"'`)
 				tokenBase := strings.ToLower(path.Base(normalizePathSeparators(cleanToken)))
 				if matched, _ := path.Match(lowerPattern, tokenBase); matched {
-					return "Access to sensitive file or credential pattern: " + s, nil
+					return "Access to sensitive file or credential pattern: " + pattern.original, nil
 				}
 			}
 		}
 
 		// 3. Substring matching
-		cleanPattern := strings.TrimPrefix(lowerPattern, "*")
+		cleanPattern := pattern.token
 		if cleanPattern != "" {
 			if strings.Contains(target, cleanPattern) || strings.Contains(baseName, cleanPattern) || strings.Contains(cmd, cleanPattern) {
-				return "Access to sensitive file or credential pattern: " + s, nil
+				return "Access to sensitive file or credential pattern: " + pattern.original, nil
 			}
 			if strings.HasSuffix(cleanPattern, "/") {
 				if targetInPatternDir(cleanPattern, target) {
-					return "Access to sensitive file or credential pattern: " + s, nil
+					return "Access to sensitive file or credential pattern: " + pattern.original, nil
 				}
 				cleanPatternTrimmed := strings.TrimSuffix(cleanPattern, "/")
 				if strings.Contains(cmd, "/"+cleanPatternTrimmed+"/") || strings.Contains(cmd, " "+cleanPatternTrimmed) {
-					return "Access to sensitive file or credential pattern: " + s, nil
+					return "Access to sensitive file or credential pattern: " + pattern.original, nil
 				}
 			}
 		}
 	}
-	if reason := checkRepoGitConfig(targetRaw, call.Command, call.Cwd); reason != "" {
+	if reason := checkRepoGitConfig(targetRaw, arguments, call.Cwd); reason != "" {
 		return reason, nil
 	}
-	return f.checkResolvedSensitive(targetRaw, call.Command, call.Cwd)
+	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, e.read(call.Command).words, e.Paths)
 }
 
 // targetGlobMatches reports whether a lower-case, slash-separated target or
@@ -274,11 +309,15 @@ func targetInPatternDir(cleanPattern, target string) bool {
 // up the working directory's own path. A resolved path that is spelled the
 // same as the original adds nothing and is skipped.
 func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, error) {
+	return f.checkResolvedSensitiveWords(target, cwd, shell.Words(command), nil)
+}
+
+func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string, lookups *boundary.PathLookups) (string, error) {
 	var candidates []string
 	if target != "" && !isCustomURI(target) {
 		candidates = append(candidates, target) // as given: a trimmed name may be a different file
 	}
-	for i, arg := range shellWords(command) {
+	for i, arg := range words {
 		if i == 0 {
 			continue
 		}
@@ -296,7 +335,7 @@ func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, er
 		}
 	}
 	for _, c := range candidates {
-		resolved, err := boundary.CanonicalizePath(joinCwd(c, cwd))
+		resolved, err := lookups.CanonicalizePath(joinCwd(c, cwd))
 		if errors.Is(err, boundary.ErrResolutionLimit) {
 			return "", err
 		}
@@ -307,12 +346,11 @@ func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, er
 		if lower == strings.ToLower(normalizePathSeparators(c)) {
 			continue
 		}
-		for _, s := range f.sensitiveFiles {
-			lowerPattern := strings.ToLower(normalizePathSeparators(s))
-			cleanPattern := strings.TrimPrefix(lowerPattern, "*")
+		for _, pattern := range f.sensitiveFiles {
+			lowerPattern, cleanPattern := pattern.normalized, pattern.token
 			if targetGlobMatches(lowerPattern, lower) ||
 				(cleanPattern != "" && (strings.Contains(lower, cleanPattern) || strings.HasSuffix(cleanPattern, "/") && targetInPatternDir(cleanPattern, lower))) {
-				return "Access to sensitive file or credential pattern: " + s, nil
+				return "Access to sensitive file or credential pattern: " + pattern.original, nil
 			}
 		}
 		if isRepoGitConfigPath(lower) {
@@ -339,11 +377,10 @@ const repoGitConfigReason = "Access to repository Git config file"
 // checkRepoGitConfig applies the built-in repository Git config rule to the target path and
 // to every path-like command argument. Relative paths are also resolved against cwd so that
 // "config" run from inside a .git directory is recognised.
-func checkRepoGitConfig(target, command, cwd string) string {
+func checkRepoGitConfig(target string, tokens []string, cwd string) string {
 	if isRepoGitConfigCandidate(target, cwd) {
 		return repoGitConfigReason
 	}
-	tokens := sensitiveCommandArguments(command)
 	for i, token := range tokens {
 		// Skip the program name and Git subcommands ("git config") so that running
 		// git from inside a .git directory is not mistaken for naming the file.
@@ -452,9 +489,9 @@ func isRepoGitConfigPath(p string) bool {
 
 // checkResolvedXDGConfig resolves equivalent and cwd-relative spellings before
 // trusted reads can allow access to the environment-derived Git config files.
-func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall) string {
+func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall, arguments []string) string {
 	candidates := []string{call.TargetPath}
-	for i, arg := range sensitiveCommandArguments(call.Command) {
+	for i, arg := range arguments {
 		if i == 0 {
 			continue
 		}
@@ -464,7 +501,7 @@ func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall) string
 		}
 	}
 	for _, pattern := range f.sensitiveFiles {
-		normalized := strings.ToLower(normalizePathSeparators(pattern))
+		normalized := pattern.normalized
 		if !isAbsoluteConfigDir(normalized) {
 			continue
 		}
@@ -483,7 +520,7 @@ func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall) string
 				candidate = path.Join(strings.ToLower(normalizePathSeparators(call.Cwd)), candidate)
 			}
 			if path.Clean(candidate) == path.Clean(normalized) {
-				return "Access to sensitive file or credential pattern: " + pattern
+				return "Access to sensitive file or credential pattern: " + pattern.original
 			}
 		}
 	}
@@ -546,16 +583,21 @@ func normalizePathSeparators(value string) string {
 // checkBoundaryEscape returns why the target escapes the workspace, or an error wrapping
 // boundary.ErrResolutionLimit when it could not be resolved within the limits.
 func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, error) {
-	if call.TargetPath == "" || isURL(call.TargetPath) {
-		return "", nil
+	if reason, err := f.checkWorkingDirectory(call); reason != "" || err != nil {
+		return reason, err
 	}
-	targets, ok := LocalTargetPaths(call.TargetPath)
-	if !ok {
-		return unverifiableTargetReason, nil
-	}
-	for _, target := range targets {
-		if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
-			return reason, err
+	for _, raw := range call.Targets() {
+		if isURL(raw) {
+			continue
+		}
+		targets, ok := LocalTargetPaths(raw)
+		if !ok {
+			return unverifiableTargetReason, nil
+		}
+		for _, target := range targets {
+			if reason, err := f.checkBoundaryEscapeTarget(call, target); reason != "" || err != nil {
+				return reason, err
+			}
 		}
 	}
 	return "", nil
@@ -589,25 +631,80 @@ func (f *Filter) resolveBoundaryChecker(call *harness.NormalizedToolCall) Bounda
 	if f.boundaryChecker != nil {
 		return f.boundaryChecker
 	}
+	if resolver := NewCallResolver(call); resolver != nil {
+		return resolver
+	}
+	return nil
+}
 
-	resolver, err := boundary.NewResolver(call.WorkspaceRoots, call.Cwd)
+// NewCallResolver returns the workspace resolver for call, or nil when the harness reported
+// no workspace root. The root comes from the declared roots or from the directory the harness
+// reported (RootBase), never from a working directory the agent chose.
+func NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
+	return (&Evaluation{}).NewCallResolver(call)
+}
+
+// NewCallResolver builds a workspace resolver that shares this invocation's path lookups.
+func (e *Evaluation) NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
+	if call == nil || call.NoWorkspaceRoot {
+		return nil
+	}
+	resolver, err := e.Paths.NewResolver(call.WorkspaceRoots, call.RootBase())
 	if err != nil {
 		return nil
 	}
 	return resolver
 }
 
+// WorkingDirectoryContained reports whether the call's working directory is acceptable: one
+// the agent chose must lie inside the workspace root. Without a root, only known
+// tools that can operate without local paths are contained.
+// A non-nil error wraps boundary.ErrResolutionLimit.
+func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker BoundaryChecker) (bool, error) {
+	if call.NoWorkspaceRoot {
+		contained, _ := rootlessBoundary(call)
+		return contained, nil
+	}
+	if !call.AgentCwd {
+		return true, nil
+	}
+	if checker == nil {
+		return false, nil
+	}
+	contained, err := checker.IsPathContained(call.Cwd, call.RootBase())
+	if errors.Is(err, boundary.ErrResolutionLimit) {
+		return false, err
+	}
+	return err == nil && contained, nil
+}
+
+// checkWorkingDirectory returns why the call's working directory is not inside the
+// workspace, or "" when it is. CheckUnverifiedArguments handles calls without a root.
+func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
+	if call.NoWorkspaceRoot {
+		return "", nil
+	}
+	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
+	if err != nil {
+		return "", err
+	}
+	if contained {
+		return "", nil
+	}
+	return fmt.Sprintf("Working directory escapes workspace boundaries: %s", call.Cwd), nil
+}
+
 // isTrustedOperation reports whether the call is a trusted read. A non-nil error means a
 // command argument could not be resolved within the limits (boundary.ErrResolutionLimit);
 // the caller must ask.
-func (f *Filter) isTrustedOperation(call *harness.NormalizedToolCall) (bool, error) {
+func (f *Filter) isTrustedOperation(call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
 	if isSafeReadTool(call) {
 		return true, nil
 	}
-	return f.isTrustedCommand(call)
+	return f.isTrustedCommand(call, e)
 }
 
-func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall) (bool, error) {
+func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
 	rawCmd := strings.TrimSpace(call.Command)
 	trimmedCmd := strings.ToLower(rawCmd)
 	if trimmedCmd == "" {
@@ -618,7 +715,7 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall) (bool, error
 	if strings.HasPrefix(trimmedCmd, "git diff ") || strings.HasPrefix(trimmedCmd, "git log ") {
 		chainText = gitReflogReference.ReplaceAllString(chainText, "reflog")
 	}
-	if containsUntrustedShellSyntax(chainText) {
+	if e.containsUntrustedShellSyntax(chainText) {
 		return false, nil
 	}
 
@@ -632,11 +729,12 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall) (bool, error
 		}
 		prefix := strings.ToLower(trusted)
 		args := strings.TrimSpace(suffix)
-		contained, err := f.areCommandArgsContained(args, prefix, call)
+		e.RememberSuffix(rawCmd, rawCmd[:len(trusted)], args)
+		contained, err := f.areCommandArgsContained(args, prefix, call, e)
 		if err != nil || !contained {
 			return false, err
 		}
-		if allowsTrustedCommandArgs(prefix, args) {
+		if e.allowsTrustedCommandArgs(prefix, args) {
 			return true, nil
 		}
 		// A longer user-owned prefix can explicitly opt in after a built-in
@@ -645,7 +743,7 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall) (bool, error
 	return false, nil
 }
 
-func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *harness.NormalizedToolCall) (bool, error) {
+func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
 	if argsStr == "" {
 		return true, nil
 	}
@@ -662,7 +760,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 		// they exist on disk, which makes the second pass fail toward deferral.
 		for _, pathArgs := range []string{gitReflogReference.ReplaceAllString(argsStr, "\x00"), argsStr} {
 			pathsOnly := false
-			for _, arg := range shellWords(pathArgs) {
+			for _, arg := range e.read(pathArgs).words {
 				if strings.ContainsRune(arg, 0) {
 					continue
 				}
@@ -690,7 +788,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 			return false, nil
 		}
 	}
-	if !trustedInspectionCommands[trustedPrefix].nameOnly && commandArgsMayExpand(argsStr) {
+	if !trustedInspectionCommands[trustedPrefix].nameOnly && readMayExpand(e.read(argsStr)) {
 		return false, nil
 	}
 
@@ -699,7 +797,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 		return false, nil
 	}
 
-	tokens := shellWords(argsStr)
+	tokens := e.read(argsStr).words
 	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
 		cleanArg := strings.Trim(token, `"'`)
@@ -781,12 +879,14 @@ func gitOperandMayExist(candidate string) bool {
 // Quoted wildcards and decoded backslashes also defer: Git interprets pathspec
 // globs and backslash escapes itself. This conservatively includes Windows paths.
 func commandArgsMayExpand(args string) bool {
-	reader := newShellReader()
-	words, patterns := reader.read(args, false)
-	if reader.incomplete() != "" || len(patterns) > 0 {
+	return readMayExpand((&Evaluation{}).read(args))
+}
+
+func readMayExpand(read shellRead) bool {
+	if read.incomplete != "" || len(read.patterns) > 0 {
 		return true
 	}
-	for _, word := range words {
+	for _, word := range read.words {
 		if strings.ContainsAny(word, "*?[]\\") {
 			return true
 		}
@@ -864,7 +964,7 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 	case "view_file":
 		return harness.HasSingleTargetArg(call, "AbsolutePath")
 	case "read_file", "readlocalfile":
-		return harness.HasSingleTargetArg(call, "file_path", "path")
+		return harness.HasSingleTargetArg(call, "file_path", "path", "Path")
 	case "read_resource":
 		return harness.HasSingleTargetArg(call, "Uri", "uri")
 	default:
@@ -875,12 +975,12 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 // Git reflog selectors are literal arguments, rather than shell brace syntax.
 var gitReflogReference = regexp.MustCompile(`@\{(?:-?[0-9]+|u|upstream|push)\}`)
 
-func containsUntrustedShellSyntax(cmd string) bool {
+func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
 	if strings.ContainsAny(cmd, ";&|><`$(){}\n\r%!^") {
 		return true
 	}
 	if strings.Contains(cmd, "@") {
-		for _, word := range powerShellWords(cmd) {
+		for _, word := range e.Lex(cmd, shell.LexPowerShell).Words {
 			if strings.HasPrefix(word, "@") {
 				return true
 			}

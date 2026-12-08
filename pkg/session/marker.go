@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,8 +65,12 @@ var markerSeq atomic.Uint64
 
 // newMarkerPath returns a fresh, unique marker path for one signal event.
 func newMarkerPath(sessionID, kind string) string {
+	path := SessionFilePath(sessionID)
+	if path == "" {
+		return ""
+	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatUint(markerSeq.Add(1), 36)
-	return SessionFilePath(sessionID) + "." + kind + "." + id
+	return path + "." + kind + "." + id
 }
 
 func taintMarkerPath(sessionID string) string { return newMarkerPath(sessionID, taintMarkerKind) }
@@ -87,6 +92,9 @@ var (
 )
 
 func writeMarker(path string, v interface{}) error {
+	if path == "" {
+		return errSessionStateUnavailable
+	}
 	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
 		return fmt.Errorf("failed to create sessions directory: %w", err)
 	}
@@ -132,7 +140,11 @@ type sessionMarkers struct {
 // listMarkers groups the marker files in the sessions directory by session
 // file base name.
 func listMarkers() (map[string]*sessionMarkers, error) {
-	entries, err := os.ReadDir(GetSessionsDir())
+	dir := GetSessionsDir()
+	if dir == "" {
+		return nil, errSessionStateUnavailable
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]*sessionMarkers{}, nil
@@ -147,7 +159,7 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	dir := GetSessionsDir()
 	for _, entry := range entries {
 		base, kind, ok := parseMarkerName(entry.Name())
-		if !ok || entry.IsDir() {
+		if !ok || entry.IsDir() || isLegacySessionFile(base) {
 			continue
 		}
 		m := groups[base]
@@ -168,14 +180,59 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 
 // markersFor lists the markers of one session.
 func markersFor(sessionID string) (*sessionMarkers, error) {
-	groups, err := listMarkers()
-	if err != nil {
-		return nil, err
+	dir := GetSessionsDir()
+	if dir == "" {
+		return nil, errSessionStateUnavailable
 	}
-	if m := groups[SafeSessionFileName(sessionID)]; m != nil {
+	m := &sessionMarkers{}
+	f, err := os.Open(dir)
+	if os.IsNotExist(err) {
 		return m, nil
 	}
-	return &sessionMarkers{}, nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+	}
+	defer f.Close()
+	base := SafeSessionFileName(sessionID)
+	prefix := base + "."
+	for {
+		names, err := f.Readdirnames(128)
+		for _, name := range names {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			if markerBase, _, ok := parseMarkerName(name); !ok || markerBase != base || isLegacySessionFile(base) {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			info, statErr := os.Lstat(path)
+			if os.IsNotExist(statErr) || (statErr == nil && info.IsDir()) {
+				continue
+			}
+			if statErr != nil {
+				return nil, fmt.Errorf("failed to inspect marker %s: %w", path, statErr)
+			}
+			m.Paths = append(m.Paths, path)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+		}
+	}
+	// The first filename still wins when two taint markers have the same mtime.
+	// Only the matching markers need to be ordered.
+	sort.Strings(m.Paths)
+	for _, path := range m.Paths {
+		_, kind, _ := parseMarkerName(filepath.Base(path))
+		if kind == taintMarkerKind {
+			m.taint = append(m.taint, path)
+		} else {
+			m.abort = append(m.abort, path)
+		}
+	}
+	return m, nil
 }
 
 // statMarker reports whether a fresh marker exists at path. A stat failure

@@ -5,13 +5,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
@@ -44,6 +44,12 @@ func SetAntiTamperingDeadlineForTesting(deadline time.Time) (restore func()) {
 // text names no protected file. Changes to harness hook configuration get ASK
 // (source fastpath_hook_config). Returns nil when the call is clean.
 func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return (&Evaluation{Paths: new(boundary.PathLookups)}).CheckAntiTampering(call)
+}
+
+// CheckAntiTampering runs the invariant using this invocation's cached lexical
+// and path observations.
+func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
 	if call == nil {
 		return nil
 	}
@@ -53,20 +59,20 @@ func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationRes
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPath(call.TargetPath) || hasJevguardArg(call) || patchTargetsJevguard(call) {
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
-	} else if deny, limit := commandWordsMentionJevguard(call); deny {
+	} else if deny, limit := e.commandWordsMentionJevguard(call); deny {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
 	} else if limit != "" {
 		overLimit = limit
 	} else {
-		self := checkSelfInvocation(call)
+		self := e.checkSelfInvocationUntil(call, newAntiTamperingDeadline())
 		if IsTamperingDenial(self) {
 			return self
 		}
-		if hook := checkHookConfigChanges(call); hook != nil {
+		if hook := e.checkHookConfigChanges(call); hook != nil {
 			return hook
 		}
 		return self
@@ -102,19 +108,19 @@ func IsTamperingDenial(result *harness.EvaluationResult) bool {
 const maxTamperingPathLookups = 8192
 
 // commandWordsMentionJevguard reads every command in the call the way a shell would (see
-// shellWords) and reports whether any word names a protected file once its quotes and escapes
+// shell.Words) and reports whether any word names a protected file once its quotes and escapes
 // are removed, so `cat ~/.jev\guard/x` and `cat ~/.jev"guard"/x` are caught. It also denies:
-//   - a path-like word that resolves into the security directory, which may be a custom
-//     JEV_GUARD_HOME whose name says nothing (see wordReachesJevguard); and
+//   - a path-like word that resolves into the security directory, through a symlink or
+//     variable whose name says nothing (see wordReachesJevguard); and
 //   - a glob or brace pattern that singles out a protected name, such as ~/.jev*/state or
 //     ~/.{jev,x}guard/state (see patternTargetsJevguard).
 //
 // All commands of a call share one shell-reading budget and the transcript guard's limits; a
 // call over them is reported in limit, never as clean. A denial found before the budget ran
 // out still counts.
-func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
-	c := &commandCheck{reader: newShellReader(), dirs: callWorkingDirs(call), resolved: map[string]bool{}}
-	c.reader.deadline = newAntiTamperingDeadline()
+func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+	c := &commandCheck{reader: e.reader(), paths: e.Paths, dirs: callWorkingDirs(call), resolved: map[string]bool{}}
+	c.reader.Deadline = newAntiTamperingDeadline()
 	if home, err := os.UserHomeDir(); err == nil {
 		c.home = home
 	}
@@ -129,11 +135,14 @@ func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, l
 		if mentionsJevguard(command) {
 			return true
 		}
-		if len(command) > maxGuardCommandBytes {
+		if len(command) > shell.MaxCommandBytes {
 			c.exceed("a command is over the limit the check will read")
 			return false
 		}
-		read, patterns := c.reader.read(command, false)
+		read, patterns := c.reader.Read(command, false)
+		if len(seen) == 1 && command == call.Command && !c.reader.Exhausted {
+			e.rememberRead(command, shellRead{read, patterns, c.reader.Incomplete()})
+		}
 		words += len(read)
 		return c.wordsTargetJevguard(read, patterns)
 	}
@@ -159,7 +168,7 @@ func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, l
 				return true, ""
 			}
 		}
-		if size > maxGuardCommandBytes {
+		if size > shell.MaxCommandBytes {
 			c.exceed("a command is over the limit the check will read")
 			continue
 		}
@@ -167,13 +176,13 @@ func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, l
 		if c.wordsTargetJevguard(list, nil) {
 			return true, ""
 		}
-		for _, payload := range c.reader.commandPayloads(list) {
+		for _, payload := range c.reader.CommandPayloads(list) {
 			if check(payload) {
 				return true, ""
 			}
 		}
 	}
-	if reason := c.reader.incomplete(); reason != "" {
+	if reason := c.reader.Incomplete(); reason != "" {
 		c.exceed(reason)
 	}
 	if words > maxGuardWords {
@@ -184,7 +193,8 @@ func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, l
 
 // commandCheck holds one call's state while its command words are checked.
 type commandCheck struct {
-	reader   *shellReader
+	reader   *shell.Reader
+	paths    *boundary.PathLookups
 	dirs     []string // working directories relative paths are resolved against
 	home     string
 	resolved map[string]bool
@@ -206,7 +216,7 @@ func (c *commandCheck) exceed(limit string) {
 
 func (c *commandCheck) wordsTargetJevguard(words, patterns []string) bool {
 	for _, word := range words {
-		if !c.reader.spend(len(word), 1) {
+		if !c.reader.Spend(len(word), 1) {
 			return false
 		}
 		if mentionsJevguard(word) || c.wordReachesJevguard(word) {
@@ -214,7 +224,7 @@ func (c *commandCheck) wordsTargetJevguard(words, patterns []string) bool {
 		}
 	}
 	for _, pattern := range patterns {
-		if !c.reader.spend(len(pattern), 1) {
+		if !c.reader.Spend(len(pattern), 1) {
 			return false
 		}
 		if c.shellPatternTargetsJevguard(pattern) {
@@ -225,10 +235,10 @@ func (c *commandCheck) wordsTargetJevguard(words, patterns []string) bool {
 }
 
 // wordReachesJevguard is pathReachesJevguard for a word the reader returned. Its variables are
-// filled in only when a shell would expand them (see shellReader.expands): '$X/state' is a
+// filled in only when a shell would expand them (see shell.Reader.expands): '$X/state' is a
 // literal name in every shell, and so is a word of an argument list.
 func (c *commandCheck) wordReachesJevguard(word string) bool {
-	return c.pathReachesJevguard(word, c.reader.expands[word])
+	return c.pathReachesJevguard(word, c.reader.Expands[word])
 }
 
 // pathReachesJevguard reports whether a word points into the security directory, as written,
@@ -241,8 +251,8 @@ func (c *commandCheck) wordReachesJevguard(word string) bool {
 // inside it, is caught. Option-like words are resolved as well, since after "--" they are
 // file operands.
 //
-// The configured directory is compared with by session.IsJevguardPathIn, so a custom
-// JEV_GUARD_HOME is protected under any spelling that reaches it, including symlinks. A
+// The security directory is compared with by session.IsJevguardPathIn, so it is
+// protected under any spelling that reaches it, including symlinks. A
 // leading ~ is expanded even when quoted, because PowerShell's file system provider expands
 // it itself. Every resolution draws on the call's boundary evaluation scope (see
 // CheckAntiTampering): words under one working directory share its resolved prefix, and a
@@ -355,7 +365,7 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 		c.exceed("the security directory could not be resolved: " + c.securityHomeErr.Error())
 		return false
 	}
-	in, err := session.IsJevguardPathIn(c.securityHome, path)
+	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.paths)
 	if errors.Is(err, boundary.ErrOSNameTooLong) {
 		// The OS rejected a name in the path as too long, within the path length limit, so
 		// the command cannot open this path either (common for long non-path words on
@@ -370,15 +380,15 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 }
 
 // shellPatternTargetsJevguard checks a glob or brace pattern from a command (see
-// shellReader.read) and each part of it between shell operators, with Bash's {a..z} sequences
+// shell.Reader.read) and each part of it between shell operators, with Bash's {a..z} sequences
 // rewritten. Bracket expressions are read as Bash reads them (see globMatch). Each part is
 // denied when:
 //   - it singles out a protected file name (patternCheck); or
 //   - one of its brace alternatives without wildcards is a path into the security directory
 //     (pathReachesJevguard); or
-//   - one of its alternatives with wildcards singles out the configured security directory
-//     (patternSinglesOutSecurityDir), so a custom JEV_GUARD_HOME whose name says nothing is
-//     protected from /srv/guard-hom?/state and /srv/guard-{home,x}/state too.
+//   - one of its alternatives with wildcards singles out the security directory
+//     (patternSinglesOutSecurityDir), so it is protected from ~/.jevguar?/state and
+//     ~/.j*/state too, which never spell its name.
 //
 // The variables a shell would expand in it are filled in from the hook's environment. A
 // pattern too large to expand is reported as over the limit rather than denied, since a
@@ -462,7 +472,7 @@ func isAlphaNumeric(c byte) bool {
 func escapePattern(literal string) string {
 	var out strings.Builder
 	for i := 0; i < len(literal); i++ {
-		if literal[i] == '$' || strings.IndexByte(patternMeta, literal[i]) >= 0 {
+		if literal[i] == '$' || strings.IndexByte(shell.PatternMeta, literal[i]) >= 0 {
 			out.WriteByte('\\')
 		}
 		out.WriteByte(literal[i])
@@ -628,17 +638,14 @@ func componentSinglesOut(pattern, name string) bool {
 	return !exact || !matched
 }
 
-// braceSequence matches Bash's {x..y} and {x..y..step} sequence expressions.
-var braceSequence = regexp.MustCompile(`\{(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.-?[0-9]+)?\}`)
-
 // expandBraceSequences rewrites each {x..y} letter sequence as the {a,b,...} alternatives it
 // stands for (stepping by one, which covers every element a larger step could produce), so
 // that expandBraces sees them. A letter sequence has at most 58 elements. A number sequence
 // is replaced by its first number: no protected name holds a digit, so every element matches
 // the same protected names.
 func expandBraceSequences(pattern string) string {
-	return braceSequence.ReplaceAllStringFunc(pattern, func(match string) string {
-		groups := braceSequence.FindStringSubmatch(match)
+	return shell.BraceSequence.ReplaceAllStringFunc(pattern, func(match string) string {
+		groups := shell.BraceSequence.FindStringSubmatch(match)
 		_, fromErr := strconv.Atoi(groups[1])
 		_, toErr := strconv.Atoi(groups[2])
 		switch {
@@ -654,7 +661,7 @@ func expandBraceSequences(pattern string) string {
 		var elements []string
 		for b := from; b <= to; b++ {
 			element := string(rune(b))
-			if strings.IndexByte(patternMeta+"^", b) >= 0 {
+			if strings.IndexByte(shell.PatternMeta+"^", b) >= 0 {
 				element = `\` + element
 			}
 			elements = append(elements, element)
@@ -666,30 +673,32 @@ func expandBraceSequences(pattern string) string {
 	})
 }
 
-// patchTargetsJevguard reports whether an apply_patch body in any argument adds, updates,
-// deletes or moves a file into the security directory. Relative headers are resolved against
-// each working directory.
-func patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
+// patchTargetsJevguard checks normalized targets and patch headers found in raw
+// arguments. Relative targets are resolved against each working directory.
+func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
+	targets := append([]string(nil), call.AdditionalTargets...)
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
-		if !strings.Contains(text, "*** ") {
-			continue
-		}
-		for _, match := range patchFileHeader.FindAllStringSubmatch(text, -1) {
-			target := strings.TrimSpace(match[1])
-			if target == "" {
-				continue
-			}
-			if mentionsJevguard(target) || session.IsJevguardPath(target) {
+		for _, target := range harness.PatchFileTargets(text) {
+			target = strings.TrimSpace(target)
+			if mentionsJevguard(target) {
 				return true
 			}
-			if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
-				continue
+			if target != "" {
+				targets = append(targets, target)
 			}
-			for _, dir := range dirs {
-				if session.IsJevguardPath(boundary.JoinPath(dir, target)) {
-					return true
-				}
+		}
+	}
+	for _, target := range targets {
+		if session.IsJevguardPathWithLookups(target, e.Paths) {
+			return true
+		}
+		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
+			continue
+		}
+		for _, dir := range dirs {
+			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
+				return true
 			}
 		}
 	}
@@ -704,10 +713,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // TargetPath, so a second path (such as "source" next to "dest") cannot slip through.
 // File-name patterns are checked with patternTargetsJevguard, because a glob need not
 // name the file exactly.
-func hasJevguardArg(call *harness.NormalizedToolCall) bool {
+func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(call.RawArgs[key]) {
-			if session.IsJevguardPath(value) {
+			if session.IsJevguardPathWithLookups(value, e.Paths) {
 				return true
 			}
 		}
@@ -832,38 +841,53 @@ func expandBraces(pattern string, limit int) ([]string, bool) {
 // findBraceGroup finds the first unescaped {...} group with a top-level comma and returns
 // the positions of its braces and commas, or -1 when there is none.
 func findBraceGroup(s string) (int, int, []int) {
-	for open := 0; open < len(s); open++ {
-		if s[open] == '\\' {
-			open++
-			continue
-		}
-		if s[open] != '{' {
-			continue
-		}
-		depth := 0
-		var commas []int
-		for i := open; i < len(s); i++ {
-			switch s[i] {
-			case '\\':
-				i++
-			case '{':
-				depth++
-			case '}':
-				depth--
-				if depth == 0 {
-					if len(commas) > 0 {
-						return open, i, commas
-					}
-					i = len(s)
+	if !strings.ContainsRune(s, ',') {
+		return -1, -1, nil
+	}
+	type group struct {
+		depth  int
+		commas []int
+	}
+	var smallStack [16]int
+	opens := smallStack[:0]
+	var withCommas []group
+	open, close := -1, -1
+	var commas []int
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '{':
+			opens = append(opens, i)
+		case ',':
+			depth := len(opens)
+			if depth != 0 {
+				if n := len(withCommas); n == 0 || withCommas[n-1].depth != depth {
+					withCommas = append(withCommas, group{depth: depth})
 				}
-			case ',':
-				if depth == 1 {
-					commas = append(commas, i)
+				last := &withCommas[len(withCommas)-1]
+				last.commas = append(last.commas, i)
+			}
+		case '}':
+			depth := len(opens)
+			if depth == 0 {
+				continue
+			}
+			if n := len(withCommas); n > 0 && withCommas[n-1].depth == depth {
+				// An enclosing group wins if it closes and has its own comma.
+				// A nested group can still win when its outer brace never closes.
+				if start := opens[depth-1]; open < 0 || start < open {
+					open, close, commas = start, i, withCommas[n-1].commas
 				}
+				withCommas = withCommas[:n-1]
+			}
+			opens = opens[:depth-1]
+			if open >= 0 && len(opens) == 0 {
+				return open, close, commas
 			}
 		}
 	}
-	return -1, -1, nil
+	return open, close, commas
 }
 
 // stringArgValues returns the string values of a raw argument: the value itself, or

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 )
 
@@ -395,6 +396,59 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 	}
 }
 
+// doctor opens the audit log with the gate's no-follow opener, so a symlinked
+// log fails and its target is left alone.
+func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.Symlink(victim, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log:") {
+		t.Fatalf("symlinked audit target should fail, exit %d:\n%s", code, out)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "original\n" {
+		t.Fatalf("symlink target changed: %q, %v", data, err)
+	}
+}
+
+// doctor clamps an existing audit log to 0600 as the gate does, and leaves
+// the directory's permissions alone.
+func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.WriteFile(path, []byte("existing audit data\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0664); err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log:") {
+		t.Fatalf("writable audit target should pass, exit %d:\n%s", code, out)
+	}
+	for p, want := range map[string]os.FileMode{path: 0600, dir: 0755} {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s mode = %v (err %v), want %#o", p, info.Mode().Perm(), err, want)
+		}
+	}
+}
+
 func TestDoctorNamesTrustRecordForAnotherSpellingOfThePath(t *testing.T) {
 	realRepo, linkRepo := symlinkedProjectAlias(t)
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), realRepo, t.TempDir(), true)
@@ -460,5 +514,89 @@ func TestDoctorDefaultClientIgnoresEnvironmentProxy(t *testing.T) {
 	}
 	if transport.Proxy != nil {
 		t.Fatal("doctor transport must not use a proxy from the environment")
+	}
+}
+
+// JEV_GUARD_HOME no longer moves session state. doctor warns a user who still has it
+// set, names where session state lives instead, and stays quiet when it is unset.
+func TestDoctorWarnsWhenJevGuardHomeIsSet(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), ".jevguard")
+	testprofile.UseStateDir(t, stateDir)
+	ignored := filepath.Join(t.TempDir(), "custom-guard-home")
+	t.Setenv("JEV_GUARD_HOME", ignored)
+	out, code := doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), t.TempDir(), true)
+	want := "[WARN] Session state: JEV_GUARD_HOME is set to " + ignored + " but ignored; session state is stored in " + filepath.Join(stateDir, "sessions")
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("expected %q, exit 0; got exit %d:\n%s", want, code, out)
+	}
+
+	os.Unsetenv("JEV_GUARD_HOME")
+	out, _ = doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), t.TempDir(), true)
+	if strings.Contains(out, "JEV_GUARD_HOME") {
+		t.Fatalf("doctor mentions JEV_GUARD_HOME although it is unset:\n%s", out)
+	}
+}
+
+// A Codex gate hook from before --codex-hook answers a block with exit code
+// 2, which older Codex releases on Windows lose, so doctor warns on every
+// platform without asking Codex for its version.
+func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
+	exe := fakeGuardExe(t)
+	for name, tc := range map[string]struct {
+		edit  func(hook map[string]interface{})
+		warn  bool
+		later bool
+	}{
+		"current": {edit: func(map[string]interface{}) {}},
+		"legacy": {edit: func(h map[string]interface{}) {
+			h["command"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true},
+		"legacy on Windows": {edit: func(h map[string]interface{}) {
+			h["commandWindows"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true},
+		"legacy after current": {edit: func(h map[string]interface{}) {
+			h["command"] = strings.TrimSuffix(h["command"].(string), " "+CodexHookFlag)
+		}, warn: true, later: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cwd, home := t.TempDir(), t.TempDir()
+			path := initSettingsPath("codex", "project", cwd, home)
+			if _, err := installAgentHooks(path, "codex", exe); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var root map[string]map[string][]interface{}
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatal(err)
+			}
+			group := root["hooks"]["PreToolUse"][0].(map[string]interface{})
+			handler := firstHandler(group)
+			if tc.later {
+				handler = map[string]interface{}{"type": "command", "command": handler["command"]}
+				group["hooks"] = append(group["hooks"].([]interface{}), handler)
+			}
+			tc.edit(handler)
+			if data, err = json.Marshal(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			out, code := doctorRun(t, &Runner{}, doctorConfig(t), cwd, home, true)
+			warned := strings.Contains(out, "[WARN] Hooks (codex)") && strings.Contains(out, CodexHookFlag)
+			if code != 0 || warned != tc.warn {
+				t.Fatalf("exit %d, want warning=%v:\n%s", code, tc.warn, out)
+			}
+			if tc.warn && (!strings.Contains(out, "jev-guard init --agent codex") || !strings.Contains(out, "/hooks")) {
+				t.Fatalf("warning must name the fix and the re-approval:\n%s", out)
+			}
+			if !tc.warn && strings.Contains(out, "[WARN] Hooks (codex)") {
+				t.Fatalf("current hook must not warn:\n%s", out)
+			}
+		})
 	}
 }

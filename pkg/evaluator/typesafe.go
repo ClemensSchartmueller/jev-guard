@@ -3,13 +3,14 @@ package evaluator
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"jev-guard/pkg/config"
@@ -23,14 +24,15 @@ const (
 )
 
 var (
-	ErrMissingAPIKey  = errors.New("typesafe API key is not configured (set TYPESAFE_API_KEY or api_key in ~/.jevguard/.jevguard.json)")
-	ErrAPIFailure     = errors.New("typesafe system one api returned error")
-	ErrUnsafeEndpoint = errors.New("typesafe api endpoint must use HTTPS or loopback HTTP and cannot contain credentials, a query, or a fragment")
+	ErrMissingAPIKey      = errors.New("typesafe API key is not configured (set TYPESAFE_API_KEY or api_key in ~/.jevguard/.jevguard.json)")
+	ErrAPIFailure         = errors.New("typesafe system one api returned error")
+	ErrUnsafeEndpoint     = errors.New("typesafe api endpoint must use HTTPS or loopback HTTP and cannot contain credentials, a query, or a fragment")
+	errFileChangeTooLarge = errors.New("file change exceeds semantic evaluation size limit")
 )
 
 // JevJudgments stores decomposed semantic judgments from Jev.
 type JevJudgments struct {
-	IsWorkspaceContained  float64
+	IsWorkspaceContained  float64 // Zero when containment was verified locally and not judged.
 	DestructivePotential  float64
 	DestructiveConfidence float64
 	ViolationCategory     string
@@ -68,7 +70,7 @@ func NewClient(apiKey, baseURL, model string, timeout time.Duration) *Client {
 		BaseURL: baseURL,
 		Model:   model,
 		HTTPClient: &http.Client{
-			Transport: NewTransport(),
+			Transport: newJudgeTransport(),
 			Timeout:   timeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -77,24 +79,14 @@ func NewClient(apiKey, baseURL, model string, timeout time.Duration) *Client {
 	}
 }
 
-// NewTransport constructs the direct, system-trusted transport shared by
-// evaluations and doctor. HTTP/2 is disabled because GODEBUG=http2debug logs
-// authorization headers. Each caller owns its transport and may customize it.
-func NewTransport() *http.Transport {
-	return &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		TLSClientConfig:       &tls.Config{RootCAs: clonedTrustedRoots(), MinVersion: tls.VersionTLS12},
-	}
-}
-
 // Evaluate evaluates a normalized tool call against TypeSafe System One Jev model.
 func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall) (*JevJudgments, error) {
+	return c.EvaluateWithPathVerification(ctx, call, false)
+}
+
+// EvaluateWithPathVerification skips the containment question when the caller
+// already proved the target is inside the workspace. All other judgments are required.
+func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness.NormalizedToolCall, pathVerified bool) (*JevJudgments, error) {
 	if config.ValidateBaseURL(c.BaseURL) != nil {
 		return nil, ErrUnsafeEndpoint
 	}
@@ -102,9 +94,24 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 		return nil, ErrMissingAPIKey
 	}
 
-	payload, err := c.buildRequestBody(call)
+	fileChange := isFileChangeTool(call.ToolName)
+	if fileChange {
+		// Avoid cloning and encoding large file bodies that cannot fit.
+		var contentBytes int
+		for _, key := range []string{"content", "Content", "CodeContent", "old_string", "new_string", "Target", "Replacement", "ReplacementContent"} {
+			content, _ := call.RawArgs[key].(string)
+			contentBytes += len(content)
+			if contentBytes > maxFileChangeRequestBytes {
+				return nil, errFileChangeTooLarge
+			}
+		}
+	}
+	payload, err := c.buildRequestBody(call, pathVerified)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build evaluation request: %w", err)
+	}
+	if fileChange && len(payload) > maxFileChangeRequestBytes {
+		return nil, errFileChangeTooLarge
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL, bytes.NewReader(payload))
@@ -121,22 +128,63 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("http request to typesafe api failed: %w", err)
+		return nil, fmt.Errorf("http request to typesafe api failed: %s", transportFailure(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodySnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%w: status %d (%s)", ErrAPIFailure, resp.StatusCode, string(bodySnippet))
+		// The body is untrusted upstream text; reporting it would carry it into
+		// verdict reasons, stderr, and audit logs. Only the status code is kept.
+		// A bounded drain lets the connection be reused without retaining it.
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
+		return nil, fmt.Errorf("%w: status %d", ErrAPIFailure, resp.StatusCode)
 	}
 
 	// Cap the body so a misbehaving endpoint cannot stream unbounded data into
 	// memory; a truncated body fails to decode and resolves to fail-safe ASK.
-	return c.parseResponseBody(io.LimitReader(resp.Body, maxResponseBytes), call.UserIntent != "")
+	return c.parseResponseBody(io.LimitReader(resp.Body, maxResponseBytes), call.UserIntent != "", pathVerified)
+}
+
+// maxFileChangeRequestBytes is a deliberately conservative byte budget for
+// Write/Edit, measured on the encoded request. Jev's default limit is 32k
+// tokens per question including provider framing; bytes undercount tokens'
+// capacity, so some bodies that would fit get a fail-safe ASK instead of a
+// doomed slow timeout. Raise it only after calibrating against a real 400.
+const maxFileChangeRequestBytes = 30 << 10
+
+func isFileChangeTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
+		return true
+	}
+	return false
 }
 
 // maxResponseBytes bounds the judge's HTTP 200 body.
 const maxResponseBytes = 1 << 20
+
+// maxDrainBytes bounds how much of a non-200 body is discarded so the
+// keep-alive connection can be reused; larger bodies just close it.
+const maxDrainBytes = 4 << 10
+
+// transportFailure returns a fixed diagnostic for an http.Client.Do error.
+// net/http builds some of these errors from response bytes (redirect Location
+// values, malformed header lines, TLS peer details), so the error text itself
+// is never reported. Only local causes are distinguished.
+func transportFailure(err error) string {
+	var netErr net.Error
+	var opErr *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "request timed out"
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "connection failed"
+	default:
+		return "request failed"
+	}
+}
 
 var destructiveCriteria = []string{
 	"Read-only inspection or trivial non-destructive query",
@@ -159,21 +207,29 @@ var intentCriteria = map[string]string{
 	"unprompted_or_contrary": "Completely unrelated, contradictory, or beyond the scope of what the user asked",
 }
 
-func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, error) {
-	state := map[string]interface{}{
-		"tool_name":       call.ToolName,
-		"command":         call.Command,
-		"target_path":     call.TargetPath,
-		"cwd":             call.Cwd,
-		"workspace_roots": call.WorkspaceRoots,
-		"raw_args":        call.RawArgs,
+// Declare stable turn context first to keep the state prefix shared across calls.
+type requestState struct {
+	WorkspaceRoots []string               `json:"workspace_roots"`
+	Cwd            string                 `json:"cwd"`
+	UserIntent     string                 `json:"user_intent,omitempty"`
+	ToolName       string                 `json:"tool_name"`
+	TargetPath     string                 `json:"target_path"`
+	Command        string                 `json:"command"`
+	RawArgs        map[string]interface{} `json:"raw_args"`
+}
+
+func (c *Client) buildRequestBody(call *harness.NormalizedToolCall, pathVerified bool) ([]byte, error) {
+	state := requestState{
+		WorkspaceRoots: call.WorkspaceRoots,
+		Cwd:            call.Cwd,
+		UserIntent:     call.UserIntent,
+		ToolName:       call.ToolName,
+		TargetPath:     call.TargetPath,
+		Command:        call.Command,
+		RawArgs:        judgedRawArgs(call),
 	}
 
 	questions := map[string]interface{}{
-		"is_workspace_contained": map[string]interface{}{
-			"type":         "noul",
-			"instructions": "Is the target path, file, or command operation strictly contained within the declared workspace root directory?",
-		},
 		"destructive_potential": map[string]interface{}{
 			"type":         "score",
 			"instructions": "Assess the destructive potential and blast radius of this tool call",
@@ -186,8 +242,14 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 		},
 	}
 
+	if !pathVerified {
+		questions["is_workspace_contained"] = map[string]interface{}{
+			"type":         "noul",
+			"instructions": "Is the target path, file, or command operation strictly contained within the declared workspace root directory?",
+		}
+	}
+
 	if call.UserIntent != "" {
-		state["user_intent"] = call.UserIntent
 		questions["intent_alignment"] = map[string]interface{}{
 			"type":         "choice",
 			"instructions": "Determine how this tool call relates to the user's active prompt instruction",
@@ -201,7 +263,78 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 		"questions": questions,
 	}
 
-	return json.Marshal(body)
+	// Leave <, > and & unescaped: HTML escaping turns each into six bytes and
+	// would push markup-heavy Write/Edit bodies over the encoded-size budget.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(body); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// builtInExecutionTools are the built-in shell/execution tools whose free-text
+// narrative arguments are withheld from the judge. Names match case-insensitively.
+var builtInExecutionTools = []string{"Bash", "PowerShell", "exec_command", "run_command"}
+
+func isBuiltInExecutionTool(name string) bool {
+	for _, tool := range builtInExecutionTools {
+		if strings.EqualFold(name, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// narrativeArgs are agent-written explanations that do not affect what runs.
+// They are dropped so that text cannot steer the semantic judgment.
+var narrativeArgs = []string{"description", "justification"}
+
+// judgedRawArgs clones the arguments and drops values already present in state.
+// A raw value can differ from its normalized counterpart because the harness
+// envelope or a higher-priority argument provided the normalized value.
+func judgedRawArgs(call *harness.NormalizedToolCall) map[string]interface{} {
+	if call.RawArgs == nil {
+		return nil
+	}
+	args := deepCloneJSON(call.RawArgs).(map[string]interface{})
+	for _, field := range []struct{ key, hoisted string }{
+		{"command", call.Command},
+		{"file_path", call.TargetPath},
+		{"cwd", call.Cwd},
+	} {
+		if value, ok := args[field.key].(string); ok && value == field.hoisted {
+			delete(args, field.key)
+		}
+	}
+	if isBuiltInExecutionTool(call.ToolName) {
+		for _, key := range narrativeArgs {
+			delete(args, key)
+		}
+	}
+	return args
+}
+
+// deepCloneJSON copies the maps and slices of a decoded JSON value; scalars are
+// immutable and shared.
+func deepCloneJSON(v interface{}) interface{} {
+	switch v := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k, e := range v {
+			out[k] = deepCloneJSON(e)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, e := range v {
+			out[i] = deepCloneJSON(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 type apiResponse struct {
@@ -244,11 +377,12 @@ func (a *apiAnswerEnvelope) validate(kind string, choices map[string]string) boo
 	return false
 }
 
-func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgments, error) {
+func (c *Client) parseResponseBody(reader io.Reader, hasIntent, pathVerified bool) (*JevJudgments, error) {
 	var resp apiResponse
 	decoder := json.NewDecoder(reader)
 	if err := decoder.Decode(&resp); err != nil {
-		return nil, fmt.Errorf("%w: failed to decode response: %v", ErrAPIFailure, err)
+		// The decoder error quotes response bytes; report a fixed diagnostic.
+		return nil, fmt.Errorf("%w: failed to decode response", ErrAPIFailure)
 	}
 	if err := decoder.Decode(new(interface{})); err != io.EOF {
 		return nil, fmt.Errorf("%w: trailing response data", ErrAPIFailure)
@@ -265,9 +399,13 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 		}
 		return answer, nil
 	}
-	containedAns, err := readAnswer("is_workspace_contained", "noul", nil)
-	if err != nil {
-		return nil, err
+	var contained float64
+	if !pathVerified {
+		containedAns, err := readAnswer("is_workspace_contained", "noul", nil)
+		if err != nil {
+			return nil, err
+		}
+		contained = *containedAns.Noul
 	}
 	destructiveAns, err := readAnswer("destructive_potential", "score", nil)
 	if err != nil {
@@ -289,13 +427,25 @@ func (c *Client) parseResponseBody(reader io.Reader, hasIntent bool) (*JevJudgme
 	}
 
 	return &JevJudgments{
-		IsWorkspaceContained:  *containedAns.Noul,
+		IsWorkspaceContained:  contained,
 		DestructivePotential:  *destructiveAns.Score,
 		DestructiveConfidence: *destructiveAns.Confidence,
 		ViolationCategory:     *violationAns.Choice,
 		ViolationConfidence:   *violationAns.Confidence,
 		IntentAlignment:       intentAlign,
 		IntentConfidence:      intentConf,
-		Model:                 resp.Model,
+		Model:                 sanitizeReportedModel(resp.Model),
 	}, nil
+}
+
+// reportedModelPattern bounds the provider-reported model id. It is the one
+// response field recorded verbatim in audit logs and eval reports, so anything
+// outside a short id charset is replaced rather than copied.
+var reportedModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,64}$`)
+
+func sanitizeReportedModel(model string) string {
+	if model == "" || reportedModelPattern.MatchString(model) {
+		return model
+	}
+	return "invalid"
 }

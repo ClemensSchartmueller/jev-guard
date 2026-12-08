@@ -303,6 +303,10 @@ func isNameTooLong(err error) bool {
 // Every prefix of the input that is resolved completely is recorded, so a later path sharing
 // it starts its walk there: words of one command under the same deep directory cost one walk.
 func (e *evaluation) resolve(path string, strict bool) (string, error) {
+	return e.resolveWithLookups(path, strict, nil)
+}
+
+func (e *evaluation) resolveWithLookups(path string, strict bool, lookups *PathLookups) (string, error) {
 	sep := string(filepath.Separator)
 	rootKey, volLen := volumePrefix(path)
 	node := e.prefixes[rootKey]
@@ -420,6 +424,13 @@ func (e *evaluation) resolve(path string, strict bool) (string, error) {
 		if checkPathLength(dest) != nil {
 			return "", errTooLongLookup(dest)
 		}
+		// Cache only a final input component, never a missing ancestor or a
+		// dangling symlink destination. Strict lookups still inspect the filesystem.
+		cacheLeaf := lookups != nil && !strict && fromInput && end == len(walk)
+		if cacheLeaf && lookups.missingLeaves[dest] {
+			giveUp(before)
+			continue
+		}
 		if err := charge(&e.remaining, ResolvePathLength(dest)); err != nil {
 			return "", err
 		}
@@ -432,6 +443,12 @@ func (e *evaluation) resolve(path string, strict bool) (string, error) {
 			// (EACCES, ELOOP, ENOTDIR, ...) leaves the path unverifiable.
 			if strict || !errors.Is(err, fs.ErrNotExist) {
 				return "", err
+			}
+			if cacheLeaf && isMissingLeaf(err) {
+				if lookups.missingLeaves == nil {
+					lookups.missingLeaves = make(map[string]bool)
+				}
+				lookups.missingLeaves[dest] = true
 			}
 			giveUp(before)
 			continue
