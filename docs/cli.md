@@ -132,7 +132,7 @@ Self-invocation of read/evaluation CLI commands also sets an ASK floor. The fast
 
 ### Model field in `--json` output
 
-`typesafe_model` is the model id exactly as TypeSafe reported it in the response, after a charset check (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). jev-guard does not resolve it: with a floating alias such as `jev-latest` configured, the response may name the alias itself rather than the version that answered, so it does not by itself prove which version ran. To get deterministic provenance, pin a version in the user config (see [Model pinning](configuration.md#model-pinning)). The field is omitted when TypeSafe was not consulted (the fast path decided, `--offline`, or the request failed) or when the response did not report a model. `--explain` prints it as `model:` in the TypeSafe stage. `jev-guard doctor` shows the *configured* model.
+`typesafe_model` is the model id exactly as TypeSafe reported it in the response, after a charset check (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents that this is the versioned id that answered, even when a floating alias such as `jev-latest` is configured; jev-guard records the reported value as is and does not verify it. To fix which version is requested, pin a version in the user config (see [Model pinning](configuration.md#model-pinning)). The field is omitted when TypeSafe was not consulted (the fast path decided, `--offline`, or the request failed) or when the response did not report a model. `--explain` prints it as `model:` in the TypeSafe stage. `jev-guard doctor` shows the *configured* model.
 
 ## Session intent
 
