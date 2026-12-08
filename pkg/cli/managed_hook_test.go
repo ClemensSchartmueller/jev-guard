@@ -110,6 +110,7 @@ func TestReadManagedHook(t *testing.T) {
 		{"PowerShell call operator", "codex", `{"command":"& 'C:\\O''Brien\\jev-guard.exe' ingest"}`, []string{"ingest"}, false, true},
 		{"upper-case Windows name", "codex", `{"command":"C:\\JG\\JEV-GUARD.EXE"}`, []string{}, false, true},
 		{"Antigravity flag", "antigravity", `{"command":"jev-guard --antigravity-hook"}`, []string{AntigravityHookFlag}, false, true},
+		{"Codex flag", "codex", `{"command":"& 'C:\\jg\\jev-guard.exe' --codex-hook"}`, []string{CodexHookFlag}, false, true},
 		// Codex and Antigravity ignore args, so they run command as a shell string.
 		{"Codex ignores args", "codex", `{"command":"/jg/jev-guard","args":["ingest"]}`, []string{}, false, true},
 		{"Codex Windows override", "codex", `{"command":"my-unix-wrapper","commandWindows":"C:\\jg\\jev-guard.exe ingest"}`, []string{"ingest"}, false, true},

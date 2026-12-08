@@ -199,6 +199,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				found, registered = true, true
 				level, detail := checkHookLaunch(agent, entry, home)
 				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
+				if agent == "codex" && codexGateLacksFlag(entry) {
+					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
+				}
 			}
 		}
 		if registered {
@@ -268,6 +271,19 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 	if !problem {
 		report(doctorOK, "Intent (%s): UserPromptSubmit and Stop registered", agent)
 	}
+}
+
+// codexGateLacksFlag reports whether a Codex gate hook starts jev-guard
+// without CodexHookFlag on some platform, through command or the Windows
+// override. It reads the settings only, so it does not depend on which Codex
+// version is installed.
+func codexGateLacksFlag(entry hookEntry) bool {
+	for _, command := range []string{entry.command, entry.commandWindows} {
+		if args, ok := readManagedShellCommand(command); ok && (len(args) != 1 || args[0] != CodexHookFlag) {
+			return true
+		}
+	}
+	return false
 }
 
 // findManagedHook returns the first settings file, in order, that registers a
