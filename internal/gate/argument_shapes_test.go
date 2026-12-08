@@ -70,6 +70,47 @@ func TestPatchFileTargetsAreChecked(t *testing.T) {
 	}
 }
 
+func TestShellPatchFileTargetsAreChecked(t *testing.T) {
+	ws, _, outside := literalTargetTree(t)
+	body := func(target string) string {
+		return "*** Begin Patch\n*** Add File: " + target + "\n+example\n*** End Patch"
+	}
+	heredoc := func(target string) string {
+		return "apply_patch <<'PATCH'\n" + body(target) + "\nPATCH"
+	}
+	for _, tc := range []struct {
+		name      string
+		command   interface{}
+		target    string
+		contained bool
+	}{
+		{"bare heredoc", heredoc("notes.txt"), "notes.txt", true},
+		{"bare quoted argument", "apply_patch '" + body("notes.txt") + "'", "notes.txt", true},
+		{"argument list", []string{"apply_patch", body("author's notes.txt")}, "author's notes.txt", true},
+		{"outside target in quoted argument", "apply_patch '" + body(outside) + "'", outside, false},
+		{"compound heredoc", "cd . && " + heredoc("notes.txt"), "", false},
+		{"compound quoted argument", "cd . && apply_patch '" + body("notes.txt") + "'", "", false},
+		{"trailing command", heredoc("notes.txt") + "\ntrue", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, trace := gateDecisionForPayload(t, map[string]interface{}{
+				"tool_name": "Bash", "tool_input": map[string]interface{}{"command": tc.command}, "cwd": ws,
+			})
+			if tc.target != "" {
+				if got := call.Targets(); len(got) != 1 || got[0] != tc.target {
+					t.Errorf("targets = %q, want [%q]", got, tc.target)
+				}
+			}
+			if trace.Contained != tc.contained {
+				t.Errorf("contained = %t, want %t", trace.Contained, tc.contained)
+			}
+			if !tc.contained {
+				requireDecision(t, tc.name, trace, harness.DecisionAsk, "fastpath_boundary")
+			}
+		})
+	}
+}
+
 // P-G: a tool with several path arguments has every one of them checked, not only the one
 // chosen as its target.
 func TestEveryPathArgumentIsChecked(t *testing.T) {

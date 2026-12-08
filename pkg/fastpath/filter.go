@@ -62,6 +62,14 @@ func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationR
 		}
 	}
 
+	if call.PatchTargetsUnverified {
+		return &harness.EvaluationResult{
+			Decision:   harness.DecisionAsk,
+			Reason:     "Patch targets cannot be verified at the working directory",
+			Source:     "fastpath_boundary",
+			Confidence: 1.0,
+		}
+	}
 	if hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionAsk,
@@ -621,11 +629,20 @@ func NewCallResolver(call *harness.NormalizedToolCall) *boundary.Resolver {
 }
 
 // WorkingDirectoryContained reports whether the call's working directory is acceptable: one
-// the agent chose must lie inside the workspace root, and a call that reports no workspace
-// root has none to start from. A non-nil error wraps boundary.ErrResolutionLimit.
+// the agent chose must lie inside the workspace root. Without a root, only calls
+// without a local target, working directory argument or command are contained.
+// A non-nil error wraps boundary.ErrResolutionLimit.
 func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker BoundaryChecker) (bool, error) {
 	if call.NoWorkspaceRoot {
-		return false, nil
+		if call.AgentCwd || strings.TrimSpace(call.Command) != "" {
+			return false, nil
+		}
+		for _, target := range call.Targets() {
+			if !IsNetworkTarget(call.ToolName, target) {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 	if !call.AgentCwd {
 		return true, nil
@@ -644,9 +661,6 @@ func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker Boundar
 // workspace, or "" when it is (see WorkingDirectoryContained). A call that reports no
 // workspace root is only held when it names a local target or runs a command.
 func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
-	if call.NoWorkspaceRoot && !call.AgentCwd && strings.TrimSpace(call.Command) == "" && (call.TargetPath == "" || isURL(call.TargetPath)) {
-		return "", nil
-	}
 	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
 	if err != nil {
 		return "", err

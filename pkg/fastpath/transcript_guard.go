@@ -99,7 +99,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	const commandReason = "Access to Antigravity conversation transcript/system state via command is prohibited"
 
 	dirs := callWorkingDirs(call)
-	targets := append([]string{call.TargetPath}, dirs...)
+	targets := append(call.Targets(), dirs...)
 	for _, key := range harness.PathArgKeys {
 		targets = append(targets, stringValues(call.RawArgs[key])...)
 	}

@@ -42,8 +42,11 @@ type NormalizedToolCall struct {
 	// AdditionalTargets are the other paths the call may open: every further path argument,
 	// and the files an apply_patch body names. Each must pass the same checks as TargetPath.
 	AdditionalTargets []string
-	Cwd               string
-	WorkspaceRoots    []string
+	// PatchTargetsUnverified means a shell patch does not have a verifiable body
+	// at the call's working directory.
+	PatchTargetsUnverified bool
+	Cwd                    string
+	WorkspaceRoots         []string
 	// BoundaryCwd is the directory the harness itself reported for the call. Without
 	// WorkspaceRoots the workspace root is discovered from it, and an empty value means the
 	// hook process directory. It never comes from a tool argument.

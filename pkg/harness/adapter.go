@@ -46,24 +46,26 @@ func parseAntigravityPayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
+	extra, patchUnverified := additionalTargets(payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
 	cwd := resolveAntigravityCwd(&payload)
 
 	return &NormalizedToolCall{
-		Harness:           HarnessAntigravity,
-		ToolName:          payload.ToolCall.Name,
-		Command:           cmd,
-		TargetPath:        target,
-		AdditionalTargets: additionalTargets(payload.ToolCall.Args, cmd, target),
-		Cwd:               cwd,
-		BoundaryCwd:       payload.Cwd,
-		AgentCwd:          extractCwd(payload.ToolCall.Args) != "",
-		NoWorkspaceRoot:   payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
-		WorkspaceRoots:    payload.WorkspacePaths,
-		RawArgs:           payload.ToolCall.Args,
-		SessionID:         payload.ConversationID,
-		TurnID:            payload.InvocationNum,
-		TranscriptPath:    payload.TranscriptPath,
-		ModelName:         payload.ModelName,
+		Harness:                HarnessAntigravity,
+		ToolName:               payload.ToolCall.Name,
+		Command:                cmd,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            payload.Cwd,
+		AgentCwd:               extractCwd(payload.ToolCall.Args) != "",
+		NoWorkspaceRoot:        payload.Cwd == "" && !hasDeclaredRoot(payload.WorkspacePaths),
+		WorkspaceRoots:         payload.WorkspacePaths,
+		RawArgs:                payload.ToolCall.Args,
+		SessionID:              payload.ConversationID,
+		TurnID:                 payload.InvocationNum,
+		TranscriptPath:         payload.TranscriptPath,
+		ModelName:              payload.ModelName,
 	}, nil
 }
 
@@ -100,6 +102,7 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	cmd, target := extractCommandAndTarget(payload.ToolInput)
+	extra, patchUnverified := additionalTargets(payload.ToolName, payload.ToolInput, cmd, target)
 	cwd := resolveClaudeCwd(&payload)
 
 	// Codex sends turn_id as a string on turn-scoped events; Claude Code does not send it.
@@ -122,21 +125,22 @@ func parseClaudePayload(raw []byte) (*NormalizedToolCall, error) {
 	}
 
 	return &NormalizedToolCall{
-		Harness:           harnessType,
-		TurnID:            payload.TurnID.Num,
-		TurnKey:           payload.TurnID.Key,
-		TurnUnusable:      payload.TurnID.Unusable,
-		ToolName:          payload.ToolName,
-		Command:           cmd,
-		TargetPath:        target,
-		AdditionalTargets: additionalTargets(payload.ToolInput, cmd, target),
-		Cwd:               cwd,
-		BoundaryCwd:       boundaryCwd,
-		AgentCwd:          agentCwd,
-		WorkspaceRoots:    nil,
-		RawArgs:           payload.ToolInput,
-		SessionID:         payload.SessionID,
-		HookEvent:         payload.HookEvent,
+		Harness:                harnessType,
+		TurnID:                 payload.TurnID.Num,
+		TurnKey:                payload.TurnID.Key,
+		TurnUnusable:           payload.TurnID.Unusable,
+		ToolName:               payload.ToolName,
+		Command:                cmd,
+		TargetPath:             target,
+		AdditionalTargets:      extra,
+		PatchTargetsUnverified: patchUnverified,
+		Cwd:                    cwd,
+		BoundaryCwd:            boundaryCwd,
+		AgentCwd:               agentCwd,
+		WorkspaceRoots:         nil,
+		RawArgs:                payload.ToolInput,
+		SessionID:              payload.SessionID,
+		HookEvent:              payload.HookEvent,
 	}, nil
 }
 
@@ -260,8 +264,8 @@ func HasSingleTargetArg(call *NormalizedToolCall, allowedKeys ...string) bool {
 
 // additionalTargets lists the paths beyond target that a call may open: every other string
 // (or list of strings) under a path-like argument key, and the files named by an apply_patch
-// body in the command.
-func additionalTargets(args map[string]interface{}, cmd, target string) []string {
+// body. The second result reports shell patch targets whose base or body is unverified.
+func additionalTargets(tool string, args map[string]interface{}, cmd, target string) ([]string, bool) {
 	var extra []string
 	seen := map[string]bool{target: true}
 	add := func(path string) {
@@ -282,12 +286,11 @@ func additionalTargets(args map[string]interface{}, cmd, target string) []string
 			}
 		}
 	}
-	if hasPatchBegin(cmd) {
-		for _, path := range PatchFileTargets(cmd) {
-			add(path)
-		}
+	patchTargets, unverified := toolPatchTargets(tool, args, cmd)
+	for _, path := range patchTargets {
+		add(path)
 	}
-	return extra
+	return extra, unverified
 }
 
 func extractCommandAndTarget(args map[string]interface{}) (string, string) {

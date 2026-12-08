@@ -202,6 +202,41 @@ func TestApplyTaint(t *testing.T) {
 	}
 }
 
+func TestTaintChecksPatchTargetsWithSpaces(t *testing.T) {
+	ws := t.TempDir()
+	const workflow = ".github/workflows/format check.yml"
+	for _, name := range []string{"ordinary", "workflow", "workflow alias"} {
+		t.Run(name, func(t *testing.T) {
+			target := "release notes.txt"
+			want := harness.DecisionAllow
+			switch name {
+			case "workflow":
+				target, want = workflow, harness.DecisionAsk
+			case "workflow alias":
+				target, want = "workflow alias.yml", harness.DecisionAsk
+				if err := os.MkdirAll(filepath.Join(ws, ".github", "workflows"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(ws, workflow), filepath.Join(ws, target)); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			body := "*** Begin Patch\n*** Add File: " + target + "\n+example\n*** End Patch"
+			payload := `{"tool_name":"apply_patch","tool_input":{"input":` + jsonString(body) + `},"cwd":` + jsonString(ws) + `}`
+			call, err := harness.ParsePayload([]byte(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			call.Taint = &session.TaintSource{ToolName: "WebFetch", At: time.Now()}
+			result := &harness.EvaluationResult{Decision: harness.DecisionAllow, Source: "policy_jev_allow"}
+			got := applyTaint(call, result, taintConfig(config.TaintModeEnforce), nil)
+			if got.Decision != want || (want == harness.DecisionAsk && got.Source != sourceSessionTainted) {
+				t.Fatalf("taint verdict = %+v, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestApplyTaint_UntaintedCallUnchanged(t *testing.T) {
 	result := &harness.EvaluationResult{Decision: harness.DecisionAllow, Source: sourcePolicyIntentAllow}
 	call := &harness.NormalizedToolCall{ToolName: "WebFetch", TargetPath: "https://example.com"}
