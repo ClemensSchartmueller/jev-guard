@@ -92,7 +92,7 @@ The transcript guard keeps its own lookup bounds. Audit mode reports a `boundary
 
 One exception: a Claude Code `Read` of a file that Claude Code itself saved for the current session, exactly `~/.claude/projects/<project>/<session_id>/tool-results/<file>` with no symlinks leading out, is not treated as a boundary escape.
 
-The audit log opener on Unix and Windows applies no-follow protection only to the final path component and follows links in parent directories.
+The audit log opener on Unix and Windows applies no-follow protection only to the final path component and follows links in parent directories. It checks the link count once, when it opens the file, so a hard link added later by someone who can write the log directory is not detected.
 
 ### Anti-tampering
 
