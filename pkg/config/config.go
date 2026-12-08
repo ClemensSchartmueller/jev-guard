@@ -19,6 +19,7 @@ import (
 
 	"jev-guard/internal/accountprofile"
 	"jev-guard/pkg/auditlog"
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
 
@@ -203,13 +204,41 @@ func LoadConfigForCall(call *harness.NormalizedToolCall) *Config {
 // loadConfigForCallWithPaths is the path-injectable form of LoadConfigForCall. Tests use it to
 // exercise call-based discovery without reading the operating system user's configuration.
 func loadConfigForCallWithPaths(call *harness.NormalizedToolCall, userConfigPath, trustRegistryPath string) *Config {
+	cfg := DefaultConfig()
+	cfg.UserConfigPath = userConfigPath
+	applyUserConfig(cfg, userConfigPath)
+	return finishCallConfig(cfg, call, trustRegistryPath, nil)
+}
+
+// LoadHookConfig initializes and loads user policy from the same validated file.
+// PostToolUse continues with enforcing defaults if user policy is unavailable.
+func LoadHookConfig(call *harness.NormalizedToolCall, lookups *boundary.PathLookups, postToolUse bool) (*Config, error) {
+	return loadHookConfigAt(call, UserConfigPath(), TrustRegistryPath(), lookups, postToolUse)
+}
+
+func loadHookConfigAt(call *harness.NormalizedToolCall, userPath, registryPath string, lookups *boundary.PathLookups, postToolUse bool) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.UserConfigPath = userPath
+	user, err := initializeUserConfigAt(userPath)
+	if err != nil && !postToolUse {
+		return nil, err
+	}
+	if err == nil {
+		applyUserFileConfig(cfg, user, filepath.Dir(userPath))
+	}
+	return finishCallConfig(cfg, call, registryPath, lookups), err
+}
+
+func finishCallConfig(cfg *Config, call *harness.NormalizedToolCall, trustRegistryPath string, lookups *boundary.PathLookups) *Config {
 	candidates, workspaceRoots := collectCandidates(call)
 	if len(candidates) == 0 {
 		if cwd, err := os.Getwd(); err == nil && cwd != "" {
 			candidates = append(candidates, cwd)
 		}
 	}
-	return LoadConfigWithPathsAndRoots(candidates, workspaceRoots, userConfigPath, trustRegistryPath)
+	applyTrustedProjectConfig(cfg, candidates, workspaceRoots, trustRegistryPath, lookups)
+	loadEnvironment(cfg)
+	return cfg
 }
 
 func collectCandidates(call *harness.NormalizedToolCall) (candidates, workspaceRoots []string) {
@@ -249,7 +278,7 @@ func LoadConfigWithPathsAndRoots(candidateDirs, workspaceRoots []string, userCon
 		cfg.Sources = make(map[string]string)
 	}
 	applyUserConfig(cfg, userConfigPath)
-	applyTrustedProjectConfig(cfg, candidateDirs, workspaceRoots, trustRegistryPath)
+	applyTrustedProjectConfig(cfg, candidateDirs, workspaceRoots, trustRegistryPath, nil)
 	loadEnvironment(cfg)
 	return cfg
 }
@@ -276,29 +305,33 @@ var ErrAccountHomeUnavailable = errors.New("OS account home unavailable")
 // Existing files are checked but never changed, including files created by a
 // concurrent launch. An invalid or unsafe path stops startup.
 func EnsureUserConfig() error {
-	path := UserConfigPath()
-	if path == "" {
-		return ErrAccountHomeUnavailable
-	}
-	return ensureUserConfigAt(path)
+	return ensureUserConfigAt(UserConfigPath())
 }
 
 func ensureUserConfigAt(path string) error {
+	_, err := initializeUserConfigAt(path)
+	return err
+}
+
+func initializeUserConfigAt(path string) (*Config, error) {
+	if path == "" {
+		return nil, ErrAccountHomeUnavailable
+	}
 	dir := filepath.Dir(path)
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-		return fmt.Errorf("create config directory: %w", err)
+		return nil, fmt.Errorf("create config directory: %w", err)
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return fmt.Errorf("inspect config directory: %w", err)
+		return nil, fmt.Errorf("inspect config directory: %w", err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("config directory must be a directory, not a symlink: %s", dir)
+		return nil, fmt.Errorf("config directory must be a directory, not a symlink: %s", dir)
 	}
 	if _, err := os.Lstat(path); err == nil {
-		return validateExistingUserConfig(path)
+		return readValidatedUserConfig(path)
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect user config: %w", err)
+		return nil, fmt.Errorf("inspect user config: %w", err)
 	}
 
 	defaults := DefaultConfig()
@@ -314,47 +347,57 @@ func ensureUserConfigAt(path string) error {
 	}{defaults.Mode, defaults.TimeoutMs, defaults.IsFastpathEnabled(), defaults.IsContextAwarenessEnabled(), DefaultIntentTTLMinutes, defaults.IsAntigravityTranscriptIntentEnabled(), defaults.SensitiveFiles, defaults.TrustedCommands}
 	data, err := json.MarshalIndent(template, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode user config: %w", err)
+		return nil, fmt.Errorf("encode user config: %w", err)
 	}
 	file, err := os.CreateTemp(dir, ".jevguard-*")
 	if err != nil {
-		return fmt.Errorf("prepare user config: %w", err)
+		return nil, fmt.Errorf("prepare user config: %w", err)
 	}
 	defer os.Remove(file.Name())
 	if _, err = file.Write(append(data, '\n')); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("write user config: %w", err)
+		return nil, fmt.Errorf("write user config: %w", err)
 	}
 	if err = file.Close(); err != nil {
-		return fmt.Errorf("close user config: %w", err)
+		return nil, fmt.Errorf("close user config: %w", err)
 	}
 	// A hard link publishes the complete file atomically and fails if any path,
 	// including a symlink, already occupies the destination.
 	if err = os.Link(file.Name(), path); os.IsExist(err) {
-		return validateExistingUserConfig(path)
+		return readValidatedUserConfig(path)
 	} else if err != nil {
-		return fmt.Errorf("publish user config: %w", err)
+		return nil, fmt.Errorf("publish user config: %w", err)
 	}
-	return nil
+	return decodeUserConfig(data, path)
 }
 
-func validateExistingUserConfig(path string) error {
+func readValidatedUserConfig(path string) (*Config, error) {
 	if err := rejectSymlinkFileOrParent(path); err != nil {
-		return err
+		return nil, err
 	}
 	data, err := readConfigFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil || object == nil {
-		return fmt.Errorf("user config must be a JSON object: %s", path)
+	return decodeUserConfig(data, path)
+}
+
+func decodeUserConfig(data []byte, path string) (*Config, error) {
+	// Config is a struct. Reject null explicitly and preserve the object check
+	// without decoding the same document again.
+	data = bytes.Trim(data, " \t\r\n")
+	if len(data) == 0 || data[0] != '{' {
+		return nil, fmt.Errorf("user config must be a JSON object: %s", path)
 	}
 	var parsed Config
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return fmt.Errorf("invalid user config: %w", err)
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return nil, fmt.Errorf("user config must be a JSON object: %s", path)
+		}
+		return nil, fmt.Errorf("invalid user config: %w", err)
 	}
-	return nil
+	return &parsed, nil
 }
 
 // TrustRegistryPath returns the user-owned registry that approves exact project config contents.
@@ -1119,9 +1162,9 @@ func ValidateBaseURL(value string) error {
 	return fmt.Errorf("URL must use HTTPS, except for loopback HTTP endpoints")
 }
 
-func applyTrustedProjectConfig(cfg *Config, candidateDirs, workspaceRoots []string, registryPath string) {
+func applyTrustedProjectConfig(cfg *Config, candidateDirs, workspaceRoots []string, registryPath string, lookups *boundary.PathLookups) {
 	seen := make(map[string]bool)
-	for _, searchDir := range projectSearchDirectories(candidateDirs, workspaceRoots) {
+	for _, searchDir := range projectSearchDirectoriesWithLookups(candidateDirs, workspaceRoots, lookups) {
 		for _, name := range ConfigFileNames {
 			path := filepath.Join(searchDir, name)
 			canonical, err := canonicalProjectConfigPath(path)
@@ -1171,6 +1214,10 @@ func applyTrustedProjectConfig(cfg *Config, candidateDirs, workspaceRoots []stri
 }
 
 func projectSearchDirectories(candidateDirs, workspaceRoots []string) []string {
+	return projectSearchDirectoriesWithLookups(candidateDirs, workspaceRoots, nil)
+}
+
+func projectSearchDirectoriesWithLookups(candidateDirs, workspaceRoots []string, lookups *boundary.PathLookups) []string {
 	var roots []string
 	for _, root := range workspaceRoots {
 		if abs, err := filepath.Abs(root); err == nil {
@@ -1194,7 +1241,7 @@ func projectSearchDirectories(candidateDirs, workspaceRoots []string) []string {
 		}
 		boundary := closestWorkspaceRoot(curr, roots)
 		if boundary == "" {
-			boundary = nearestGitRoot(curr)
+			boundary = lookups.FindGitRoot(curr, false)
 		}
 		if boundary == "" {
 			boundary = curr
@@ -1249,20 +1296,6 @@ func pathWithinRoot(root, path string) (string, bool) {
 		return "", false
 	}
 	return relative, true
-}
-
-func nearestGitRoot(startDir string) string {
-	curr := filepath.Clean(startDir)
-	for {
-		if _, err := os.Lstat(filepath.Join(curr, ".git")); err == nil {
-			return curr
-		}
-		parent := filepath.Dir(curr)
-		if parent == curr {
-			return ""
-		}
-		curr = parent
-	}
 }
 
 func mergeUniqueStrings(base []string, additional []string) []string {

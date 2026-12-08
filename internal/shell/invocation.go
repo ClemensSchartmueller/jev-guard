@@ -45,22 +45,19 @@ func (r *Reader) VisitInvocations(text string, depth int, posixOnlyTool bool, re
 			return
 		}
 		clean = groupStdin(clean)
-		p, _, _ := posixRead(clean, false, true)
-		readings := [][]string{p}
+		readings := [][]string{r.Lex(clean, LexPOSIXCommands).Words}
 		// Claude Code's Bash tool always runs bash (Git Bash on Windows), so its
 		// top-level text gets only the POSIX reading: a PowerShell reading would split
 		// a backslash-newline continuation into separate commands. Every other tool,
 		// and every nested payload, is read both ways because its shell is unknown.
 		if !(posixOnlyTool && depth == 0) {
-			ps, _, _ := PowerShellRead(clean, false, true)
-			readings = append(readings, ps)
+			readings = append(readings, r.Lex(clean, LexPowerShellCommands).Words)
 		}
 		if windows {
 			if !r.Spend(len(text), 0) {
 				return
 			}
-			cmd, _ := CmdRead(text, true)
-			readings = [][]string{cmd}
+			readings = [][]string{r.Lex(text, LexCmdCommands).Words}
 		}
 		for _, words := range readings {
 			if !r.Spend(0, len(words)) {

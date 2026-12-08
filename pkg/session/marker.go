@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -179,14 +180,59 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 
 // markersFor lists the markers of one session.
 func markersFor(sessionID string) (*sessionMarkers, error) {
-	groups, err := listMarkers()
-	if err != nil {
-		return nil, err
+	dir := GetSessionsDir()
+	if dir == "" {
+		return nil, errSessionStateUnavailable
 	}
-	if m := groups[SafeSessionFileName(sessionID)]; m != nil {
+	m := &sessionMarkers{}
+	f, err := os.Open(dir)
+	if os.IsNotExist(err) {
 		return m, nil
 	}
-	return &sessionMarkers{}, nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+	}
+	defer f.Close()
+	base := SafeSessionFileName(sessionID)
+	prefix := base + "."
+	for {
+		names, err := f.Readdirnames(128)
+		for _, name := range names {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			if markerBase, _, ok := parseMarkerName(name); !ok || markerBase != base || isLegacySessionFile(base) {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			info, statErr := os.Lstat(path)
+			if os.IsNotExist(statErr) || (statErr == nil && info.IsDir()) {
+				continue
+			}
+			if statErr != nil {
+				return nil, fmt.Errorf("failed to inspect marker %s: %w", path, statErr)
+			}
+			m.Paths = append(m.Paths, path)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+		}
+	}
+	// The first filename still wins when two taint markers have the same mtime.
+	// Only the matching markers need to be ordered.
+	sort.Strings(m.Paths)
+	for _, path := range m.Paths {
+		_, kind, _ := parseMarkerName(filepath.Base(path))
+		if kind == taintMarkerKind {
+			m.taint = append(m.taint, path)
+		} else {
+			m.abort = append(m.abort, path)
+		}
+	}
+	return m, nil
 }
 
 // statMarker reports whether a fresh marker exists at path. A stat failure
