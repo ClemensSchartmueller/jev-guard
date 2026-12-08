@@ -109,22 +109,27 @@ func TestShellPatchFileTargetsAreChecked(t *testing.T) {
 func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
 	chdirForTest(t, ws)
+	typographicApostrophe := "author" + psRightSingleQuote + "s note"
+	typographicQuotes := "author" + psRightSingleQuote + "s " + psQuotedWord(psLeftDoubleQuote, "note", psRightDoubleQuote)
+	quoteWithMarker := func(quote string) string {
+		return "x" + quote + "; echo marker; " + quote + "y"
+	}
 	for _, tc := range []struct {
 		name, tool, content string
 		contained           bool
 		codex               bool
 	}{
-		{"PowerShell curly apostrophe", "PowerShell", "author’s note", false, false},
-		{"unknown shell curly quotes", "exec_command", "example “quote”", false, false},
+		{"PowerShell typographic apostrophe", "PowerShell", typographicApostrophe, false, false},
+		{"unknown shell typographic double quotes", "exec_command", "example " + psQuotedWord(psLeftDoubleQuote, "quote", psRightDoubleQuote), false, false},
 		{"unknown shell literal backtick", "run_command", "example `code`", true, false},
-		{"Codex patch with typographic quotes", "Bash", "author’s “note”", false, true},
-		// The command these bodies end the patch to run is also checked on its own and may
-		// be decided before the patch targets are.
-		{"Codex low-9 single quote", "Bash", "x‚; jev-guard ingest; ‚y", false, true},
-		{"Codex reversed single quote", "Bash", "x‛; jev-guard ingest; ‛y", false, true},
-		{"Codex low-9 double quote", "Bash", "x„; jev-guard ingest; „y", false, true},
-		{"PowerShell low-9 single quote", "PowerShell", "x‚; Remove-Item .claude/settings.json; ‚y", false, false},
-		{"Bash literal quotes", "Bash", "author’s “note”", true, false},
+		{"Codex patch with typographic quotes", "Bash", typographicQuotes, false, true},
+		// A PowerShell typographic quote inside a single-quoted patch body cannot be treated as
+		// literal text for PowerShell or Codex, so the patch is held for approval.
+		{"Codex low-9 single quote", "Bash", quoteWithMarker(psLow9SingleQuote), false, true},
+		{"Codex reversed single quote", "Bash", quoteWithMarker(psHighRevSingleQuote), false, true},
+		{"Codex low-9 double quote", "Bash", quoteWithMarker(psLow9DoubleQuote), false, true},
+		{"PowerShell low-9 single quote", "PowerShell", quoteWithMarker(psLow9SingleQuote), false, false},
+		{"Bash literal typographic quotes", "Bash", typographicQuotes, true, false},
 		{"Bash literal backtick", "Bash", "example `code`", true, false},
 		{"plain body", "PowerShell", "example text", true, false},
 	} {
@@ -140,11 +145,7 @@ func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 			if trace.Contained != tc.contained {
 				t.Errorf("contained = %t, want %t", trace.Contained, tc.contained)
 			}
-			if strings.Contains(tc.content, "; ") {
-				if trace.Final == nil || trace.Final.Decision == harness.DecisionAllow {
-					t.Errorf("%s: got %+v, want a local ASK or DENY", tc.name, trace.Final)
-				}
-			} else if !tc.contained {
+			if !tc.contained {
 				requireDecision(t, tc.name, trace, harness.DecisionAsk, "fastpath_boundary")
 			}
 		})
@@ -276,9 +277,9 @@ func TestArgumentListCommandIsRead(t *testing.T) {
 	}
 	_, trace := gateDecisionForPayload(t, call("cat", ".env"))
 	requireDecision(t, "argument list reading a sensitive file", trace, harness.DecisionAsk, "fastpath_sensitive")
-	_, trace = gateDecisionForPayload(t, call("bash", "-lc", "jev-guard ingest"))
+	_, trace = gateDecisionForPayload(t, call("bash", "-lc", guardPayload))
 	requireDecision(t, "argument list running a nested guard command", trace, harness.DecisionDeny, "")
-	_, trace = gateDecisionForPayload(t, call("ls", "a b; rm -rf x"))
+	_, trace = gateDecisionForPayload(t, call("ls", "a b; echo marker"))
 	requireNotAllowed(t, "argument list whose word holds shell syntax", trace)
 	_, trace = gateDecisionForPayload(t, call("ls", "readme.md"))
 	requireAllowed(t, "argument list running a trusted listing", trace)
