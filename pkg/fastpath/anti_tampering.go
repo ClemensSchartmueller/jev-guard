@@ -59,7 +59,7 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) {
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -730,6 +730,32 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 		}
 		for _, value := range stringArgValues(raw) {
 			if patternTargetsJevguard(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpArgumentsTargetJevguard checks an MCP call's arguments at every depth: any string that
+// names a protected file, and every target (decoded when a file URI) that resolves into the
+// security directory.
+func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall) bool {
+	if call.MCP == nil {
+		return false
+	}
+	for _, value := range call.MCP.ArgumentStrings {
+		if mentionsJevguard(value) || isFileURI(value) && mentionsJevguard(extractFilePathFromURI(value)) {
+			return true
+		}
+	}
+	for _, target := range call.Targets() {
+		paths, ok := LocalTargetPaths(target)
+		if !ok {
+			paths = []string{extractFilePathFromURI(target)}
+		}
+		for _, path := range paths {
+			if session.IsJevguardPathWithLookups(path, e.Paths) {
 				return true
 			}
 		}

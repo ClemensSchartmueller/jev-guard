@@ -95,7 +95,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
 ```
 
 > [!NOTE]
-> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` that tells the model to treat the output as data.
+> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`, except for MCP calls, which get exit code 0 and no output so Claude Code's own permission rules decide. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` that tells the model to treat the output as data.
 
 ## Codex CLI (`.codex/hooks.json`)
 
@@ -156,7 +156,7 @@ Every `ASK`, `force_ask`, and `DENY`, and every hold when the gate cannot finish
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"<reason>"}}
 ```
 
-The reason is never empty, because Codex rejects a deny without one. `jev-guard` never emits `permissionDecision: "ask"`. `ALLOW` is `permissionDecision: "allow"`, as in Claude Code. An exit code alone is not used, because Codex releases before 0.174.0 lose exit code 2 under PowerShell on Windows.
+The reason is never empty, because Codex rejects a deny without one. `jev-guard` never emits `permissionDecision: "ask"`. `ALLOW` is `permissionDecision: "allow"`, as in Claude Code, and an allowed MCP call gets no output. An exit code alone is not used, because Codex releases before 0.174.0 lose exit code 2 under PowerShell on Windows.
 
 `--codex-hook` tells `jev-guard` it runs as a Codex `PreToolUse` hook before it reads the payload, like `--antigravity-hook`. Input that cannot be read or parsed, an oversized payload, a deadline, and an internal error are then answered with the same JSON deny. A payload without a usable `turn_id` is still answered in the Codex protocol, and an Antigravity payload is held. Without the flag, such failures exit with code 2, which older Codex releases on Windows can lose.
 

@@ -424,7 +424,10 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	trace.Contained = checkWorkspaceBoundary(call, checker)
 
 	var fastFilter *fastpath.Filter
-	if cfg.IsFastpathEnabled() {
+	// For an MCP call the filter only applies the pre-allow invariants (sensitive files,
+	// workspace boundary, unverifiable arguments) and never allows, so it runs whether or
+	// not the fast path is enabled. MCP policy (#165) slots in after it returns nil.
+	if cfg.IsFastpathEnabled() || call.MCP != nil {
 		trace.FastpathRan = true
 		fastFilter = fastpath.NewFilter(checker, cfg)
 		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
@@ -466,7 +469,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.ConflictingCommands || call.PatchTargetsUnverified {
+	if call.ConflictingCommands || call.PatchTargetsUnverified || call.MCP != nil && call.MCP.ArgumentsUnverified {
 		return false
 	}
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
@@ -619,7 +622,7 @@ func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.Eval
 
 func formatHookReply(call *harness.NormalizedToolCall, result harness.EvaluationResult) hookReply {
 	exitCode, output, err := harness.FormatResponseForCall(call, result)
-	if exitCode == 0 {
+	if exitCode == 0 && len(output) > 0 {
 		output = append(output, '\n')
 	}
 	reply := hookReply{exitCode: exitCode, output: output}

@@ -120,7 +120,7 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
      ✅ ALLOW / ⚠️ ASK / ⛔ DENY  ──▶  translated into each agent's hook format
 ```
 
-Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent, in every mode (exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` in Codex). That is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
+Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent, in every mode (exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` in Codex). That is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` for a built-in tool in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. An `ALLOW` for an MCP call in Claude Code or Codex produces no output (exit code 0), so the agent's own permission rules still decide whether it runs. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
 
 Your stated intent comes from your latest prompt: through hooks in Claude Code and Codex, and in Antigravity only if you opt in to reading the conversation transcript ([details and risk](docs/security-model.md#intent-per-agent)). If it is missing or unusable, `jev-guard` decides without it.
 

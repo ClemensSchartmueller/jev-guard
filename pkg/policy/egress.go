@@ -54,8 +54,8 @@ func IsEgressCall(call *harness.NormalizedToolCall) bool {
 	if call == nil {
 		return false
 	}
-	// MCP servers may forward any argument off the machine.
-	if IsOutboundTool(call.ToolName) || harness.IsMCPTool(call.ToolName) {
+	// MCP servers may forward any argument off the machine, in every harness.
+	if IsOutboundTool(call.ToolName) || call.MCP != nil || harness.IsMCPTool(call.ToolName) {
 		return true
 	}
 	target := strings.ToLower(strings.TrimSpace(call.TargetPath))

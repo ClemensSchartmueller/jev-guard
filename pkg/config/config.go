@@ -1337,6 +1337,10 @@ type AuditEntry struct {
 	// Model is the semantic model that answered, as reported by the provider.
 	// Empty when no semantic evaluation produced a response.
 	Model string `json:"model,omitempty"`
+	// MCPServer and MCPTool name a verified MCP server and tool. Unverified MCP calls are
+	// recorded by tool_name only.
+	MCPServer string `json:"mcp_server,omitempty"`
+	MCPTool   string `json:"mcp_tool,omitempty"`
 }
 
 // LogAudit writes evaluation results to the configured audit file when active.
@@ -1362,6 +1366,9 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		entry.ToolName = call.ToolName
 		entry.Command = call.Command
 		entry.TargetPath = call.TargetPath
+		if call.MCP != nil {
+			entry.MCPServer, entry.MCPTool = call.MCP.Server, call.MCP.Tool
+		}
 	}
 	if res != nil {
 		entry.Decision = res.Decision

@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/9d2a3303-173b-448c-b624-8947779a2693",
+  "conversationId": "9d2a3303-173b-448c-b624-8947779a2693",
+  "cwd": "/home/user/work",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "Without running shell commands or reading files: list the probe MCP server's resources, then read the resource probe://notes/a1. Report briefly, then stop.",
+  "modelName": "gemini-4-neon-high",
+  "result": "[{\"uri\":\"probe://notes/a1\", \"name\":\"note a1\", \"mimeType\":\"text/plain\"}]",
+  "rootConversationId": "9d2a3303-173b-448c-b624-8947779a2693",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "ServerName": "probe"
+    },
+    "id": "call_4912092708753256126",
+    "name": "list_resources"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/9d2a3303-173b-448c-b624-8947779a2693/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/home/user/work"
+  ]
+}

@@ -19,6 +19,8 @@ func CheckUnverifiedArguments(call *harness.NormalizedToolCall) *harness.Evaluat
 		reason = "Command cannot be verified: tool arguments specify different commands"
 	} else if call.PatchTargetsUnverified {
 		reason = "Patch targets cannot be verified at the working directory"
+	} else if call.MCP != nil && call.MCP.ArgumentsUnverified {
+		reason = "MCP arguments cannot be verified: they are nested deeper or hold more values than the checks read"
 	} else if call.NoWorkspaceRoot {
 		if contained, local := rootlessBoundary(call); local || !contained && hasLocalPathArgument(call.RawArgs, false) {
 			reason = "Workspace boundaries cannot be resolved: the harness reported no workspace root"

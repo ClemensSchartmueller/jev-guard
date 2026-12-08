@@ -765,9 +765,10 @@ func TestFastPath_ReadResource_FileURIs(t *testing.T) {
 		ToolName:   "read_resource",
 		TargetPath: "file:///workspace/project/data.json",
 	}
-	resContained := filter.Evaluate(callContained)
-	if resContained == nil || resContained.Decision != harness.DecisionAllow {
-		t.Fatalf("expected ALLOW for contained file URI, got %+v", resContained)
+	// read_resource is an MCP resource read, never an implicitly safe built-in read: a
+	// contained file URI passes the local checks and goes to semantic evaluation.
+	if resContained := filter.Evaluate(callContained); resContained != nil {
+		t.Fatalf("expected nil (delegation to Jev) for contained file URI, got %+v", resContained)
 	}
 
 	// Escaping file URI

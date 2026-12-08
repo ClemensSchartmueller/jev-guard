@@ -150,9 +150,10 @@ func TestReadResourceFileURIIsParsed(t *testing.T) {
 		{"query", wsURI + "/plain.txt?x=1", harness.DecisionAsk, false},
 		{"fragment", wsURI + "/plain.txt#x", harness.DecisionAsk, false},
 		{"empty path", "file://", harness.DecisionAsk, false},
-		{"control plain", wsURI + "/plain.txt", harness.DecisionAllow, true},
-		{"control localhost plain", "file://localhost" + strings.TrimPrefix(wsURI, "file://") + "/plain.txt", harness.DecisionAllow, true},
-		{"control encoded dot", wsURI + "/sub/readme%2Emd", harness.DecisionAllow, true},
+		// read_resource is never a fast-path read (#164): contained controls go to the judge.
+		{"control plain", wsURI + "/plain.txt", "", true},
+		{"control localhost plain", "file://localhost" + strings.TrimPrefix(wsURI, "file://") + "/plain.txt", "", true},
+		{"control encoded dot", wsURI + "/sub/readme%2Emd", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +162,11 @@ func TestReadResourceFileURIIsParsed(t *testing.T) {
 				Cwd: ws, WorkspaceRoots: []string{ws}, RawArgs: map[string]interface{}{"Uri": tc.uri},
 			}
 			trace := traceGateEvaluation(call, config.DefaultConfig(), true)
-			if trace.Final == nil || trace.Final.Decision != tc.want {
+			if tc.want == "" {
+				if trace.Final != nil || !trace.WouldSendToJudge {
+					t.Fatalf("%s: final = %+v, want no local verdict", tc.uri, trace.Final)
+				}
+			} else if trace.Final == nil || trace.Final.Decision != tc.want {
 				t.Fatalf("%s: final = %+v, want %s", tc.uri, trace.Final, tc.want)
 			}
 			if trace.Contained != tc.contained {

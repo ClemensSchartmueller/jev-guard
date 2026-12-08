@@ -29,7 +29,7 @@ func normalizeAntigravityPayload(payload *AntigravityPayload) *NormalizedToolCal
 	extra, patchUnverified := additionalTargets(HarnessAntigravity, payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
 	cwd := resolveAntigravityCwd(payload)
 
-	return &NormalizedToolCall{
+	call := &NormalizedToolCall{
 		Harness:                HarnessAntigravity,
 		ToolName:               payload.ToolCall.Name,
 		Command:                cmd,
@@ -48,6 +48,8 @@ func normalizeAntigravityPayload(payload *AntigravityPayload) *NormalizedToolCal
 		TranscriptPath:         payload.TranscriptPath,
 		ModelName:              payload.ModelName,
 	}
+	call.applyMCP(normalizeAntigravityMCP(payload.ToolCall.Name, payload.ToolCall.Args))
+	return call
 }
 
 // hasDeclaredRoot reports whether roots names at least one root, as the boundary resolver
@@ -100,7 +102,7 @@ func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *Norma
 		agentCwd = cwd != ""
 	}
 
-	return &NormalizedToolCall{
+	call := &NormalizedToolCall{
 		Harness:                harnessType,
 		TurnID:                 payload.TurnID.Num,
 		TurnKey:                payload.TurnID.Key,
@@ -119,6 +121,23 @@ func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *Norma
 		SessionID:              payload.SessionID,
 		HookEvent:              payload.HookEvent,
 	}
+	call.applyMCP(normalizeClaudeMCP(harnessType, payload.ToolName, payload.ToolInput, decodeClaudeMCPServer(payload.MCPServer)))
+	return call
+}
+
+// decodeClaudeMCPServer reads mcp_server.name. Any other shape names no server.
+func decodeClaudeMCPServer(raw json.RawMessage) *claudeMCPServer {
+	var server struct {
+		Name interface{} `json:"name"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &server) != nil {
+		return nil
+	}
+	name, ok := server.Name.(string)
+	if !ok {
+		return nil
+	}
+	return &claudeMCPServer{Name: name}
 }
 
 // ParseIngestPayload parses prompt-bearing hook payloads or explicit ingest JSON.
@@ -348,6 +367,10 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 		harnessType = call.Harness
 	}
 
+	if deferToHarnessPermissions(call, result.Decision) {
+		return 0, nil, nil
+	}
+
 	var code int
 	var output []byte
 	var err error
@@ -362,6 +385,17 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 		code, output, err = formatDefaultResponse(result)
 	}
 	return holdOnFormatError(harnessType, code, output, err)
+}
+
+// deferToHarnessPermissions reports whether an ALLOW is answered with exit 0 and no output.
+// For MCP calls in Claude Code and Codex, "permissionDecision": "allow" would pre-approve a
+// tool the user never allowed; no output leaves the decision to the harness's own
+// permission rules. Antigravity's "allow" already defers to them (its "auto_approve" would not).
+func deferToHarnessPermissions(call *NormalizedToolCall, decision Decision) bool {
+	if call == nil || call.MCP == nil || decision != DecisionAllow {
+		return false
+	}
+	return call.Harness == HarnessClaudeCode || call.Harness == HarnessCodex
 }
 
 // holdOnFormatError preserves the failure protocol even if verdict encoding fails.

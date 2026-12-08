@@ -30,6 +30,9 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	if isSafeReadTool(call) {
 		return nil
 	}
+	if mcpArgumentsNameHookConfig(call) {
+		return hookConfigAsk()
+	}
 	dirs := callWorkingDirs(call)
 	if len(dirs) == 0 {
 		if cwd, err := os.Getwd(); err == nil {
@@ -207,6 +210,30 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	return nil
 }
 
+// mcpArgumentsNameHookConfig reports whether any string in an MCP call's arguments, at any
+// depth and with file URIs decoded, names a harness hook configuration file. The arguments
+// go to a server that may read any of them as a path, so each is matched as written.
+func mcpArgumentsNameHookConfig(call *harness.NormalizedToolCall) bool {
+	if call.MCP == nil {
+		return false
+	}
+	for _, value := range call.MCP.ArgumentStrings {
+		if value == "" || len(value) > maxPathLikeBytes || strings.ContainsAny(value, "\r\n\x00") {
+			continue
+		}
+		forms := []string{value}
+		if isFileURI(value) {
+			forms = append(forms, extractFilePathFromURI(value))
+		}
+		for _, form := range forms {
+			if hookConfigName(form, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hookConfigAsk() *harness.EvaluationResult {
 	return &harness.EvaluationResult{Decision: harness.DecisionAsk, Reason: "Changes to harness hook configuration require human approval", Source: SourceHookConfig, Confidence: 1.0}
 }
@@ -293,6 +320,9 @@ func hookPatternNames(roots []hookConfigRoot) ([]string, error) {
 	}
 	for _, root := range roots {
 		for _, file := range hookconfig.Files() {
+			if file.ExactOnly {
+				continue
+			}
 			relative := file.Project
 			if root.user {
 				relative = file.User
@@ -361,6 +391,9 @@ func hookConfigPatternMode(pattern string, names []string, directories, windows 
 	}
 	var basenames []string
 	for _, file := range hookconfig.Files() {
+		if file.ExactOnly {
+			continue
+		}
 		for _, relative := range []string{file.Project, file.User} {
 			basenames = append(basenames, path.Base(relative))
 			if directories {
@@ -440,6 +473,9 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 	for _, pattern := range patterns {
 		last := path.Base(path.Clean(pattern))
 		for _, file := range hookconfig.Files() {
+			if file.ExactOnly {
+				continue
+			}
 			for _, relative := range []string{file.Project, file.User} {
 				for relative != "." {
 					if err := boundary.ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {

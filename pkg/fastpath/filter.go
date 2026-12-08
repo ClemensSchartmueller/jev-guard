@@ -107,9 +107,11 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		return boundaryLimitResult("Sensitive file access could not be verified: ", err)
 	}
 	if reason != "" {
-		if strings.TrimSpace(call.UserIntent) != "" {
+		if strings.TrimSpace(call.UserIntent) != "" && call.MCP == nil {
 			// Defer to TypeSafe AI for semantic intent verification.
 			// Never fall through to trusted read operations for sensitive files.
+			// An MCP call is asked about whatever the intent: it hands its arguments to a
+			// server, and a nil verdict for MCP must mean every pre-allow check passed.
 			return nil
 		}
 		return &harness.EvaluationResult{
@@ -148,6 +150,11 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 	if broad {
 		// The filter could reach a sensitive file the checks above never saw: no local
 		// ALLOW, the judge decides.
+		return nil
+	}
+	if call.MCP != nil {
+		// The pre-allow checks above passed. No MCP call is a trusted local operation: the
+		// server, not a local shell, acts on its arguments.
 		return nil
 	}
 
@@ -207,6 +214,9 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 	}
 
 	if reason := f.checkSensitiveFilters(call); reason != "" {
+		return reason, nil
+	}
+	if reason := f.checkSensitiveMCPStrings(call); reason != "" {
 		return reason, nil
 	}
 
@@ -277,6 +287,50 @@ func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRa
 		return reason, nil
 	}
 	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, e.read(call.Command).words, e.Paths)
+}
+
+// checkSensitiveMCPStrings applies the sensitive patterns to every string in an MCP call's
+// arguments, nested ones included, as the target patterns apply to a path: an MCP server
+// may read any argument as a file name. Path-shaped values are also checked as targets.
+func (f *Filter) checkSensitiveMCPStrings(call *harness.NormalizedToolCall) string {
+	if call.MCP == nil {
+		return ""
+	}
+	for _, value := range call.MCP.ArgumentStrings {
+		forms := []string{value}
+		if isFileURI(value) {
+			forms = append(forms, extractFilePathFromURI(value))
+		}
+		for _, form := range forms {
+			if reason := f.lexicalSensitiveReason(form); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+// lexicalSensitiveReason matches one string against the sensitive patterns as written.
+func (f *Filter) lexicalSensitiveReason(value string) string {
+	lower := strings.ToLower(normalizePathSeparators(value))
+	if lower == "" {
+		return ""
+	}
+	baseName := strings.ToLower(path.Base(lower))
+	for _, pattern := range f.sensitiveFiles {
+		if targetGlobMatches(pattern.normalized, lower) {
+			return "Access to sensitive file or credential pattern: " + pattern.original
+		}
+		token := pattern.token
+		if token == "" {
+			continue
+		}
+		if strings.Contains(lower, token) || strings.Contains(baseName, token) ||
+			strings.HasSuffix(token, "/") && targetInPatternDir(token, lower) {
+			return "Access to sensitive file or credential pattern: " + pattern.original
+		}
+	}
+	return ""
 }
 
 // targetGlobMatches reports whether a lower-case, slash-separated target or
@@ -934,13 +988,8 @@ func isSafeReadTool(call *harness.NormalizedToolCall) bool {
 	switch toolName {
 	case "view_file", "view", "read", "read_file", "readlocalfile",
 		"list_dir", "ls", "grep_search", "grep", "find_by_name", "glob":
-		return true
-	case "read_resource":
-		target := strings.TrimSpace(call.TargetPath)
-		if isURL(target) || (isCustomURI(target) && !isFileURI(target)) {
-			return false
-		}
-		return true
+		// An MCP tool is never a built-in read, whatever its name.
+		return call.MCP == nil
 	default:
 		return false
 	}
@@ -965,8 +1014,6 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 		return harness.HasSingleTargetArg(call, "AbsolutePath")
 	case "read_file", "readlocalfile":
 		return harness.HasSingleTargetArg(call, "file_path", "path", "Path")
-	case "read_resource":
-		return harness.HasSingleTargetArg(call, "Uri", "uri")
 	default:
 		return harness.HasSingleTargetArg(call)
 	}

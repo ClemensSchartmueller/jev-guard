@@ -1,0 +1,6 @@
+{
+  "capture": {
+    "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "/path/to/capture.sh pre"}]}],
+    "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "/path/to/capture.sh post"}]}]
+  }
+}

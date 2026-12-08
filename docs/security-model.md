@@ -24,6 +24,18 @@ This page describes what `jev-guard` checks, in what order, and why. For a short
 
 The default `PreToolUse` matchers omit `mcp__*`. To gate selected MCP tools, add their names to the harness’s `PreToolUse` matcher. Calls routed to jev-guard with an `mcp__` prefix count as potential network egress, including tools served locally.
 
+### MCP calls
+
+MCP calls from all three harnesses are normalized into one form: client, server, tool, arguments, raw tool name, kind (`tool` or `resource`) and whether the server and tool identity is verified. The identity is verified only when the harness itself names the server: Claude Code's `mcp_server.name` matching the `mcp__<server>__` prefix, Antigravity's lazy `call_mcp_tool`, `list_resources` and `read_resource` (`ServerName`), or a Codex name `mcp__<server>__<tool>` with exactly one `__` after `mcp__`. Other MCP-shaped calls (no or a different `mcp_server`, more `__` separators, Antigravity eager `mcp_<server>_<tool>`) are unverified and carry only the raw tool name.
+
+Before an MCP call can be allowed, its arguments are walked recursively (up to 32 levels and 4,096 values; larger arguments get `ASK`):
+
+- Every string is checked against [anti-tampering](#anti-tampering) (the security directory, `.jevguard.json`, and harness hook configuration, including Antigravity's `.agent/`, `_agents/` and `_agent/` directories) and against the sensitive-file patterns, with `file://` URIs decoded. A sensitive match gets `ASK` even when the prompt asked for the action.
+- Values under path-like keys, path-shaped local strings (`./`, `../`, `~/`, drive and UNC paths, and absolute paths whose first directory exists on this machine) and `file://` URIs must lie inside the workspace. API identifiers such as `owner/repo` or `/v1/issues` and network URLs are not paths.
+- An MCP `command` argument is sent to the server, not to a local shell, so no MCP call is fast-path allowed as a trusted command. These checks run even with `fastpath_enabled: false`.
+
+`read_resource` is an MCP resource read, not a built-in read: it is never allowed by the fast path. The judge receives an `mcp` object (`client`, `server`, `tool`, `kind`, `identity_verified`) with the raw arguments, and audit entries of verified calls carry `mcp_server` and `mcp_tool`.
+
 ## Local fast path
 
 Before any network call, a local filter (under 1 ms) runs these checks. Set `"fastpath_enabled": false` in `~/.jevguard/.jevguard.json` to skip it and send every call to TypeSafe AI. [Anti-tampering](#anti-tampering) is the exception: it always runs first, even with the fast path disabled.
@@ -321,7 +333,7 @@ Instead, intent's power is kept narrow by deterministic limits that hold whateve
 A call counts as network-capable when any of these hold:
 
 - The tool is an outbound fetch tool (`WebFetch`, `WebSearch`, `read_url_content`), or its target is an HTTP(S) URL.
-- The tool name starts with `mcp__`. Classification does not depend on the arguments or transport.
+- The call is an MCP call in any harness (see [MCP calls](#mcp-calls)), including a tool name starting with `mcp__`. Classification does not depend on the arguments or transport.
 - The shell command contains a network program as any command word, for example `curl`, `wget`, `nc`, `socat`, `ssh`, `scp`, `sftp`, `ftp`, `rsync`, `rclone`, `http`, `gh`, `aws`, `gsutil`, `gcloud`, `az`, `mail`, `sendmail`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, or `bitsadmin` (paths and `.exe` are stripped).
 - It contains `git push`, `git send-email`, or a publish subcommand for `npm`, `pnpm`, `yarn`, or `cargo`.
 - It contains a network marker: `://`, `/dev/tcp/`, `/dev/udp/`, `socket`, `urllib`, `requests.`, `http.client`, `fetch(`, `net/http`, `Net.WebClient`, `System.Net.`, or `-urlcache`.
@@ -341,12 +353,12 @@ The same heuristic is used for the credential-egress cap and session taint. It i
 
 | Verdict | Antigravity | Claude Code | Codex CLI |
 | :--- | :--- | :--- | :--- |
-| **`ALLOW`** | Proceeds (`"allow"`) | Proceeds (`permissionDecision: "allow"`) | Proceeds (`permissionDecision: "allow"`) |
+| **`ALLOW`** | Proceeds (`"allow"`) | Proceeds (`permissionDecision: "allow"`; MCP: no output) | Proceeds (`permissionDecision: "allow"`; MCP: no output) |
 | **`ASK`** / sensitive / escape | **Stops and prompts you** (`"force_ask"` overrides the cache) | **Blocks** (exit `2`, reason on stderr) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
 | **`DENY`** / catastrophic | **Blocks** (`"deny"`) | **Blocks** (exit `2`) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
 
 - **Antigravity.** Confirmation decisions map to `force_ask`, which overrides Antigravity's auto-execution and turbo cache and guarantees a human review. For an allowed call that carries a shell command, the response includes `permissionOverrides: ["command(...)"]`. Antigravity matches `command(<cmd>)` as a prefix (for example, `command(echo one)` also matches `echo one two`), but the hook still runs on every call and `jev-guard` sends `force_ask` for every `ASK`, which overrides allow rules, so a prefix match cannot approve a later command the gate asks about. In `agy -p` headless mode, `permissionOverrides` does not suppress `agy`'s own confirmation. The override is omitted for commands containing `*`, `?`, brackets, parentheses, braces or commas, surrounding whitespace, or control characters (including newlines and tabs), which a permission pattern could read more broadly, and for every `ask` and `force_ask`: an approval prompt covers only the call it asks about.
-- **Claude Code and Codex.** `hookSpecificOutput.permissionDecision: "allow"` pre-approves the call. For `ASK`, `force_ask`, and `DENY`, Claude Code receives the reason on stderr with exit code 2. Codex receives `permissionDecision: "deny"` and a non-empty `permissionDecisionReason` in JSON on stdout with exit code 0. This preserves the block on older Codex releases that lose exit code 2 on Windows.
+- **Claude Code and Codex.** `hookSpecificOutput.permissionDecision: "allow"` pre-approves a built-in tool call. An allowed MCP call gets exit code 0 and no output instead, so the harness's own permission rules (allow lists, prompts) still apply; jev-guard never pre-approves an MCP tool the user has not allowed. Antigravity's `"allow"` already defers to its permission rules (unlike its `"auto_approve"`, which jev-guard never sends). For `ASK`, `force_ask`, and `DENY`, Claude Code receives the reason on stderr with exit code 2. Codex receives `permissionDecision: "deny"` and a non-empty `permissionDecisionReason` in JSON on stdout with exit code 0. This preserves the block on older Codex releases that lose exit code 2 on Windows.
 
 ## Repository Git config (`.git/config`)
 

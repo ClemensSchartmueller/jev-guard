@@ -80,6 +80,9 @@ type NormalizedToolCall struct {
 	HookEvent string
 	// Taint is copied from the session when untrusted tool output entered it.
 	Taint *session.TaintSource
+	// MCP is set for MCP tool and resource calls in every harness. Its targets replace the
+	// path-argument targets above (see applyMCP), and the call has no shell command.
+	MCP *MCPCall
 }
 
 // Targets returns TargetPath (when set) followed by AdditionalTargets.
@@ -108,6 +111,9 @@ type ClaudePayload struct {
 	SessionID string                 `json:"session_id,omitempty"`
 	TurnID    TurnValue              `json:"turn_id,omitempty"`
 	HookEvent string                 `json:"hook_event_name,omitempty"`
+	// MCPServer is Claude Code's mcp_server field. A value of another shape is kept as
+	// unverified rather than failing the payload.
+	MCPServer json.RawMessage `json:"mcp_server,omitempty"`
 }
 
 // AntigravityPayload represents the payload sent by Antigravity pre-tool hooks.

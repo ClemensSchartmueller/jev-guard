@@ -216,6 +216,7 @@ type requestState struct {
 	TargetPath     string                 `json:"target_path"`
 	Command        string                 `json:"command"`
 	RawArgs        map[string]interface{} `json:"raw_args"`
+	MCP            *harness.MCPMetadata   `json:"mcp,omitempty"`
 }
 
 func (c *Client) buildRequestBody(call *harness.NormalizedToolCall, pathVerified bool) ([]byte, error) {
@@ -227,6 +228,7 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall, pathVerified
 		TargetPath:     call.TargetPath,
 		Command:        call.Command,
 		RawArgs:        judgedRawArgs(call),
+		MCP:            call.MCP.Metadata(),
 	}
 
 	questions := map[string]interface{}{

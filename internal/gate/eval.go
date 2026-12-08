@@ -25,43 +25,44 @@ type evalOptions struct {
 
 // evalReport is the machine-readable result of `jev-guard eval --json`.
 type evalReport struct {
-	Decision              string   `json:"decision,omitempty"`
-	Reason                string   `json:"reason,omitempty"`
-	Source                string   `json:"source,omitempty"`
-	Confidence            float64  `json:"confidence,omitempty"`
-	WouldSendToJudge      bool     `json:"would_send_to_typesafe"`
-	Offline               bool     `json:"offline"`
-	Mode                  string   `json:"mode"`
-	UserConfigPath        string   `json:"user_config_path"`
-	ProjectConfigPath     string   `json:"project_config_path,omitempty"`
-	ProjectConfigTrusted  bool     `json:"project_config_trusted"`
-	ModeSource            string   `json:"mode_source"`
-	SensitiveFilesSource  string   `json:"sensitive_files_source"`
-	TrustedCommandsSource string   `json:"trusted_commands_source"`
-	SensitiveFilesCount   int      `json:"sensitive_files_count"`
-	TrustedCommandsCount  int      `json:"trusted_commands_count"`
-	Diagnostics           []string `json:"config_diagnostics,omitempty"`
-	Harness               string   `json:"harness"`
-	ToolName              string   `json:"tool_name"`
-	Command               string   `json:"command,omitempty"`
-	TargetPath            string   `json:"target_path,omitempty"`
-	Cwd                   string   `json:"cwd,omitempty"`
-	WorkspaceRoots        []string `json:"workspace_roots,omitempty"`
-	BoundaryStatus        string   `json:"boundary_status"`
-	Contained             *bool    `json:"boundary_contained"`
-	TamperingDenied       bool     `json:"tampering_denied"`
-	FastpathRan           bool     `json:"fastpath_ran"`
-	FastpathDecision      string   `json:"fastpath_decision,omitempty"`
-	FastpathReason        string   `json:"fastpath_reason,omitempty"`
-	TypeSafeRan           bool     `json:"typesafe_ran"`
-	Judgments             any      `json:"typesafe_judgments,omitempty"`
-	TypeSafeModel         string   `json:"typesafe_model,omitempty"`
-	TypeSafeError         string   `json:"typesafe_error,omitempty"`
-	HarnessOutput         string   `json:"harness_output,omitempty"`
-	HookExitCode          *int     `json:"hook_exit_code,omitempty"`
-	Intent                string   `json:"intent,omitempty"`
-	IntentApplied         bool     `json:"intent_applied"`
-	IntentNote            string   `json:"intent_note,omitempty"`
+	Decision              string               `json:"decision,omitempty"`
+	Reason                string               `json:"reason,omitempty"`
+	Source                string               `json:"source,omitempty"`
+	Confidence            float64              `json:"confidence,omitempty"`
+	WouldSendToJudge      bool                 `json:"would_send_to_typesafe"`
+	Offline               bool                 `json:"offline"`
+	Mode                  string               `json:"mode"`
+	UserConfigPath        string               `json:"user_config_path"`
+	ProjectConfigPath     string               `json:"project_config_path,omitempty"`
+	ProjectConfigTrusted  bool                 `json:"project_config_trusted"`
+	ModeSource            string               `json:"mode_source"`
+	SensitiveFilesSource  string               `json:"sensitive_files_source"`
+	TrustedCommandsSource string               `json:"trusted_commands_source"`
+	SensitiveFilesCount   int                  `json:"sensitive_files_count"`
+	TrustedCommandsCount  int                  `json:"trusted_commands_count"`
+	Diagnostics           []string             `json:"config_diagnostics,omitempty"`
+	Harness               string               `json:"harness"`
+	ToolName              string               `json:"tool_name"`
+	Command               string               `json:"command,omitempty"`
+	TargetPath            string               `json:"target_path,omitempty"`
+	Cwd                   string               `json:"cwd,omitempty"`
+	WorkspaceRoots        []string             `json:"workspace_roots,omitempty"`
+	MCP                   *harness.MCPMetadata `json:"mcp,omitempty"`
+	BoundaryStatus        string               `json:"boundary_status"`
+	Contained             *bool                `json:"boundary_contained"`
+	TamperingDenied       bool                 `json:"tampering_denied"`
+	FastpathRan           bool                 `json:"fastpath_ran"`
+	FastpathDecision      string               `json:"fastpath_decision,omitempty"`
+	FastpathReason        string               `json:"fastpath_reason,omitempty"`
+	TypeSafeRan           bool                 `json:"typesafe_ran"`
+	Judgments             any                  `json:"typesafe_judgments,omitempty"`
+	TypeSafeModel         string               `json:"typesafe_model,omitempty"`
+	TypeSafeError         string               `json:"typesafe_error,omitempty"`
+	HarnessOutput         string               `json:"harness_output,omitempty"`
+	HookExitCode          *int                 `json:"hook_exit_code,omitempty"`
+	Intent                string               `json:"intent,omitempty"`
+	IntentApplied         bool                 `json:"intent_applied"`
+	IntentNote            string               `json:"intent_note,omitempty"`
 	// AntigravityTranscriptIntent reports the opt-in. eval itself never reads the transcript.
 	AntigravityTranscriptIntent bool `json:"antigravity_transcript_intent"`
 }
@@ -331,6 +332,7 @@ func buildEvalReport(call *harness.NormalizedToolCall, cfg *config.Config, t *ga
 		TargetPath:                  call.TargetPath,
 		Cwd:                         call.Cwd,
 		WorkspaceRoots:              call.WorkspaceRoots,
+		MCP:                         call.MCP.Metadata(),
 		TamperingDenied:             fastpath.IsTamperingDenial(t.Tampering),
 		FastpathRan:                 t.FastpathRan,
 		TypeSafeRan:                 t.SemanticRan,
@@ -411,6 +413,13 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 	}
 	if len(call.WorkspaceRoots) > 0 {
 		fmt.Fprintf(w, "    roots:   %s\n", strings.Join(call.WorkspaceRoots, ", "))
+	}
+	if m := call.MCP; m != nil {
+		fmt.Fprintf(w, "    mcp:     client %s, %s, identity verified: %t", m.Client, m.Kind, m.IdentityVerified)
+		if m.IdentityVerified {
+			fmt.Fprintf(w, ", server %q, tool %q", m.Server, m.Tool)
+		}
+		fmt.Fprintln(w)
 	}
 	hdr("Intent")
 	switch {
