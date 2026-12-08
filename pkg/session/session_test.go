@@ -263,19 +263,16 @@ func TestSafeSessionFileName(t *testing.T) {
 		t.Errorf("expected default.json, got %s", got)
 	}
 
-	// Windows reserved device names must NOT use direct name
+	// Lowercase Windows device names otherwise qualify for verbatim storage.
 	reserved := []string{
-		"con", "CON", "prn", "PRN", "aux", "AUX", "nul", "NUL",
-		"com0", "COM0", "lpt0", "LPT0", "com1", "COM1", "lpt9", "LPT9",
-		"com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³",
+		"con", "prn", "aux", "nul",
+		"com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+		"lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 	}
+	hashed := regexp.MustCompile(`^h_[0-9a-f]{32}\.json$`)
 	for _, name := range reserved {
-		got := SafeSessionFileName(name)
-		if strings.EqualFold(got, name+".json") {
-			t.Errorf("vulnerability: Windows reserved device name %q resulted in unsafe file %q", name, got)
-		}
-		if !strings.HasSuffix(got, ".json") {
-			t.Errorf("expected .json suffix, got %q", got)
+		if got := SafeSessionFileName(name); !hashed.MatchString(got) {
+			t.Errorf("SafeSessionFileName(%q) = %q, want a prefixed hash", name, got)
 		}
 	}
 
@@ -301,7 +298,11 @@ func TestSafeSessionFileNameHashesAllButLowercaseIDs(t *testing.T) {
 	}
 	hashed := regexp.MustCompile(`^h_[0-9a-f]{32}\.json$`)
 	seen := map[string]string{}
-	for _, id := range []string{"abc", "Abc", "ABC", "aBc", "Session-1", "SESSION-1", "session/with/slashes", "con", "CON", strings.Repeat("a", 65), "h_06d90109c8cce34ec0c776950465421e"} {
+	for _, id := range []string{
+		"abc", "Abc", "ABC", "aBc", "Session-1", "SESSION-1", "session/with/slashes", "con", "CON",
+		"com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³",
+		strings.Repeat("a", 65), "h_06d90109c8cce34ec0c776950465421e",
+	} {
 		name := SafeSessionFileName(id)
 		if id != "abc" && !hashed.MatchString(name) && name != id+".json" {
 			t.Errorf("SafeSessionFileName(%q) = %q, want a verbatim lowercase name or h_<32-hex>.json", id, name)

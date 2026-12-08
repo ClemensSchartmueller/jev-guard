@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"jev-guard/internal/gate"
@@ -16,15 +15,8 @@ func main() {
 		os.Exit(gate.ExecuteGate(harness.HarnessAntigravity))
 	}
 	isTerminal := cli.DefaultIsTerminal()
-	if len(args) > 0 || isTerminal {
-		if err := config.EnsureUserConfig(); err != nil {
-			fmt.Fprintf(os.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
-			if len(args) > 0 {
-				os.Exit(2)
-			}
-		}
-	}
 	runner := cli.NewRunner(os.Stdout, os.Stderr, func() bool { return isTerminal })
+	runner.EnsureUserConfig = config.EnsureUserConfig
 	runner.Eval = gate.RunEval
 	runner.Explain = gate.RunExplain
 	action, exitCode := runner.EvaluateArgs(args)

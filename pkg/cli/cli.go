@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,6 +40,8 @@ type Runner struct {
 	Stderr     io.Writer
 	Stdin      io.Reader
 	IsTerminal func() bool
+	// EnsureUserConfig initializes CLI invocations when provided by the executable.
+	EnsureUserConfig func() error
 	// Eval implements the eval subcommand; it is provided by internal/gate (wired in main) because it reuses the gate pipeline.
 	Eval func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	// Explain implements the explain subcommand (shorthand for eval --explain).
@@ -84,15 +87,44 @@ func DefaultIsTerminal() bool {
 
 // EvaluateArgs examines command line arguments and terminal state to determine CLI workflow.
 func (r *Runner) EvaluateArgs(args []string) (Action, int) {
+	isTerminal := len(args) == 0 && r.IsTerminal != nil && r.IsTerminal()
+	if r.EnsureUserConfig != nil && (len(args) > 0 || isTerminal) {
+		if err := r.EnsureUserConfig(); err != nil {
+			if len(args) == 0 {
+				fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
+			} else {
+				return r.handleStartupError(args, err)
+			}
+		}
+	}
 	if len(args) > 0 {
 		return r.handleArgs(args)
 	}
 
-	if r.IsTerminal != nil && r.IsTerminal() {
+	if isTerminal {
 		return r.handleTerminal()
 	}
 
 	return ActionExecuteGate, 0
+}
+
+func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
+	code := 2
+	if errors.Is(err, config.ErrAccountHomeUnavailable) {
+		switch strings.ToLower(args[0]) {
+		case "doctor", "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
+			return r.handleArgs(args)
+		case "cache":
+			if len(args) == 1 || strings.EqualFold(args[1], "status") {
+				return r.handleArgs(args)
+			}
+		case "ingest", "end-turn", "end_turn":
+			// Claude Code treats exit 2 from these hooks as a blocking error.
+			code = 1
+		}
+	}
+	fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
+	return ActionHandled, code
 }
 
 func (r *Runner) handleArgs(args []string) (Action, int) {
@@ -580,8 +612,7 @@ func (r *Runner) sessionFromStdin() string {
 // handleEndTurn clears the stored prompt intent of exactly one session but
 // leaves an aborted session (abort flag) in place so background work stays
 // held. It is meant for Claude Code's Stop hook: stdout stays empty,
-// diagnostics go to stderr, and it always exits 0 so it can never keep the
-// agent from stopping.
+// diagnostics go to stderr, and failures here do not block stopping.
 func (r *Runner) handleEndTurn(args []string) (Action, int) {
 	var sessionID string
 	for i := 0; i < len(args); i++ {

@@ -51,7 +51,7 @@ For each registered jev-guard hook (the gate, and Claude Code's `PostToolUse`, `
 
 When an agent has a registered gate, `doctor` also reports where it gets prompt intent, and warns if Claude Code or Codex is missing the `UserPromptSubmit` or `Stop` hook, which older setups can be. It always reports `antigravity_transcript_intent`: `[OK]` when off, and `[WARN]` when on, because an agent with shell access can still forge a transcript.
 
-`doctor` warns when `JEV_GUARD_HOME` is set. Session state lives in `~/.jevguard/sessions` under the OS account home, alongside the user config and trust registry. These paths are independent of `JEV_GUARD_HOME` and `HOME`. On Linux, release builds require a usable home for the current UID in `/etc/passwd`. If the account home is unavailable, commands that need it fail and the hook gate holds tool calls.
+`doctor` warns when `JEV_GUARD_HOME` is set. Session state lives in `~/.jevguard/sessions` under the OS account home, alongside the user config and trust registry. These paths are independent of `JEV_GUARD_HOME` and `HOME`. On Linux, release builds require a usable home for the current UID in `/etc/passwd`. If the account home is unavailable, the PreToolUse gate holds tool calls. `doctor` reports a `[FAIL]` and `status` reports that session state is unavailable. Both exit 1. `help` and `version` still work. `ingest` and `end-turn` exit 1 so Claude Code can continue the prompt submission or stop.
 
 `version`/`-v` and `help`/`-h` also work as aliases for `--version` and `--help`.
 
