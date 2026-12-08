@@ -68,11 +68,13 @@ public static class ReplaceFileFixture {
 '@
     $script = Join-Path $env:USERPROFILE 'replace-fixture.ps1'
     $source = [IO.File]::ReadAllText($env:FAKE_SCRIPT)
+    if (!$source.Contains('[System.IO.File]::Replace(')) { throw 'install.ps1 no longer calls [System.IO.File]::Replace(' }
     [IO.File]::WriteAllText($script, $source.Replace('[System.IO.File]::Replace(', '[ReplaceFileFixture]::Replace('))
 }
 
 function Get-RealInstallSnapshot {
-    $dir = Join-Path $env:FAKE_REAL_HOME '.jevguard'
+    # Only the installer's write target: hooks write sessions/ and logs concurrently.
+    $dir = Join-Path (Join-Path $env:FAKE_REAL_HOME '.jevguard') 'bin'
     if (Test-Path -LiteralPath $dir) {
         Get-Item -LiteralPath $dir -Force
         Get-ChildItem -LiteralPath $dir -Force -Recurse

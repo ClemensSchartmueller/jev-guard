@@ -114,6 +114,7 @@ try {
                 # ReplaceFile can leave the destination missing. Preserve the staged binary
                 # if recovery fails, and let Move refuse to overwrite a concurrent install.
                 $PreserveStaged = $true
+                Write-Warning "Replacing $BinaryTarget failed ($($_.Exception.GetBaseException().Message)); moving the verified binary into place."
                 [System.IO.File]::Move($Staged, $BinaryTarget)
             } else {
                 # ERROR_UNABLE_TO_REMOVE_REPLACED (1175) leaves both files intact.
