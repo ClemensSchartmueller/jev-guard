@@ -145,6 +145,9 @@ const sweepStampName = ".sweep"
 // never reports an error.
 func MaybeSweep() {
 	dir := GetSessionsDir()
+	if dir == "" {
+		return
+	}
 	stamp := filepath.Join(dir, sweepStampName)
 	if info, err := os.Stat(stamp); err == nil {
 		if recentSweep(info) {
@@ -263,6 +266,9 @@ type sweepCandidate struct {
 // under their lock and the cursor for the next run (see Progress above).
 func sweepFrom(start int) (visited, next int) {
 	dir := GetSessionsDir()
+	if dir == "" {
+		return 0, 0
+	}
 	begin := sweepNow()
 	budget := &sweepBudgetState{deadline: begin.Add(sweepBudget), ops: sweepMaxOps}
 	// Listing gets half the time, so visiting sessions always has some left.

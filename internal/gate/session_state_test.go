@@ -51,6 +51,18 @@ func TestSessionStateIgnoresEnvironmentHome(t *testing.T) {
 	}
 }
 
+func TestSessionStateUnavailableHoldsToolCall(t *testing.T) {
+	testprofile.UseStateDir(t, "")
+	call, cfg := toolCall(t, "cx", "turn-A")
+	var stderr bytes.Buffer
+	if hold := applySessionContext(call, cfg, &stderr); hold == nil || hold.Source != sourceSessionReadError {
+		t.Fatalf("expected the session-read hold, got %+v", hold)
+	}
+	if !strings.Contains(stderr.String(), "OS account home") {
+		t.Fatalf("expected an account home diagnostic, got %q", stderr.String())
+	}
+}
+
 // ingestFails runs ingest with args and stdin and requires it to fail.
 func ingestFails(t *testing.T, stdin string, args ...string) {
 	t.Helper()

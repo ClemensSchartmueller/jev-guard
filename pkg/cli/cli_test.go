@@ -614,6 +614,46 @@ func TestClearIntent_NoFlagsDoesNotClearAll(t *testing.T) {
 	}
 }
 
+func TestLegacySessionFilesAreIgnoredAndCleared(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	const legacyHash = "06d90109c8cce34ec0c776950465421e"
+	dir := session.GetSessionsDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(dir, legacyHash+".json")
+	if err := os.WriteFile(legacyPath, []byte(`{"session_id":"Abc","aborted":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyMarker := legacyPath + ".taint.1"
+	if err := os.WriteFile(legacyMarker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"Abc", legacyHash} {
+		if state, err := session.LoadSession(id); state != nil || err != nil {
+			t.Errorf("LoadSession(%q) = %+v, %v, want no state", id, state, err)
+		}
+	}
+	runner, stdout, stderr := newStdinRunner("")
+	if _, code := runner.EvaluateArgs([]string{"status"}); code != 0 || !strings.Contains(stdout.String(), "Active Sessions:    0") {
+		t.Errorf("status reported legacy state, exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if err := session.SaveSession(&session.SessionState{SessionID: legacyHash, Prompt: "current prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := session.LoadSession(legacyHash); err != nil || state == nil || state.Prompt != "current prompt" || state.Aborted || state.Tainted {
+		t.Errorf("the current session did not round-trip: %+v, %v", state, err)
+	}
+	if _, code := runner.EvaluateArgs([]string{"clear-intent", "--all"}); code != 0 {
+		t.Fatalf("clear-intent --all: exit=%d, stderr=%q", code, stderr.String())
+	}
+	for _, path := range []string{legacyPath, legacyMarker} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("legacy file survived clear-intent --all: %s (%v)", path, err)
+		}
+	}
+}
+
 func TestEndTurn_UnreadableSessionIsKept(t *testing.T) {
 	cases := map[string]func(t *testing.T, path string){
 		"corrupt json": func(t *testing.T, path string) {

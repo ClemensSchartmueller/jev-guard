@@ -153,9 +153,12 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorWarn, "Workspace: cwd %s, no git root found", cwd)
 	}
 
-	// Session state always lives under the OS account home; JEV_GUARD_HOME no longer moves it.
 	if custom, ok := os.LookupEnv("JEV_GUARD_HOME"); ok && custom != "" {
-		report(doctorWarn, "Session state: JEV_GUARD_HOME is set to %s but ignored; session state is stored in %s", custom, session.GetSessionsDir())
+		if dir := session.GetSessionsDir(); dir != "" {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is set to %s but ignored; session state is stored in %s", custom, dir)
+		} else {
+			report(doctorWarn, "Session state: JEV_GUARD_HOME is ignored; the OS account home is unavailable")
+		}
 	}
 
 	// 6. Audit log target and directory.

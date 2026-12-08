@@ -264,7 +264,11 @@ func TestSafeSessionFileName(t *testing.T) {
 	}
 
 	// Windows reserved device names must NOT use direct name
-	reserved := []string{"con", "CON", "prn", "PRN", "aux", "AUX", "nul", "NUL", "com1", "COM1", "lpt9", "LPT9"}
+	reserved := []string{
+		"con", "CON", "prn", "PRN", "aux", "AUX", "nul", "NUL",
+		"com0", "COM0", "lpt0", "LPT0", "com1", "COM1", "lpt9", "LPT9",
+		"com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³",
+	}
 	for _, name := range reserved {
 		got := SafeSessionFileName(name)
 		if strings.EqualFold(got, name+".json") {
