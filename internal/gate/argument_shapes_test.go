@@ -32,14 +32,7 @@ func requireDecision(t *testing.T, label string, trace *gateTrace, want harness.
 func TestPatchFileTargetsAreChecked(t *testing.T) {
 	ws, key, plain := literalTargetTree(t)
 	// Codex's workspace root is discovered from the hook process directory.
-	orig, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(ws); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(orig) })
+	chdirForTest(t, ws)
 
 	_, trace := gateDecisionForPayload(t, codexPatch(ws, "*** Add File: notes.txt", "+x", "*** Update File: "+plain, "@@", "-a", "+b"))
 	requireDecision(t, "patch updating an outside file", trace, harness.DecisionAsk, "fastpath_boundary")
@@ -115,7 +108,7 @@ func TestShellPatchFileTargetsAreChecked(t *testing.T) {
 
 func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 	ws, _, _ := literalTargetTree(t)
-	t.Chdir(ws)
+	chdirForTest(t, ws)
 	for _, tc := range []struct {
 		name, tool, content string
 		contained           bool
@@ -316,4 +309,18 @@ func TestCommandAliases(t *testing.T) {
 			}
 		})
 	}
+}
+
+// chdirForTest changes the working directory for one test and restores it.
+// It stands in for testing.T.Chdir, which needs Go 1.24 (go.mod targets 1.23).
+func chdirForTest(t *testing.T, dir string) {
+	t.Helper()
+	orig, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(orig) })
 }

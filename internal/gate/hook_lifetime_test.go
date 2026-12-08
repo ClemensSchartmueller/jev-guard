@@ -203,7 +203,7 @@ func TestRunGateCodexHookTreatsPayloadsWithoutTurnIDAsCodex(t *testing.T) {
 func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	processDir, outside := t.TempDir(), t.TempDir()
-	t.Chdir(processDir)
+	chdirForTest(t, processDir)
 
 	const auditLog = "audit.jsonl"
 	origLoad := gateLoadConfig
