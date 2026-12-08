@@ -157,7 +157,7 @@ func TestFastPath_SensitiveFiles_DockerAndGitconfigCommandAccess(t *testing.T) {
 
 	assertSensitiveAsk(t, filter, "windows gitconfig target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: `C:\Users\u\.gitconfig`})
 
-	assertDeferred(t, filter, "ordinary config.json command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat config.json"})
+	assertTrustedAllow(t, filter, "ordinary config.json command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat config.json"})
 	assertTrustedAllow(t, filter, "trusted ls of ordinary config.json", &harness.NormalizedToolCall{ToolName: "Bash", Command: "ls config.json"})
 	assertTrustedAllow(t, filter, "ordinary config.json target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/project/config.json"})
 }
@@ -221,7 +221,7 @@ func TestFastPath_SensitiveFiles_CustomXDGConfigHome(t *testing.T) {
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 		assertTrustedAllow(t, filter, "ordinary app config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/srv/xdg/app/config.json"})
-		assertDeferred(t, filter, "ordinary app config command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat /srv/xdg/app/config.json"})
+		assertTrustedAllow(t, filter, "ordinary app config command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat /srv/xdg/app/config.json"})
 	})
 
 	t.Run("relative value ignored", func(t *testing.T) {

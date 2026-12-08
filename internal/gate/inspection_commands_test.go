@@ -1,0 +1,126 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jev-guard/internal/testprofile"
+	"jev-guard/pkg/config"
+	"jev-guard/pkg/harness"
+	"jev-guard/pkg/session"
+)
+
+// inspectionGate runs Claude Code Bash payloads through runGate in a workspace holding
+// notes.txt and CLAUDE.md, with "linked" a symlink to a file outside it. The test judge
+// counts the calls the fast path left to it and holds each one.
+type inspectionGate struct {
+	t      *testing.T
+	ws     string
+	cfg    *config.Config
+	judged atomic.Int32
+}
+
+func newInspectionGate(t *testing.T) *inspectionGate {
+	t.Helper()
+	testprofile.UseStateDir(t, t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &inspectionGate{t: t, ws: filepath.Join(root, "workspace")}
+	outside := filepath.Join(root, "outside")
+	for _, dir := range []string{g.ws, outside} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{filepath.Join(g.ws, "notes.txt"), filepath.Join(g.ws, "CLAUDE.md"), filepath.Join(outside, "notes.txt")} {
+		if err := os.WriteFile(name, []byte("ordinary text\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "notes.txt"), filepath.Join(g.ws, "linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.judged.Add(1)
+		http.Error(w, "judge unavailable in this test", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	g.cfg = config.DefaultConfig()
+	g.cfg.APIKey, g.cfg.BaseURL, g.cfg.TaintMode = "test-key", server.URL, config.TaintModeEnforce
+	original := gateLoadConfig
+	t.Cleanup(func() { gateLoadConfig = original })
+	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return g.cfg }
+	return g
+}
+
+// run returns the exit code, the hook output, and whether the judge was consulted.
+func (g *inspectionGate) run(sessionID, command string) (int, string, bool) {
+	g.t.Helper()
+	before := g.judged.Load()
+	input := fmt.Sprintf(`{"session_id":%q,"tool_name":"Bash","tool_input":{"command":%s},"cwd":%s}`, sessionID, jsonString(command), jsonString(g.ws))
+	var stdout, stderr bytes.Buffer
+	code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+		hookStreams{strings.NewReader(input), &stdout, &stderr})
+	return code, stdout.String() + stderr.String(), g.judged.Load() != before
+}
+
+func (g *inspectionGate) requireLocalAllow(sessionID, command string) {
+	g.t.Helper()
+	code, out, judged := g.run(sessionID, command)
+	if code != 0 || judged || !strings.Contains(out, `"permissionDecision":"allow"`) {
+		g.t.Errorf("%s: want local allow, got exit %d, judged %t: %s", command, code, judged, out)
+	}
+}
+
+func (g *inspectionGate) requireJudged(sessionID, command string) {
+	g.t.Helper()
+	if code, out, judged := g.run(sessionID, command); !judged || code == 0 {
+		g.t.Errorf("%s: want the judge consulted and the call held, got exit %d, judged %t: %s", command, code, judged, out)
+	}
+}
+
+func TestRunGate_InspectionCommandsFastPath(t *testing.T) {
+	g := newInspectionGate(t)
+	for _, command := range []string{
+		"cat notes.txt", "head -n 5 notes.txt", "tail --lines=+2 notes.txt", "wc -lw notes.txt", "stat -L notes.txt",
+		"file --mime-type notes.txt", "uname -a", "git --version", "python3 -V",
+	} {
+		g.requireLocalAllow("inspection", command)
+	}
+	for _, command := range []string{
+		"cat linked", "head -n 5 linked", "git log linked", "cat *.txt", "cat note?.txt", `cat notes\.txt`,
+		"tail -f notes.txt", "wc --files0-from=notes.txt", "file -m notes.txt notes.txt", "cat", "cat -", "uname notes.txt",
+		"python -v", "git -C . --version",
+	} {
+		g.requireJudged("inspection", command)
+	}
+}
+
+func TestRunGate_InspectionCommandsKeepFastpathSettingAndTaint(t *testing.T) {
+	g := newInspectionGate(t)
+	g.requireLocalAllow("clean", "cat CLAUDE.md")
+
+	if err := session.MarkTainted("tainted", "WebFetch", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, judged := g.run("tainted", "cat CLAUDE.md"); code != 2 || judged || !strings.Contains(out, "session tainted by WebFetch") {
+		t.Errorf("tainted session: want the local allow held for approval, got exit %d, judged %t: %s", code, judged, out)
+	}
+	g.requireLocalAllow("tainted", "cat notes.txt")
+
+	disabled := *g.cfg
+	g.cfg = withFastpath(&disabled, false)
+	g.requireJudged("clean", "cat notes.txt")
+	g.requireJudged("clean", "uname")
+}

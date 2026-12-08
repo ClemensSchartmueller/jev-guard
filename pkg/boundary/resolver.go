@@ -63,12 +63,21 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 		return true, nil // No target specified to violate boundaries
 	}
 
+	if isWindowsDriveRelative(targetPath) {
+		// D:x resolves against the current directory of drive D, which is not known here.
+		return false, nil
+	}
+	baseDir := cwd
+	if baseDir == "" {
+		baseDir, _ = os.Getwd()
+	}
 	absPath := targetPath
-	if !isAbsPath(targetPath) {
-		baseDir := cwd
-		if baseDir == "" {
-			baseDir, _ = os.Getwd()
+	if onDrive, rooted, ok := driveRootedTargetForOS(targetPath, baseDir, runtime.GOOS); rooted {
+		if !ok {
+			return false, nil // the drive the path is rooted on is not known
 		}
+		absPath = onDrive
+	} else if !isAbsPath(targetPath) {
 		absPath = joinPaths(baseDir, targetPath)
 	}
 
@@ -89,6 +98,24 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 	return false, nil
 }
 
+// driveRootedTargetForOS handles a target that, on goos, is rooted without naming a drive: on
+// Windows, \x or /x with a single leading separator. Such a path is relative to the root of
+// the drive the working directory base is on, so rooted is true and the result is the target
+// on that drive. ok is false when base does not start with a drive letter and a separator
+// (such as a UNC or extended-length working directory, or none at all): the drive is then not
+// known and the target cannot be checked. A UNC (\\server\share) or device (\\?\) path
+// is not rooted in this sense.
+func driveRootedTargetForOS(target, base, goos string) (onDrive string, rooted, ok bool) {
+	isSep := func(c byte) bool { return c == '/' || c == '\\' }
+	if goos != "windows" || target == "" || !isSep(target[0]) || len(target) > 1 && isSep(target[1]) {
+		return "", false, true
+	}
+	if !isWindowsDriveAbs(base) {
+		return "", true, false
+	}
+	return base[:2] + target, true, true
+}
+
 func isAbsPath(p string) bool {
 	if filepath.IsAbs(p) || isSlashRoot(p) {
 		return true
@@ -105,6 +132,13 @@ func isSlashRoot(p string) bool {
 
 func isWindowsDriveAbs(p string) bool {
 	return len(p) >= 3 && isDriveLetter(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
+// isWindowsDriveRelative reports whether p names a drive without a root, such as C: or
+// C:x. Windows resolves it against that drive's current directory. On other systems it is
+// an ordinary relative name; treating it the same way there only makes the check stricter.
+func isWindowsDriveRelative(p string) bool {
+	return len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' && !isWindowsDriveAbs(p)
 }
 
 func isDriveLetter(c byte) bool {
