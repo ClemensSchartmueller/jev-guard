@@ -356,7 +356,7 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 			args:      []string{CodexHookFlag},
 		},
 		"antigravity": {
-			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content",
+			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
 			args:    []string{AntigravityHookFlag},
 		},
 	}[agent]

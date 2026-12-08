@@ -141,6 +141,7 @@ func taintEscalationReason(call *harness.NormalizedToolCall, result *harness.Eva
 var writeTools = map[string]bool{
 	"Edit": true, "MultiEdit": true, "Write": true, "NotebookEdit": true, "apply_patch": true,
 	"write_to_file": true, "replace_file_content": true, "multi_replace_file_content": true,
+	"write_file": true, "edit_file": true, "create_file": true, "delete_file": true,
 }
 
 // touchesExecutionSensitivePath reports whether a call writes to agent

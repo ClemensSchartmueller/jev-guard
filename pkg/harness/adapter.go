@@ -198,7 +198,7 @@ var PathArgKeys = []string{
 	"TargetFile", "AbsolutePath", "file_path", "filePath", "notebook_path",
 	"SearchPath", "search_path", "SearchDirectory",
 	"DirectoryPath", "dir_path", "directory",
-	"path", "target_path", "targetPath", "target",
+	"Path", "path", "target_path", "targetPath", "target",
 	"file", "filename", "Uri", "uri", "Url", "url",
 	"dest", "destination", "source", "src",
 }
@@ -404,11 +404,13 @@ func resolveAntigravityDecision(decision Decision) string {
 	return string(decision)
 }
 
-// shouldApplyCommandOverride limits permissionOverrides to the exact command the gate allowed.
-// An approval prompt (ask, force_ask) carries none, since the user approves that one call.
-// A command with syntax that a permission pattern could read as a wildcard, a group or a
-// second entry, or with surrounding or control whitespace, gets none either: the approval
-// must not cover any other command.
+// shouldApplyCommandOverride emits permissionOverrides only for an allowed command
+// without pattern-like syntax, surrounding whitespace, or control characters.
+// Antigravity matches command(<cmd>) as a prefix (e.g. command(echo one) also matches
+// "echo one two"), but the hook still runs on every call and jev-guard answers every
+// ASK with force_ask, which overrides allow rules so a prefix match cannot approve a
+// later command the gate asks about. An approval prompt (ask, force_ask) carries no
+// override. In headless agy -p mode, overrides do not suppress agy's own confirmation.
 func shouldApplyCommandOverride(call *NormalizedToolCall, decision Decision) bool {
 	if call == nil || decision != DecisionAllow {
 		return false

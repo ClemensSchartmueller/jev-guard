@@ -517,6 +517,7 @@ var singleTargetFileTools = map[string]string{
 	"Read": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "Write": "file_path",
 	"NotebookEdit":  "notebook_path",
 	"write_to_file": "TargetFile", "replace_file_content": "TargetFile", "view_file": "AbsolutePath",
+	"write_file": "Path", "edit_file": "Path",
 }
 
 // executionSensitiveDirs are in-workspace directories whose contents execute
