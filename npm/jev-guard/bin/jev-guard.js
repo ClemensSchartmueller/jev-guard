@@ -130,7 +130,13 @@ async function main(args = process.argv.slice(2)) {
     const [code] = await once(child, 'exit');
     process.exitCode = code ?? 1;
   } finally {
-    await fs.rm(launchDir, { recursive: true, force: true });
+    try {
+      // Windows antivirus can briefly lock a just-run .exe; retry, and never
+      // let cleanup turn a successful init into a failure.
+      await fs.rm(launchDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (error) {
+      console.error(`jev-guard: warning: could not remove ${launchDir}: ${error.message}`);
+    }
   }
 }
 
