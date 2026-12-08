@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
 
@@ -37,6 +38,16 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 		{
 			name: "invalid Antigravity input", input: "{",
 			reason: "Failed to parse", protocol: harness.HarnessAntigravity,
+		},
+		{
+			name: "Antigravity account home unavailable", input: antigravityInput,
+			reason: "Cannot initialize user config: OS account home unavailable", protocol: harness.HarnessAntigravity,
+			initialize: func() error { return config.ErrAccountHomeUnavailable },
+		},
+		{
+			name: "Claude account home unavailable", input: claudeInput,
+			reason: "Cannot initialize user config: OS account home unavailable", protocol: harness.HarnessUnknown,
+			initialize: func() error { return config.ErrAccountHomeUnavailable },
 		},
 		{
 			name: "panic in Antigravity evaluation", input: antigravityInput,

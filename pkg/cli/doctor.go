@@ -72,7 +72,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 	switch {
 	case path == "":
-		report(doctorFail, "User config: path unavailable")
+		report(doctorFail, "User config: %v", config.ErrAccountHomeUnavailable)
 	default:
 		if _, err := os.Stat(path); err != nil {
 			report(doctorWarn, "User config: %s not found; using built-in defaults", path)
