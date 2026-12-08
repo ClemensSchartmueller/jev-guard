@@ -8,6 +8,19 @@ import (
 	"testing"
 )
 
+const (
+	// PowerShell typographic quotes and Unicode space separators.
+	psLeftSingleQuote  = "\u2018"
+	psRightSingleQuote = "\u2019"
+	psLeftDoubleQuote  = "\u201c"
+	psRightDoubleQuote = "\u201d"
+	psLow9DoubleQuote  = "\u201e"
+	psNoBreakSpace     = "\u00a0"
+	psEmSpace          = "\u2003"
+	psNextLine         = "\u0085"
+	psLineSeparator    = "\u2028"
+)
+
 func TestVisitInvocationsNormalizesProgramWords(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
@@ -62,12 +75,12 @@ func TestShellWordReaders(t *testing.T) {
 		{"powershell keeps backslash", PowerShellWords, `C:\x\y`, []string{`C:\x\y`}},
 		{"powershell single", PowerShellWords, "'a`b''c'", []string{"a`b'c"}},
 		{"powershell double", PowerShellWords, "\"a`\"b\"\"c\"", []string{`a"b"c`}},
-		{"powershell typographic single", PowerShellWords, "'a\u2019 b \u2018c'", []string{"a", "b", "c"}},
-		{"powershell typographic double", PowerShellWords, "\u201ea b\u201d c", []string{"a b", "c"}},
-		{"powershell doubled typographic", PowerShellWords, "'a\u2019\u2018b'", []string{"a\u2018b"}},
-		{"powershell other quote is literal", PowerShellWords, "'a\u201cb' \"c\u2019d\"", []string{"a\u201cb", "c\u2019d"}},
-		{"powershell unicode spaces", PowerShellWords, "a\u00a0b\u2003c\u0085d\u2028e", []string{"a", "b", "c", "d", "e"}},
-		{"powershell escaped unicode space", PowerShellWords, "a`\u00a0b", []string{"a\u00a0b"}},
+		{"powershell typographic single", PowerShellWords, "'a" + psRightSingleQuote + " b " + psLeftSingleQuote + "c'", []string{"a", "b", "c"}},
+		{"powershell typographic double", PowerShellWords, psLow9DoubleQuote + "a b" + psRightDoubleQuote + " c", []string{"a b", "c"}},
+		{"powershell doubled typographic", PowerShellWords, "'a" + psRightSingleQuote + psLeftSingleQuote + "b'", []string{"a" + psLeftSingleQuote + "b"}},
+		{"powershell other quote is literal", PowerShellWords, "'a" + psLeftDoubleQuote + "b' \"c" + psRightSingleQuote + "d\"", []string{"a" + psLeftDoubleQuote + "b", "c" + psRightSingleQuote + "d"}},
+		{"powershell unicode spaces", PowerShellWords, "a" + psNoBreakSpace + "b" + psEmSpace + "c" + psNextLine + "d" + psLineSeparator + "e", []string{"a", "b", "c", "d", "e"}},
+		{"powershell escaped unicode space", PowerShellWords, "a`" + psNoBreakSpace + "b", []string{"a" + psNoBreakSpace + "b"}},
 		{"powershell line continuation", PowerShellWords, "a`\nb `\nc", []string{"a", "b", "c"}},
 		{"powershell escaped carriage return", PowerShellWords, "a`\r\nb", []string{"a\r", "b"}},
 		{"powershell here-string", PowerShellWords, "x @'\nit's \"a\"\n'@ y", []string{"x", "it's \"a\"", "y"}},
@@ -211,50 +224,58 @@ func TestShellReaderWorkBudget(t *testing.T) {
 
 func TestCommandSubstitutionsInDoubleQuotes(t *testing.T) {
 	for _, tc := range []struct {
+		name  string
 		input string
 		want  []string
 	}{
-		{`echo "x'$(a)'"`, []string{"a"}},
-		{"echo \"x'`a`'\"", []string{"a"}},
-		{`echo '$(a)'`, nil},
-		{`echo "\"'" '$(a)'`, nil},
-		{`echo $(echo ')') $(b) "'"`, []string{"echo ')'", "b"}},
-		{`echo $(echo "a)b")`, []string{`echo "a)b"`}},
-		{`echo $'\'' "$(a)" $'\''`, []string{"a"}},
-		{`echo $'\' $(a) '`, []string{"a"}},
-		{`echo \$'x\' $(a) '`, []string{"a"}},
-		{`echo $'$(a)'`, nil},
+		{"single quote inside a double-quoted string", `echo "x'$(a)'"`, []string{"a"}},
+		{"single quote inside a double-quoted string with backticks", "echo \"x'`a`'\"", []string{"a"}},
+		{"single-quoted substitution stays literal", `echo '$(a)'`, nil},
+		{"escaped double quote before single-quoted substitution", `echo "\"'" '$(a)'`, nil},
+		{"quoted closing parenthesis inside a substitution", `echo $(echo ')') $(b) "'"`, []string{"echo ')'", "b"}},
+		{"double-quoted closing parenthesis inside a substitution", `echo $(echo "a)b")`, []string{`echo "a)b"`}},
+		{"ANSI-C string with an escaped quote", `echo $'\'' "$(a)" $'\''`, []string{"a"}},
+		{"unterminated escaped quote in an ANSI-C string", `echo $'\' $(a) '`, []string{"a"}},
+		{"escaped dollar before single-quoted string", `echo \$'x\' $(a) '`, []string{"a"}},
+		{"substitution inside an ANSI-C string stays literal", `echo $'$(a)'`, nil},
 	} {
-		if got := CommandSubstitutions(tc.input); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.input, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CommandSubstitutions(tc.input); !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
 func TestPowerShellOnlySyntax(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{"a \u2018b\u2019 \u201cc\u201d", `a 'b' "c"`},
-		{"x @'\nit's\n'@ y", "x 'its' y"},
-		{"x @\"\na\"$(b)\\\n\"@", `x "a$(b)\ "`},
-		{"a`\nb`\r\nc", "a b c"},
-		{"plain 'text'", "plain 'text'"},
+	for _, tc := range []struct{ name, input, want string }{
+		{"typographic quotes", "a " + psLeftSingleQuote + "b" + psRightSingleQuote + " " + psLeftDoubleQuote + "c" + psRightDoubleQuote, `a 'b' "c"`},
+		{"single-quoted here-string", "x @'\nit's\n'@ y", "x 'its' y"},
+		{"double-quoted here-string with substitution", "x @\"\na\"$(b)\\\n\"@", `x "a$(b)\ "`},
+		{"backtick line continuation", "a`\nb`\r\nc", "a b c"},
+		{"plain text unchanged", "plain 'text'", "plain 'text'"},
 	} {
-		if got := PowerShellSpelling(tc.input); got != tc.want {
-			t.Errorf("PowerShellSpelling(%q) = %q, want %q", tc.input, got, tc.want)
-		}
+		t.Run("spelling/"+tc.name, func(t *testing.T) {
+			if got := PowerShellSpelling(tc.input); got != tc.want {
+				t.Errorf("PowerShellSpelling = %q, want %q", got, tc.want)
+			}
+		})
 	}
 	for _, tc := range []struct {
+		name    string
 		input   string
 		rejects bool
 	}{
-		{"cat <<EOF\nx\nEOF", true},
-		{"echo x <# <<EOF #>\nx\nEOF", false},
-		{"echo '<<EOF'", false},
-		{"echo x # <<EOF", false},
-		{"echo @'\n<<EOF\n'@", false},
+		{"bare heredoc operator", "cat <<EOF\nx\nEOF", true},
+		{"heredoc operator inside a block comment", "echo x <# <<EOF #>\nx\nEOF", false},
+		{"heredoc operator inside single quotes", "echo '<<EOF'", false},
+		{"heredoc operator inside a line comment", "echo x # <<EOF", false},
+		{"heredoc operator inside a here-string", "echo @'\n<<EOF\n'@", false},
 	} {
-		if got := PowerShellRejects(tc.input); got != tc.rejects {
-			t.Errorf("PowerShellRejects(%q) = %t, want %t", tc.input, got, tc.rejects)
-		}
+		t.Run("rejects/"+tc.name, func(t *testing.T) {
+			if got := PowerShellRejects(tc.input); got != tc.rejects {
+				t.Errorf("PowerShellRejects = %t, want %t", got, tc.rejects)
+			}
+		})
 	}
 }
