@@ -18,7 +18,7 @@ const commandSeparator = "\x00command-boundary\x00"
 // It shares the shell reader's bounds and nested-payload recognition. It only sees
 // agent tool calls; starting the real hook process never goes through this rule.
 func checkSelfInvocation(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	return checkSelfInvocationUntil(call, time.Now().Add(250*time.Millisecond))
+	return checkSelfInvocationUntil(call, newAntiTamperingDeadline())
 }
 
 func checkSelfInvocationUntil(call *harness.NormalizedToolCall, deadline time.Time) *harness.EvaluationResult {

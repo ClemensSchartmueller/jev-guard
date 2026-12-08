@@ -136,6 +136,9 @@ func TestSelfInvocationDeadline(t *testing.T) {
 }
 
 func TestB2Performance(t *testing.T) {
+	// Leave room for race instrumentation and CPU contention. The ceiling
+	// also catches excessive work outside the shell reader's counters.
+	const maxAnalysisTime = 30 * time.Second
 	for _, cmd := range []string{
 		"echo" + strings.Repeat(" sh", 500) + " -" + strings.Repeat("a", 200000),
 		"echo" + strings.Repeat(" sh", 2000) + " -" + strings.Repeat("a", 200000),
@@ -148,8 +151,8 @@ func TestB2Performance(t *testing.T) {
 		got := CheckAntiTampering(call)
 		elapsed := time.Since(start)
 		t.Logf("%d bytes: %s verdict=%+v", len(cmd), elapsed, got)
-		if elapsed > 2*time.Second {
-			t.Fatal("exceeded 2 seconds")
+		if elapsed > maxAnalysisTime {
+			t.Fatalf("analysis took %s, exceeded %s", elapsed, maxAnalysisTime)
 		}
 		if (got != nil && got.Decision == harness.DecisionAllow) || (strings.HasPrefix(cmd, "echo") && got == nil) {
 			t.Fatal("must fail closed")

@@ -55,28 +55,23 @@ func TestTranscriptGuardDoesNotRunWhenOff(t *testing.T) {
 	// Only 4 KiB here, since the fast path is on: main's boundary resolver is itself quadratic on this shape,
 	// which is not the guard's cost and would only slow this test down.
 	long := "echo " + strings.Repeat("a/", 2<<10) + "z"
-	// Over the guard's command-size and word limits (2 MiB, 50,000 words) in about a million words.
-	huge := "echo " + strings.Repeat("x ", (1<<20)+1024)
-	// Over the same limits in 20 times fewer words. With the fast path on, its sensitive-file
-	// check looks up every word on disk, which is not the guard's cost: about 25 s per call for
-	// huge on Windows. So huge runs through the fast path once, and wide for the other agents.
+	// Put the oversized command in a raw argument the transcript guard checks.
+	// The separate fast-path sensitive-file check only needs to see the short command.
 	wide := "echo " + strings.Repeat(strings.Repeat("x", 41)+" ", 50_000+1024)
-	if len(wide) <= 2<<20 || strings.Count(wide, " ") <= 50_000 {
-		t.Fatalf("wide (%d bytes) must be over the guard's limits", len(wide))
+	oversized := &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo ordinary", Cwd: work,
+		RawArgs: map[string]any{"cmd": wide}}
+	if res := fastpath.CheckTranscriptTampering(oversized); res == nil || res.Source != "transcript_guard_limit" {
+		t.Fatalf("oversized raw command must hit the transcript guard limit, got %+v", res)
 	}
 	for name, call := range map[string]*harness.NormalizedToolCall{
-		"commit message":     {ToolName: "Bash", Command: `git commit -m 'Document trans"cript.jsonl naming'`, Cwd: work},
-		"text rule":          {ToolName: "Bash", Command: `git commit -m 'about transcript.jsonl and .system_generated and antigravity/brain'`, Cwd: work},
-		"long path":          {ToolName: "Bash", Command: long, Cwd: work},
-		"over every budget":  {ToolName: "Bash", Command: huge, Cwd: work},
-		"alias in a command": {ToolName: "Bash", Command: "wc -c data", Cwd: work},
+		"commit message":      {ToolName: "Bash", Command: `git commit -m 'Document trans"cript.jsonl naming'`, Cwd: work},
+		"text rule":           {ToolName: "Bash", Command: `git commit -m 'about transcript.jsonl and .system_generated and antigravity/brain'`, Cwd: work},
+		"long path":           {ToolName: "Bash", Command: long, Cwd: work},
+		"over command budget": oversized,
+		"alias in a command":  {ToolName: "Bash", Command: "wc -c data", Cwd: work},
 	} {
 		for _, harnessType := range []harness.HarnessType{harness.HarnessClaudeCode, harness.HarnessCodex, harness.HarnessAntigravity} {
 			for mode, fastpathOn := range map[string]bool{"fastpath on": true, "fastpath off": false} {
-				call := call
-				if call.Command == huge && fastpathOn && harnessType != harness.HarnessClaudeCode {
-					call = &harness.NormalizedToolCall{ToolName: "Bash", Command: wide, Cwd: work}
-				}
 				t.Run(name+"/"+string(harnessType)+"/"+mode, func(t *testing.T) {
 					c := *call
 					c.Harness = harnessType
@@ -90,6 +85,7 @@ func TestTranscriptGuardDoesNotRunWhenOff(t *testing.T) {
 	}
 	// With the fast path off nothing else walks a path, so the full reviewed shape passes straight through.
 	t.Run("256 KiB path with the fast path off", func(t *testing.T) {
+		t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
 		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo " + strings.Repeat("a/", 128<<10) + "z", Cwd: work}
 		trace := traceGateEvaluation(call, withFastpath(config.DefaultConfig(), false), true)
 		if trace.Final != nil || !trace.WouldSendToJudge {

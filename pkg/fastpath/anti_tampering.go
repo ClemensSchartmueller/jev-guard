@@ -21,6 +21,21 @@ import (
 // word by word. The verdict is ASK, as for the transcript guard's limit.
 const SourceAntiTamperingLimit = "anti_tampering_limit"
 
+const antiTamperingReadBudget = 250 * time.Millisecond
+
+// newAntiTamperingDeadline starts a fresh deadline for each anti-tampering shell
+// read, including the self-invocation check.
+var newAntiTamperingDeadline = func() time.Time { return time.Now().Add(antiTamperingReadBudget) }
+
+// SetAntiTamperingDeadlineForTesting sets the deadline of shell reads begun afterwards,
+// so tests can disable it with a zero time or force expiry, and returns a function
+// restoring it. Tests only. Call it when no other evaluations are running.
+func SetAntiTamperingDeadlineForTesting(deadline time.Time) (restore func()) {
+	old := newAntiTamperingDeadline
+	newAntiTamperingDeadline = func() time.Time { return deadline }
+	return func() { newAntiTamperingDeadline = old }
+}
+
 // CheckAntiTampering denies any access to jev-guard's own configuration, log, or
 // session state, including state-changing invocations of its CLI. Read/evaluation
 // CLI invocations return ASK with source fastpath_self_invocation. This invariant
@@ -99,7 +114,7 @@ const maxTamperingPathLookups = 8192
 // out still counts.
 func commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
 	c := &commandCheck{reader: newShellReader(), dirs: callWorkingDirs(call), resolved: map[string]bool{}}
-	c.reader.deadline = time.Now().Add(250 * time.Millisecond)
+	c.reader.deadline = newAntiTamperingDeadline()
 	if home, err := os.UserHomeDir(); err == nil {
 		c.home = home
 	}

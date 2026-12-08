@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -115,37 +114,54 @@ func TestIngestReplacesTaint(t *testing.T) {
 // must never un-abort the session or lose the abort's write.
 func TestMarkTainted_ConcurrentWithAbortNeverClearsAbort(t *testing.T) {
 	setupTestJevguardDir(t)
+	// Exercise real lock contention without making the outcome depend on scheduling.
+	freezeLockClock(t)
+	done := make(chan error, 1)
+	go func() { done <- raceTaintWithAbort() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("taint and abort writers did not finish within 30 seconds")
+	}
+}
+
+func raceTaintWithAbort() error {
 	for round := 0; round < 20; round++ {
 		id := fmt.Sprintf("race-%d", round)
 		if err := SaveSession(&SessionState{SessionID: id, Prompt: "fetch it"}); err != nil {
-			t.Fatal(err)
+			return err
 		}
-		var wg sync.WaitGroup
-		errs := make(chan error, 9)
-		for i := 0; i < 8; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				errs <- MarkTainted(id, "WebFetch", time.Now())
-			}()
+		const taintWriters = 8
+		errs := make(chan error, taintWriters+1)
+		for range taintWriters {
+			go func() { errs <- MarkTainted(id, "WebFetch", time.Now()) }()
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- SaveSession(&SessionState{SessionID: id, Prompt: "stop"})
-		}()
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			if err != nil {
-				t.Fatal(err)
-			}
+		go func() { errs <- SaveSession(&SessionState{SessionID: id, Prompt: "stop"}) }()
+		var writeErr error
+		for range taintWriters + 1 {
+			writeErr = errors.Join(writeErr, <-errs)
+		}
+		if writeErr != nil {
+			return fmt.Errorf("round %d: %w", round, writeErr)
 		}
 		got, err := LoadSession(id)
 		if err != nil || got == nil || !got.Aborted {
-			t.Fatalf("round %d: abort lost: %+v, %v", round, got, err)
+			return fmt.Errorf("round %d: abort lost: %+v, %v", round, got, err)
 		}
 	}
+	return nil
+}
+
+// freezeLockClock fixes the lock clock for one test.
+func freezeLockClock(t *testing.T) {
+	t.Helper()
+	now := time.Now()
+	old := lockNow
+	lockNow = func() time.Time { return now }
+	t.Cleanup(func() { lockNow = old })
 }
 
 // shortLockTimeout shortens lock acquisition for one test.
