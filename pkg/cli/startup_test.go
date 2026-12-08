@@ -54,3 +54,24 @@ func matchesStartupOutput(got, want string) bool {
 	}
 	return strings.Contains(got, want)
 }
+
+func TestHookCommandsNeverBlockOnOtherStartupErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"ingest"}, 1},
+		{[]string{"end-turn"}, 1},
+		{[]string{"INGEST"}, 1},
+		{[]string{"eval"}, 2},
+		{[]string{"cache", "clear"}, 2},
+		{[]string{"doctor"}, 2},
+	} {
+		var stdout, stderr bytes.Buffer
+		runner := NewRunner(&stdout, &stderr, func() bool { return false })
+		runner.EnsureUserConfig = func() error { return errors.New("user config path is unsafe") }
+		if action, code := runner.EvaluateArgs(tc.args); action != ActionHandled || code != tc.code {
+			t.Errorf("%v: action = %v, exit = %d, want %d", tc.args, action, code, tc.code)
+		}
+	}
+}
