@@ -51,7 +51,7 @@ func TestHookRoundFourNoVerdicts(t *testing.T) {
 		for _, command := range []string{nav, strings.Repeat("pushd a; make; popd; ", 6), `(cat .claude/settings.json)`, `python3 script.py <<'EOF'
 .claude/settings.json
 EOF`, `shopt -u dotglob; rm *`, `echo 'shopt -s dotglob'; rm *`, `tar czf a.tgz .claude`, `tar czf x -C .claude .`, `tar -cf x -C .claude .`, `git -C .claude status checkout`, `git -C .claude diff settings.json`, `git -C .claude status`, `find . -name settings.json`, `echo ordinary\text`, `mkdir src`, `python3 -m json.tool .claude/settings.json`} {
-			if got := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: cwd}); got != nil {
+			if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: command, Cwd: cwd}); got != nil {
 				t.Errorf("%s: %+v", command, got)
 			}
 		}

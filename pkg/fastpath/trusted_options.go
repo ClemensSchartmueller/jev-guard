@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/config"
 )
 
@@ -57,8 +58,8 @@ func (e *Evaluation) allowsTrustedCommandArgs(prefix, args string) bool {
 		return !slices.Contains(defaultTrustedPrefixes, prefix)
 	}
 
-	for _, mode := range []lexMode{lexPOSIX, lexPowerShell, lexCmd} {
-		for _, word := range e.lex(args, mode).words {
+	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
+		for _, word := range e.Lex(args, mode).Words {
 			if spec.allowSeparator && word == "--" {
 				// Some shells may consume the separator. Check later
 				// tokens as potential options as well.

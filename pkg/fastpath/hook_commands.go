@@ -3,6 +3,8 @@ package fastpath
 import (
 	"path/filepath"
 	"strings"
+
+	"jev-guard/internal/shell"
 )
 
 // Split only unquoted shell control operators; preserve quoted interpreter payloads.
@@ -13,7 +15,7 @@ func hookSegments(command string) []string {
 
 func hookSegmentsWithScopes(command string) ([]string, map[int]bool) {
 	var patternClosers map[int]bool
-	command = hookMaskComments(command, false, false)
+	command = shell.MaskComments(command, false, false)
 	var parts []string
 	start := 0
 	contentStart := 0
@@ -25,7 +27,7 @@ func hookSegmentsWithScopes(command string) ([]string, map[int]bool) {
 	var cases []int
 	for i := 0; i < len(command); i++ {
 		c := command[i]
-		if i == contentStart && isShellSpace(c) {
+		if i == contentStart && shell.IsSpace(c) {
 			contentStart++
 		}
 		if escaped {
@@ -61,7 +63,7 @@ func hookSegmentsWithScopes(command string) ([]string, map[int]bool) {
 		}
 		if i == contentStart {
 			for _, keyword := range []string{"case", "esac"} {
-				if strings.HasPrefix(command[i:], keyword) && (i+len(keyword) == len(command) || isShellSpace(command[i+len(keyword)]) || strings.ContainsRune(";)", rune(command[i+len(keyword)]))) {
+				if strings.HasPrefix(command[i:], keyword) && (i+len(keyword) == len(command) || shell.IsSpace(command[i+len(keyword)]) || strings.ContainsRune(";)", rune(command[i+len(keyword)]))) {
 					if keyword == "case" {
 						cases = append(cases, parenDepth)
 					} else if len(cases) > 0 {
@@ -106,34 +108,34 @@ func hookSegmentsWithScopes(command string) ([]string, map[int]bool) {
 	return append(parts, command[start:]), patternClosers
 }
 
-func hookCommandTargets(command string, dirs []string, reader *shellReader, depth int, inheritedGlob bool) []string {
+func hookCommandTargets(command string, dirs []string, reader *shell.Reader, depth int, inheritedGlob bool) []string {
 	return hookCommandTargetsMode(command, dirs, reader, depth, inheritedGlob, false, false)
 }
 
-func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, depth int, inheritedGlob, powerShell, strictPOSIX bool) []string {
-	if depth > maxShellNesting || !reader.spend(len(command), 0) {
-		reader.tooDeep = true
+func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader, depth int, inheritedGlob, powerShell, strictPOSIX bool) []string {
+	if depth > shell.MaxNesting || !reader.Spend(len(command), 0) {
+		reader.TooDeep = true
 		return nil
 	}
-	command = hookMaskComments(command, powerShell || !strictPOSIX, !powerShell && !strictPOSIX)
+	command = shell.MaskComments(command, powerShell || !strictPOSIX, !powerShell && !strictPOSIX)
 	var targets []string
 	if hookHasBackslash(command) {
 		targets = append(targets, hookCommandTargetsMode(hookPowerShellPaths(command), dirs, reader, depth, inheritedGlob, powerShell, strictPOSIX)...)
 	}
-	plainGlob := inheritedGlob || hookDotglob(command, reader.evaluation) || strings.Contains(command, "GLOBIGNORE")
-	command = readHeredocBodies(command, func(body string, quoted bool, header string) {
-		shell := false
+	plainGlob := inheritedGlob || hookDotglob(command, reader.LexCache) || strings.Contains(command, "GLOBIGNORE")
+	command = shell.ReadHeredocBodies(command, func(body string, quoted bool, header string) {
+		runsShell := false
 		interpreter := false
 		for _, segment := range hookSegments(header) {
-			w := hookUnwrap(reader.evaluation.lex(segment, lexPOSIX).words, reader)
-			if len(w) > 0 && shellPrograms[programName(w[0])] {
-				shell = true
+			w := hookUnwrap(reader.Lex(segment, shell.LexPOSIX).Words, reader)
+			if len(w) > 0 && shell.IsShellProgram(shell.ProgramName(w[0])) {
+				runsShell = true
 			}
 			if hookStdinInterpreter(w) {
 				interpreter = true
 			}
 		}
-		if shell {
+		if runsShell {
 			targets = append(targets, hookCommandTargets(body, dirs, reader, depth+1, plainGlob)...)
 		} else if interpreter {
 			targets = append(targets, hookLiteralTargets(body, dirs)...)
@@ -173,7 +175,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 				current, alternatives, stack = saved.current, saved.alternatives, saved.stack
 			}
 		}
-		if reader.incomplete() != "" {
+		if reader.Incomplete() != "" {
 			return targets
 		}
 		// A successful && transition narrows only this AND list.
@@ -221,20 +223,20 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 			}
 			text = spaced.String()
 		}
-		words := reader.evaluation.lex(text, lexPOSIX).words
+		words := reader.Lex(text, shell.LexPOSIX).Words
 		posix := words
 		nestedWindows := powerShell || hookHasBackslash(segment)
 		for _, w := range words {
-			switch programName(w) {
+			switch shell.ProgramName(w) {
 			case "powershell", "pwsh", "cmd", "del", "copy", "move", "erase", "ren", "xcopy", "set-content", "remove-item", "add-content", "clear-content", "new-item", "copy-item", "move-item", "rename-item", "set-item", "out-file":
 				nestedWindows = true
 			}
 		}
 		windows := nestedWindows && !strictPOSIX
 		if windows {
-			words = reader.evaluation.lex(text, lexPowerShell).words
-			if len(words) > 0 && programName(words[0]) == "cmd" {
-				words = reader.evaluation.lex(text, lexCmd).words
+			words = reader.Lex(text, shell.LexPowerShell).Words
+			if len(words) > 0 && shell.ProgramName(words[0]) == "cmd" {
+				words = reader.Lex(text, shell.LexCmd).Words
 			}
 		}
 
@@ -242,18 +244,18 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 		if len(words) == 0 {
 			continue
 		}
-		for _, payload := range reader.commandPayloads(posix) {
+		for _, payload := range reader.CommandPayloads(posix) {
 			targets = append(targets, hookCommandTargetsMode(payload, current, reader, depth+1, plainGlob || nestedWindows, nestedWindows, false)...)
 		}
 		if windows {
-			for _, payload := range reader.commandPayloads(words) {
+			for _, payload := range reader.CommandPayloads(words) {
 				targets = append(targets, hookCommandTargetsMode(payload, current, reader, depth+1, plainGlob || nestedWindows, nestedWindows, false)...)
 			}
 		}
 		for _, payload := range hookSubstitutions(segment) {
 			targets = append(targets, hookCommandTargetsMode(payload, current, reader, depth+1, plainGlob || nestedWindows, nestedWindows, false)...)
 		}
-		name := programName(words[0])
+		name := shell.ProgramName(words[0])
 		aliases := map[string]string{"ri": "remove-item", "rd": "rmdir", "cpi": "copy-item", "mi": "move-item", "rni": "rename-item", "sc": "set-content", "ac": "add-content", "ni": "new-item", "md": "mkdir"}
 		if alias := aliases[name]; alias != "" {
 			name = alias
@@ -377,7 +379,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shellReader, 
 						break
 					}
 					candidate := filepath.Clean(joinCwd(hookExpandPath(operand, dir), dir))
-					if !reader.spend(len(candidate)+len(next)+1, 1) {
+					if !reader.Spend(len(candidate)+len(next)+1, 1) {
 						return targets
 					}
 					found := false
@@ -585,9 +587,9 @@ func hookWithoutArithmetic(command string) string {
 				}
 				i++
 			}
-			for _, payload := range commandSubstitutions(command[start:i]) {
+			for _, payload := range shell.CommandSubstitutions(command[start:i]) {
 				if strings.HasPrefix(payload, "(") && command[start] == '$' {
-					for _, nested := range commandSubstitutions(payload) {
+					for _, nested := range shell.CommandSubstitutions(payload) {
 						out.WriteString(" ; ")
 						out.WriteString(nested)
 						out.WriteString(" ; ")
@@ -610,9 +612,9 @@ func hookWithoutArithmetic(command string) string {
 // The outer payload of $((...)) is arithmetic, but substitutions nested in it execute.
 func hookSubstitutions(command string) []string {
 	var payloads []string
-	for _, payload := range commandSubstitutions(command) {
+	for _, payload := range shell.CommandSubstitutions(command) {
 		if strings.HasPrefix(payload, "(") && strings.HasSuffix(payload, ")") {
-			payloads = append(payloads, commandSubstitutions(payload)...)
+			payloads = append(payloads, shell.CommandSubstitutions(payload)...)
 		} else {
 			payloads = append(payloads, payload)
 		}
@@ -623,9 +625,9 @@ func hookSubstitutions(command string) []string {
 const maxHookDirs = 32
 const hookUnknownDir = "\x00unknown-cwd"
 
-func hookCopyDirs(dirs []string, reader *shellReader) []string {
+func hookCopyDirs(dirs []string, reader *shell.Reader) []string {
 	for _, dir := range dirs {
-		if !reader.spend(len(dir)+1, 1) {
+		if !reader.Spend(len(dir)+1, 1) {
 			return nil
 		}
 	}
@@ -634,10 +636,10 @@ func hookCopyDirs(dirs []string, reader *shellReader) []string {
 
 // AND failure alternatives have a hard cap; ordinary cwd saturation retains
 // uncertainty without rejecting unrelated build commands.
-func hookUnionDirs(a, b []string, reader *shellReader, failureAlternatives bool) []string {
+func hookUnionDirs(a, b []string, reader *shell.Reader, failureAlternatives bool) []string {
 	out := hookCopyDirs(a, reader)
 	for _, dir := range b {
-		if !reader.spend(len(dir)+len(out)+1, 1) {
+		if !reader.Spend(len(dir)+len(out)+1, 1) {
 			return nil
 		}
 		if dir == hookUnknownDir || (len(out) > 0 && out[0] == hookUnknownDir) {
@@ -653,7 +655,7 @@ func hookUnionDirs(a, b []string, reader *shellReader, failureAlternatives bool)
 		if !found {
 			if len(out) == maxHookDirs {
 				if failureAlternatives {
-					reader.tooDeep = true
+					reader.TooDeep = true
 					return nil
 				}
 				return []string{hookUnknownDir}
@@ -664,80 +666,8 @@ func hookUnionDirs(a, b []string, reader *shellReader, failureAlternatives bool)
 	return out
 }
 
-// Mask comments without changing offsets used by the segment/scope reader.
-// hookMaskComments blanks shell comments so their text cannot open a quote that
-// hides later commands. unknownShell means the text may run under bash or
-// PowerShell: then only text that is a comment in the reading chosen for each
-// backtick is masked, and the choice is made so it never masks text either shell
-// would run outside that span.
-func hookMaskComments(command string, powerShell, unknownShell bool) string {
-	out := []byte(command)
-	// ansi marks a $'...' string, where a backslash escapes the next byte,
-	// including a single quote, unlike a plain '...' string.
-	var quote byte
-	ansi := false
-	for i := 0; i < len(command); i++ {
-		c := command[i]
-		if c == '\\' && (quote != '\'' || ansi) {
-			i++
-			continue
-		}
-		if c == '`' && quote == 0 {
-			// POSIX: a backtick opens a command substitution, read like a quoted
-			// span. PowerShell: it escapes the next byte. For an unknown shell, a
-			// backtick with a partner later on the same line is read as a span.
-			partner := strings.IndexByte(command[i+1:], '`')
-			newline := strings.IndexByte(command[i+1:], '\n')
-			span := !powerShell || (unknownShell && partner >= 0 && (newline < 0 || partner < newline))
-			if span {
-				quote = '`'
-			} else {
-				i++
-			}
-			continue
-		}
-		if powerShell && !unknownShell && c == '`' && quote == '"' {
-			i++ // PowerShell escape inside a double-quoted string.
-			continue
-		}
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-				ansi = false
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			ansi = c == '\'' && i > 0 && command[i-1] == '$'
-			continue
-		}
-		end := i
-		if powerShell && strings.HasPrefix(command[i:], "<#") {
-			if k := strings.Index(command[i+2:], "#>"); k >= 0 {
-				end = i + 2 + k + 2
-			} else {
-				end = len(command)
-			}
-		} else if c == '#' && commentMayStart(command, i) {
-			for end < len(command) && command[end] != '\n' {
-				end++
-			}
-		}
-		if end > i {
-			for j := i; j < end; j++ {
-				if out[j] != '\n' {
-					out[j] = ' '
-				}
-			}
-			i = end - 1
-		}
-	}
-	return string(out)
-}
-
-func hookCopyStack(stack [][]string, reader *shellReader) [][]string {
-	if !reader.spend(0, len(stack)) {
+func hookCopyStack(stack [][]string, reader *shell.Reader) [][]string {
+	if !reader.Spend(0, len(stack)) {
 		return nil
 	}
 	// Entries are immutable: directory changes always allocate a new set.

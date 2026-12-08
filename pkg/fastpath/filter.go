@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
@@ -80,13 +81,8 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		}
 	}
 
-	if call.PatchTargetsUnverified {
-		return &harness.EvaluationResult{
-			Decision:   harness.DecisionAsk,
-			Reason:     "Patch targets cannot be verified at the working directory",
-			Source:     "fastpath_boundary",
-			Confidence: 1.0,
-		}
+	if hold := CheckUnverifiedArguments(call); hold != nil {
+		return hold
 	}
 	if hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
@@ -313,7 +309,7 @@ func targetInPatternDir(cleanPattern, target string) bool {
 // up the working directory's own path. A resolved path that is spelled the
 // same as the original adds nothing and is skipped.
 func (f *Filter) checkResolvedSensitive(target, command, cwd string) (string, error) {
-	return f.checkResolvedSensitiveWords(target, cwd, shellWords(command), nil)
+	return f.checkResolvedSensitiveWords(target, cwd, shell.Words(command), nil)
 }
 
 func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string, lookups *boundary.PathLookups) (string, error) {
@@ -661,20 +657,13 @@ func (e *Evaluation) NewCallResolver(call *harness.NormalizedToolCall) *boundary
 }
 
 // WorkingDirectoryContained reports whether the call's working directory is acceptable: one
-// the agent chose must lie inside the workspace root. Without a root, only calls
-// without a local target, working directory argument or command are contained.
+// the agent chose must lie inside the workspace root. Without a root, only known
+// tools that can operate without local paths are contained.
 // A non-nil error wraps boundary.ErrResolutionLimit.
 func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker BoundaryChecker) (bool, error) {
 	if call.NoWorkspaceRoot {
-		if call.AgentCwd || strings.TrimSpace(call.Command) != "" {
-			return false, nil
-		}
-		for _, target := range call.Targets() {
-			if !IsNetworkTarget(call.ToolName, target) {
-				return false, nil
-			}
-		}
-		return true, nil
+		contained, _ := rootlessBoundary(call)
+		return contained, nil
 	}
 	if !call.AgentCwd {
 		return true, nil
@@ -690,18 +679,17 @@ func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker Boundar
 }
 
 // checkWorkingDirectory returns why the call's working directory is not inside the
-// workspace, or "" when it is (see WorkingDirectoryContained). A call that reports no
-// workspace root is only held when it names a local target or runs a command.
+// workspace, or "" when it is. CheckUnverifiedArguments handles calls without a root.
 func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
+	if call.NoWorkspaceRoot {
+		return "", nil
+	}
 	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
 	if err != nil {
 		return "", err
 	}
 	if contained {
 		return "", nil
-	}
-	if call.NoWorkspaceRoot {
-		return "Workspace boundaries cannot be resolved: the harness reported no workspace root", nil
 	}
 	return fmt.Sprintf("Working directory escapes workspace boundaries: %s", call.Cwd), nil
 }
@@ -741,7 +729,7 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 		}
 		prefix := strings.ToLower(trusted)
 		args := strings.TrimSpace(suffix)
-		e.rememberSuffix(rawCmd, rawCmd[:len(trusted)], args)
+		e.RememberSuffix(rawCmd, rawCmd[:len(trusted)], args)
 		contained, err := f.areCommandArgsContained(args, prefix, call, e)
 		if err != nil || !contained {
 			return false, err
@@ -992,7 +980,7 @@ func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
 		return true
 	}
 	if strings.Contains(cmd, "@") {
-		for _, word := range e.lex(cmd, lexPowerShell).words {
+		for _, word := range e.Lex(cmd, shell.LexPowerShell).Words {
 			if strings.HasPrefix(word, "@") {
 				return true
 			}

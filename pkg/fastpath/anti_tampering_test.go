@@ -3,7 +3,6 @@ package fastpath
 import (
 	"errors"
 	"fmt"
-	"jev-guard/internal/testprofile"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"jev-guard/internal/shell"
 	"jev-guard/internal/testpaths"
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
@@ -85,7 +86,7 @@ func TestCheckAntiTampering_ExpiredReadDeadlineAsks(t *testing.T) {
 
 func TestCheckAntiTampering_Limits(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
-	huge := "echo " + strings.Repeat("a", maxGuardCommandBytes)
+	huge := "echo " + strings.Repeat("a", shell.MaxCommandBytes)
 	res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: huge})
 	if res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit || IsTamperingDenial(res) {
 		t.Fatalf("oversized command = %+v; want ASK %s", res, SourceAntiTamperingLimit)
@@ -107,7 +108,7 @@ func TestCheckAntiTampering_Limits(t *testing.T) {
 		t.Fatalf("command with too many words = %+v; want ASK %s", res, SourceAntiTamperingLimit)
 	}
 
-	list := []interface{}{"echo", strings.Repeat("a", maxGuardCommandBytes+1)}
+	list := []interface{}{"echo", strings.Repeat("a", shell.MaxCommandBytes+1)}
 	res = CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "exec", RawArgs: map[string]interface{}{"command": list}})
 	if res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit {
 		t.Fatalf("oversized argument list = %+v; want ASK %s", res, SourceAntiTamperingLimit)
@@ -364,13 +365,6 @@ func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
 		})
 	}
 
-	// The budget is charged before work happens: a reader never goes far past it.
-	r := newShellReader()
-	r.read(strings.Repeat("eval ", 2000), false)
-	if !r.exhausted || r.bytes > maxShellReadBytes+maxGuardCommandBytes || r.payloads > maxShellPayloads+1 {
-		t.Errorf("reader work bytes=%d payloads=%d exhausted=%t; want stopped at the budget", r.bytes, r.payloads, r.exhausted)
-	}
-
 	// Ordinary nesting stays readable and is still checked.
 	for _, command := range []string{`eval "cat ~/.jev\guard/state"`, `eval eval 'cat ~/.jev\guard/state'`, `bash -c "sh -c 'cat ~/.jev\\guard/state'"`} {
 		if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: command}); !IsTamperingDenial(res) {
@@ -402,8 +396,8 @@ func TestCheckAntiTampering_EncodedNestingDepth(t *testing.T) {
 	// the transcript guard's text rule may deny; a denial is stricter than the floor. Two layers
 	// past, only the floor is left.
 	for layers := 1; layers <= 5; layers++ {
-		readable := layers <= maxShellNesting
-		floorOnly := layers > maxShellNesting+1
+		readable := layers <= shell.MaxNesting
+		floorOnly := layers > shell.MaxNesting+1
 		res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: encodeShellLayers(`cat ~/.jev\guard/state`, layers), Cwd: ws})
 		if readable && !IsTamperingDenial(res) {
 			t.Errorf("anti-tampering, %d layers: %+v; want DENY", layers, res)
@@ -418,7 +412,7 @@ func TestCheckAntiTampering_EncodedNestingDepth(t *testing.T) {
 		}
 		if !readable && (res == nil || (res.Decision != harness.DecisionDeny && res.Source != sourceTranscriptGuardLimit) ||
 			(floorOnly && res.Decision != harness.DecisionAsk)) {
-			t.Errorf("transcript guard, %d layers: %+v; want ASK %s (or DENY below %d)", layers, res, sourceTranscriptGuardLimit, maxShellNesting+2)
+			t.Errorf("transcript guard, %d layers: %+v; want ASK %s (or DENY below %d)", layers, res, sourceTranscriptGuardLimit, shell.MaxNesting+2)
 		}
 	}
 
@@ -431,7 +425,7 @@ func TestCheckAntiTampering_EncodedNestingDepth(t *testing.T) {
 		t.Errorf("transcript guard, denial next to deep nesting: %+v; want DENY", res)
 	}
 	// Nesting within the limit is read completely and stays clean.
-	if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: encodeShellLayers("ls", maxShellNesting), Cwd: ws}); res != nil {
+	if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: encodeShellLayers("ls", shell.MaxNesting), Cwd: ws}); res != nil {
 		t.Errorf("readable nesting: %+v; want nil", res)
 	}
 }

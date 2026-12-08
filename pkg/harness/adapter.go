@@ -25,14 +25,15 @@ func ParsePayload(raw []byte) (*NormalizedToolCall, error) {
 }
 
 func normalizeAntigravityPayload(payload *AntigravityPayload) *NormalizedToolCall {
-	cmd, target := extractCommandAndTarget(payload.ToolCall.Args)
-	extra, patchUnverified := additionalTargets(payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolCall.Args)
+	extra, patchUnverified := additionalTargets(HarnessAntigravity, payload.ToolCall.Name, payload.ToolCall.Args, cmd, target)
 	cwd := resolveAntigravityCwd(payload)
 
 	return &NormalizedToolCall{
 		Harness:                HarnessAntigravity,
 		ToolName:               payload.ToolCall.Name,
 		Command:                cmd,
+		ConflictingCommands:    conflict,
 		TargetPath:             target,
 		AdditionalTargets:      extra,
 		PatchTargetsUnverified: patchUnverified,
@@ -75,16 +76,16 @@ func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	return ""
 }
 
-func normalizeClaudePayload(payload *ClaudePayload) *NormalizedToolCall {
-	cmd, target := extractCommandAndTarget(payload.ToolInput)
-	extra, patchUnverified := additionalTargets(payload.ToolName, payload.ToolInput, cmd, target)
+func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *NormalizedToolCall {
+	cmd, target, conflict := extractCommandAndTarget(payload.ToolInput)
 	cwd := resolveClaudeCwd(payload)
 
 	// Codex sends turn_id as a string on turn-scoped events; Claude Code does not send it.
 	harnessType := HarnessClaudeCode
-	if payload.TurnID.Key != "" {
+	if expected == HarnessCodex || payload.TurnID.Key != "" {
 		harnessType = HarnessCodex
 	}
+	extra, patchUnverified := additionalTargets(harnessType, payload.ToolName, payload.ToolInput, cmd, target)
 
 	// The session is named only by the envelope. A session_id inside tool_input is an agent
 	// argument; with none in the envelope the gate uses the default session.
@@ -106,6 +107,7 @@ func normalizeClaudePayload(payload *ClaudePayload) *NormalizedToolCall {
 		TurnUnusable:           payload.TurnID.Unusable,
 		ToolName:               payload.ToolName,
 		Command:                cmd,
+		ConflictingCommands:    conflict,
 		TargetPath:             target,
 		AdditionalTargets:      extra,
 		PatchTargetsUnverified: patchUnverified,
@@ -240,7 +242,7 @@ func HasSingleTargetArg(call *NormalizedToolCall, allowedKeys ...string) bool {
 // additionalTargets lists the paths beyond target that a call may open: every other string
 // (or list of strings) under a path-like argument key, and the files named by an apply_patch
 // body. The second result reports shell patch targets whose base or body is unverified.
-func additionalTargets(tool string, args map[string]interface{}, cmd, target string) ([]string, bool) {
+func additionalTargets(h HarnessType, tool string, args map[string]interface{}, cmd, target string) ([]string, bool) {
 	var extra []string
 	seen := map[string]bool{target: true}
 	add := func(path string) {
@@ -261,31 +263,33 @@ func additionalTargets(tool string, args map[string]interface{}, cmd, target str
 			}
 		}
 	}
-	patchTargets, unverified := toolPatchTargets(tool, args, cmd)
+	patchTargets, unverified := toolPatchTargets(h, tool, args, cmd)
 	for _, path := range patchTargets {
 		add(path)
 	}
 	return extra, unverified
 }
 
-func extractCommandAndTarget(args map[string]interface{}) (string, string) {
-	if args == nil {
-		return "", ""
-	}
-
+// extractCommandAndTarget returns no command when multiple non-empty aliases
+// disagree. A shell string and an argument list are different command forms.
+func extractCommandAndTarget(args map[string]interface{}) (string, string, bool) {
 	var cmd string
+	var commandIsString, conflict bool
 	cmdKeys := []string{"CommandLine", "command", "cmd", "script"}
 	for _, key := range cmdKeys {
-		if val, exists := args[key]; exists {
-			if strVal, ok := val.(string); ok {
-				cmd = strVal
-				break
-			}
-			if argv, ok := joinArgv(val); ok {
-				cmd = argv
-				break
-			}
+		val := args[key]
+		command, isString := val.(string)
+		if !isString {
+			command, _ = joinArgv(val)
 		}
+		if strings.TrimSpace(command) == "" {
+			continue
+		}
+		if cmd != "" && (cmd != command || commandIsString != isString) {
+			cmd, conflict = "", true
+			break
+		}
+		cmd, commandIsString = command, isString
 	}
 
 	var target string
@@ -301,7 +305,7 @@ func extractCommandAndTarget(args map[string]interface{}) (string, string) {
 		}
 	}
 
-	return cmd, target
+	return cmd, target, conflict
 }
 
 // joinArgv turns a command given as an argument list into the shell text that runs exactly
