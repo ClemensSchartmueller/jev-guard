@@ -48,7 +48,7 @@ type hookEntry struct {
 //   - Codex runs hooks in its session shell, which on Windows is PowerShell
 //     (cmd.exe only when no PowerShell is installed). It runs commandWindows
 //     there when it is set.
-//   - Antigravity documents cmd /c on Windows.
+//   - Antigravity runs hooks on Windows as cmd /s /c "<command>".
 func hookShellFor(agent string, entry hookEntry) (sh hookShell, command string, ok bool) {
 	command = entry.command
 	if entry.execForm {
