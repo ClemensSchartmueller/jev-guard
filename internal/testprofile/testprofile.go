@@ -1,13 +1,16 @@
 // Package testprofile keeps package tests away from the real user profile.
 //
-// Production config paths come from the OS account (user.Current), so changing HOME
+// Production config paths come from the OS account, so changing HOME
 // alone does not isolate them. Run therefore forbids the account lookup in-process
 // (accountprofile.ForbidForTesting): any test that reaches config.UserConfigPath or
 // config.TrustRegistryPath, directly or through LoadConfig, LoadConfigForCall,
 // InspectProjectConfig or EnsureUserConfig, panics before touching the real profile.
-// Tests must pass explicit temp paths instead. Run also points HOME, USERPROFILE and
-// JEV_GUARD_HOME at a temp profile for the whole test binary, and, as extra
-// detection, fails the run if the real user config or trust registry changed.
+// Tests must pass explicit temp paths instead. Run also points HOME and USERPROFILE at
+// a temp profile and the runtime session state directory (accountprofile.StateDir) at
+// its .jevguard directory for the whole test binary, unsets JEV_GUARD_HOME, which
+// production ignores, and, as extra detection, fails the run if the real user config
+// or trust registry changed. A test that needs its own session state directory calls
+// UseStateDir.
 //
 // The in-process guard does not reach subprocesses. A test that runs a production
 // jev-guard binary would resolve the real account profile, because main calls
@@ -26,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,15 +53,19 @@ func Run(m *testing.M, setup func(home string)) int {
 	}
 	defer os.RemoveAll(home)
 	for key, value := range map[string]string{
-		"HOME":           home,
-		"USERPROFILE":    home,
-		"JEV_GUARD_HOME": filepath.Join(home, ".jevguard"),
+		"HOME":        home,
+		"USERPROFILE": home,
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			fmt.Fprintln(os.Stderr, "testprofile:", err)
 			return 1
 		}
 	}
+	if err := os.Unsetenv("JEV_GUARD_HOME"); err != nil {
+		fmt.Fprintln(os.Stderr, "testprofile:", err)
+		return 1
+	}
+	defer accountprofile.SetStateDirForTesting(filepath.Join(home, accountprofile.StateDirName))()
 	if fixture := os.Getenv("JEV_GUARD_TEST_USER_CONFIG"); fixture != "" {
 		if err := seedUserConfig(home, fixture); err != nil {
 			fmt.Fprintln(os.Stderr, "testprofile:", err)
@@ -77,6 +83,15 @@ func Run(m *testing.M, setup func(home string)) int {
 		return 1
 	}
 	return code
+}
+
+// UseStateDir points the runtime session state directory (accountprofile.StateDir)
+// at dir for the rest of the test, and restores the previous directory when the test
+// ends. Like t.Setenv, it changes process-wide state, so a test that calls it must
+// not run in parallel with other tests.
+func UseStateDir(t testing.TB, dir string) {
+	t.Helper()
+	t.Cleanup(accountprofile.SetStateDirForTesting(dir))
 }
 
 // seedUserConfig copies a user config fixture into the temp profile. A relative
@@ -119,14 +134,13 @@ func moduleRoot() (string, error) {
 	}
 }
 
-// realProfileFiles returns the user-owned files the production code resolves through
-// user.Current: the user config and the project trust registry.
+// realProfileFiles returns the production paths for the user config and trust registry.
 func realProfileFiles() []string {
-	current, err := user.Current()
-	if err != nil || strings.TrimSpace(current.HomeDir) == "" {
+	home := accountprofile.HomeDir()
+	if home == "" {
 		return nil
 	}
-	dir := filepath.Join(current.HomeDir, ".jevguard")
+	dir := filepath.Join(home, accountprofile.StateDirName)
 	return []string{
 		filepath.Join(dir, ".jevguard.json"),
 		filepath.Join(dir, "trusted-project-configs.json"),

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 )
 
@@ -513,5 +514,25 @@ func TestDoctorDefaultClientIgnoresEnvironmentProxy(t *testing.T) {
 	}
 	if transport.Proxy != nil {
 		t.Fatal("doctor transport must not use a proxy from the environment")
+	}
+}
+
+// JEV_GUARD_HOME no longer moves session state. doctor warns a user who still has it
+// set, names where session state lives instead, and stays quiet when it is unset.
+func TestDoctorWarnsWhenJevGuardHomeIsSet(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), ".jevguard")
+	testprofile.UseStateDir(t, stateDir)
+	ignored := filepath.Join(t.TempDir(), "custom-guard-home")
+	t.Setenv("JEV_GUARD_HOME", ignored)
+	out, code := doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), t.TempDir(), true)
+	want := "[WARN] Session state: JEV_GUARD_HOME is set to " + ignored + " but ignored; session state is stored in " + filepath.Join(stateDir, "sessions")
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("expected %q, exit 0; got exit %d:\n%s", want, code, out)
+	}
+
+	os.Unsetenv("JEV_GUARD_HOME")
+	out, _ = doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), t.TempDir(), true)
+	if strings.Contains(out, "JEV_GUARD_HOME") {
+		t.Fatalf("doctor mentions JEV_GUARD_HOME although it is unset:\n%s", out)
 	}
 }

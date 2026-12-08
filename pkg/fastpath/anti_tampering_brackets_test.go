@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // negation. Each must single out a protected name just as "?" or "[g]" does.
 
 func TestCheckAntiTampering_BracketClassCommands(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	for _, tc := range []struct {
 		command string
@@ -53,7 +54,7 @@ func TestCheckAntiTampering_BracketClassCommands(t *testing.T) {
 }
 
 func TestCheckAntiTampering_BracketClassFileFilters(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	grep := func(glob string) *harness.NormalizedToolCall {
 		return &harness.NormalizedToolCall{ToolName: "Grep", TargetPath: ".", RawArgs: map[string]interface{}{"pattern": "x", "path": ".", "glob": glob}}
 	}
@@ -107,7 +108,7 @@ func TestCheckAntiTampering_BracketClassCustomSecurityDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	r := filepath.ToSlash(root)
 	for _, tc := range []struct {
 		command string

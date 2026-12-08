@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,7 +64,7 @@ func TestIsJevguardPathAppliesDotDotAfterSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_GUARD_HOME", home)
+	testprofile.UseStateDir(t, home)
 	if err := os.Mkdir(filepath.Join(home, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}

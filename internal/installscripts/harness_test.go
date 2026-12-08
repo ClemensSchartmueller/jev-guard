@@ -29,6 +29,8 @@ type scenario struct {
 	sourceTree bool
 	// psVersionArg is passed to install.ps1 as -Version (ignored by install.sh).
 	psVersionArg string
+	// psHideFileHash prevents PowerShell from finding Get-FileHash.
+	psHideFileHash bool
 	// shHashTools, when non-nil, lists the only hash tools install.sh may find (ignored by
 	// install.ps1).
 	shHashTools []string

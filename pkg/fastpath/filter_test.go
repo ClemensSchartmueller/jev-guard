@@ -2,6 +2,7 @@ package fastpath
 
 import (
 	"fmt"
+	"jev-guard/internal/testprofile"
 	"testing"
 
 	"jev-guard/pkg/config"
@@ -466,7 +467,7 @@ func TestFastPath_InjectedBoundaryChecker(t *testing.T) {
 
 func TestFastPath_AntiTampering(t *testing.T) {
 	tempHome := t.TempDir()
-	t.Setenv("JEV_GUARD_HOME", tempHome)
+	testprofile.UseStateDir(t, tempHome)
 
 	callTarget := &harness.NormalizedToolCall{
 		ToolName:   "write_to_file",
@@ -576,7 +577,7 @@ func TestFastPath_AntiTampering_AntigravityTranscript(t *testing.T) {
 }
 
 func TestCheckAntiTampering_ScansAllPathAndPatternArgs(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	for _, tc := range []struct {
 		name string
 		call *harness.NormalizedToolCall

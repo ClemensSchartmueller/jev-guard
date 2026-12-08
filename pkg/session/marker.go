@@ -64,8 +64,12 @@ var markerSeq atomic.Uint64
 
 // newMarkerPath returns a fresh, unique marker path for one signal event.
 func newMarkerPath(sessionID, kind string) string {
+	path := SessionFilePath(sessionID)
+	if path == "" {
+		return ""
+	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatUint(markerSeq.Add(1), 36)
-	return SessionFilePath(sessionID) + "." + kind + "." + id
+	return path + "." + kind + "." + id
 }
 
 func taintMarkerPath(sessionID string) string { return newMarkerPath(sessionID, taintMarkerKind) }
@@ -87,6 +91,9 @@ var (
 )
 
 func writeMarker(path string, v interface{}) error {
+	if path == "" {
+		return errSessionStateUnavailable
+	}
 	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
 		return fmt.Errorf("failed to create sessions directory: %w", err)
 	}
@@ -132,7 +139,11 @@ type sessionMarkers struct {
 // listMarkers groups the marker files in the sessions directory by session
 // file base name.
 func listMarkers() (map[string]*sessionMarkers, error) {
-	entries, err := os.ReadDir(GetSessionsDir())
+	dir := GetSessionsDir()
+	if dir == "" {
+		return nil, errSessionStateUnavailable
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]*sessionMarkers{}, nil
@@ -147,7 +158,7 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	dir := GetSessionsDir()
 	for _, entry := range entries {
 		base, kind, ok := parseMarkerName(entry.Name())
-		if !ok || entry.IsDir() {
+		if !ok || entry.IsDir() || isLegacySessionFile(base) {
 			continue
 		}
 		m := groups[base]
