@@ -62,6 +62,17 @@ func TestShellWordReaders(t *testing.T) {
 		{"powershell keeps backslash", PowerShellWords, `C:\x\y`, []string{`C:\x\y`}},
 		{"powershell single", PowerShellWords, "'a`b''c'", []string{"a`b'c"}},
 		{"powershell double", PowerShellWords, "\"a`\"b\"\"c\"", []string{`a"b"c`}},
+		{"powershell typographic single", PowerShellWords, "'a\u2019 b \u2018c'", []string{"a", "b", "c"}},
+		{"powershell typographic double", PowerShellWords, "\u201ea b\u201d c", []string{"a b", "c"}},
+		{"powershell doubled typographic", PowerShellWords, "'a\u2019\u2018b'", []string{"a\u2018b"}},
+		{"powershell other quote is literal", PowerShellWords, "'a\u201cb' \"c\u2019d\"", []string{"a\u201cb", "c\u2019d"}},
+		{"powershell unicode spaces", PowerShellWords, "a\u00a0b\u2003c\u0085d\u2028e", []string{"a", "b", "c", "d", "e"}},
+		{"powershell escaped unicode space", PowerShellWords, "a`\u00a0b", []string{"a\u00a0b"}},
+		{"powershell line continuation", PowerShellWords, "a`\nb `\nc", []string{"a", "b", "c"}},
+		{"powershell escaped carriage return", PowerShellWords, "a`\r\nb", []string{"a\r", "b"}},
+		{"powershell here-string", PowerShellWords, "x @'\nit's \"a\"\n'@ y", []string{"x", "it's \"a\"", "y"}},
+		{"powershell double here-string", PowerShellWords, "@\"\r\na`tb\"c\r\n\"@", []string{"atb\"c"}},
+		{"powershell here-string needs its own line", PowerShellWords, "@'a\n'@", []string{"@a\n@"}},
 		{"cmd caret", CmdWords, "d^a^t^a x", []string{"data", "x"}},
 		{"cmd keeps backslash", CmdWords, `C:\x\y`, []string{`C:\x\y`}},
 		{"cmd quotes", CmdWords, `"a ^b" c`, []string{"a ^b", "c"}},
@@ -195,5 +206,51 @@ func TestShellReaderWorkBudget(t *testing.T) {
 	r.Read(strings.Repeat("eval ", 2000), false)
 	if !r.Exhausted || r.bytes > maxShellReadBytes+MaxCommandBytes || r.payloads > maxShellPayloads+1 {
 		t.Errorf("reader work bytes=%d payloads=%d exhausted=%t; want stopped at the budget", r.bytes, r.payloads, r.Exhausted)
+	}
+}
+
+func TestCommandSubstitutionsInDoubleQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  []string
+	}{
+		{`echo "x'$(a)'"`, []string{"a"}},
+		{"echo \"x'`a`'\"", []string{"a"}},
+		{`echo '$(a)'`, nil},
+		{`echo "\"'" '$(a)'`, nil},
+		{`echo $(echo ')') $(b) "'"`, []string{"echo ')'", "b"}},
+		{`echo $(echo "a)b")`, []string{`echo "a)b"`}},
+	} {
+		if got := CommandSubstitutions(tc.input); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestPowerShellOnlySyntax(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"a \u2018b\u2019 \u201cc\u201d", `a 'b' "c"`},
+		{"x @'\nit's\n'@ y", "x 'its' y"},
+		{"x @\"\na\"$(b)\\\n\"@", `x "a$(b)\ "`},
+		{"a`\nb`\r\nc", "a b c"},
+		{"plain 'text'", "plain 'text'"},
+	} {
+		if got := PowerShellSpelling(tc.input); got != tc.want {
+			t.Errorf("PowerShellSpelling(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		input   string
+		rejects bool
+	}{
+		{"cat <<EOF\nx\nEOF", true},
+		{"echo x <# <<EOF #>\nx\nEOF", false},
+		{"echo '<<EOF'", false},
+		{"echo x # <<EOF", false},
+		{"echo @'\n<<EOF\n'@", false},
+	} {
+		if got := PowerShellRejects(tc.input); got != tc.rejects {
+			t.Errorf("PowerShellRejects(%q) = %t, want %t", tc.input, got, tc.rejects)
+		}
 	}
 }

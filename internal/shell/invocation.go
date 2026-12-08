@@ -52,6 +52,14 @@ func (r *Reader) VisitInvocations(text string, depth int, posixOnlyTool bool, re
 		// and every nested payload, is read both ways because its shell is unknown.
 		if !(posixOnlyTool && depth == 0) {
 			readings = append(readings, r.Lex(clean, LexPowerShellCommands).Words)
+			// PowerShell has no heredocs. A heredoc operator it does not see, because it is
+			// quoted or in a comment for PowerShell, leaves the lines below it to run.
+			if clean != text && !PowerShellRejects(text) {
+				if !r.Spend(len(text), 0) {
+					return
+				}
+				readings = append(readings, r.Lex(text, LexPowerShellCommands).Words)
+			}
 		}
 		if windows {
 			if !r.Spend(len(text), 0) {
@@ -135,6 +143,13 @@ func (r *Reader) VisitInvocations(text string, depth int, posixOnlyTool bool, re
 			}
 			if r.SpendPayload(len(payload)) {
 				visit(payload, depth+1, false)
+			}
+		}
+		// The scanners above know only ASCII quoting. Where PowerShell may run the text,
+		// also read the quoting only PowerShell has.
+		if !windows && !(posixOnlyTool && depth == 0) {
+			if respelled := PowerShellSpelling(text); respelled != text {
+				visit(respelled, depth, false)
 			}
 		}
 	}
