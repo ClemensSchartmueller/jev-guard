@@ -86,6 +86,8 @@ func DefaultIsTerminal() bool {
 }
 
 // EvaluateArgs examines command line arguments and terminal state to determine CLI workflow.
+// EnsureUserConfig must be set in production (main.go does); a nil value skips
+// the startup check entirely.
 func (r *Runner) EvaluateArgs(args []string) (Action, int) {
 	isTerminal := len(args) == 0 && r.IsTerminal != nil && r.IsTerminal()
 	if r.EnsureUserConfig != nil && (len(args) > 0 || isTerminal) {
@@ -110,6 +112,13 @@ func (r *Runner) EvaluateArgs(args []string) (Action, int) {
 
 func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
 	code := 2
+	switch strings.ToLower(args[0]) {
+	case "ingest", "end-turn", "end_turn":
+		// Claude Code treats exit 2 from these hooks as a blocking error, and
+		// the gate's own config check already holds tool calls on any startup
+		// error, so these hooks never block on one.
+		code = 1
+	}
 	if errors.Is(err, config.ErrAccountHomeUnavailable) {
 		switch strings.ToLower(args[0]) {
 		case "doctor", "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
@@ -118,9 +127,6 @@ func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
 			if len(args) == 1 || strings.EqualFold(args[1], "status") {
 				return r.handleArgs(args)
 			}
-		case "ingest", "end-turn", "end_turn":
-			// Claude Code treats exit 2 from these hooks as a blocking error.
-			code = 1
 		}
 	}
 	fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
