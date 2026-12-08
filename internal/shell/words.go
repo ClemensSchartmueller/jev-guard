@@ -27,6 +27,7 @@ const (
 // Reader reads commands under one work budget. The zero value is not ready; use
 // NewReader.
 type Reader struct {
+	*LexCache
 	bytes, tokens, payloads int
 	Deadline                time.Time
 	Exhausted               bool
@@ -125,9 +126,9 @@ func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []stri
 			nested[payload] = true
 			visit(payload, depth+1)
 		}
-		posix, posixPatterns, posixExpands := posixRead(text, true)
-		ps, psPatterns, psExpands := PowerShellRead(text, true)
-		cmd, cmdExpands := CmdRead(text)
+		posix := r.Lex(text, LexPOSIX)
+		ps := r.Lex(text, LexPowerShell)
+		cmd := r.Lex(text, LexCmd)
 		fields := strings.Fields(text)
 		// Raw text: a $ in it is unquoted unless the word also holds a single quote.
 		fieldExpands := make([]bool, len(fields))
@@ -136,22 +137,32 @@ func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []stri
 		}
 		// An apostrophe is not a quote in cmd.exe, so a word holding one came from text that
 		// the other shells read as quoted. Its quotes would be removed wrongly here.
-		kept, keptExpands := cmd[:0], cmdExpands[:0]
-		for i, word := range cmd {
-			if !strings.Contains(word, "'") {
-				kept = append(kept, word)
-				keptExpands = append(keptExpands, cmdExpands[i])
+		kept, keptExpands := cmd.Words, cmd.Expands
+		for i, word := range cmd.Words {
+			if strings.ContainsRune(word, '\'') {
+				// The cached command words are also used by command-position checks.
+				kept = append([]string(nil), cmd.Words[:i]...)
+				keptExpands = append([]bool(nil), cmd.Expands[:i]...)
+				for j := i + 1; j < len(cmd.Words); j++ {
+					if !strings.ContainsRune(cmd.Words[j], '\'') {
+						kept = append(kept, cmd.Words[j])
+						keptExpands = append(keptExpands, cmd.Expands[j])
+					}
+				}
+				break
 			}
 		}
-		readings := [][]string{posix, ps, kept, fields}
-		expands := [][]bool{posixExpands, psExpands, keptExpands, fieldExpands}
-		for _, pattern := range append(posixPatterns, psPatterns...) {
-			if !seenPatterns[pattern] {
-				seenPatterns[pattern] = true
-				patterns = append(patterns, pattern)
+		readings := [][]string{posix.Words, ps.Words, kept, fields}
+		expands := [][]bool{posix.Expands, ps.Expands, keptExpands, fieldExpands}
+		for _, reading := range []LexedWords{posix, ps} {
+			for _, pattern := range reading.Patterns {
+				if !seenPatterns[pattern] {
+					seenPatterns[pattern] = true
+					patterns = append(patterns, pattern)
+				}
 			}
 		}
-		if !r.Spend(0, len(posixPatterns)+len(psPatterns)) {
+		if !r.Spend(0, len(posix.Patterns)+len(ps.Patterns)) {
 			return
 		}
 		for n, reading := range readings {

@@ -175,14 +175,14 @@ func (f *Filter) checkSensitiveFilters(call *harness.NormalizedToolCall) string 
 			// "\" is an escape in a glob and a separator on Windows: read it both ways.
 			for _, reading := range []string{stripped, normalizePathSeparators(expanded)} {
 				for _, s := range f.sensitiveFiles {
-					token := strings.TrimPrefix(strings.ToLower(normalizePathSeparators(s)), "*")
+					token := s.token
 					if token == "" {
 						continue
 					}
 					dirToken := strings.TrimSuffix(token, "/")
 					if strings.Contains(reading, token) ||
 						(dirToken != token && containsSegment(reading, dirToken)) {
-						return fmt.Sprintf("Search filter %s %q selects sensitive file or credential pattern: %s", filter.key, filter.value, s)
+						return fmt.Sprintf("Search filter %s %q selects sensitive file or credential pattern: %s", filter.key, filter.value, s.original)
 					}
 				}
 			}
@@ -356,7 +356,7 @@ func filterMayMatchSensitive(value string, samples, dirSamples []string) bool {
 // file token is also tried with text around it (".env.a", "a.env").
 func (f *Filter) sensitiveSampleNames() (samples, dirSamples []string) {
 	for _, s := range f.sensitiveFiles {
-		token := strings.TrimPrefix(strings.ToLower(normalizePathSeparators(s)), "*")
+		token := s.token
 		token = strings.NewReplacer("*", "a", "?", "a").Replace(token)
 		if token == "" {
 			continue

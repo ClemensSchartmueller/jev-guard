@@ -28,9 +28,9 @@ func hookUnwrap(words []string, reader *shell.Reader) []string {
 	return shell.UnwrapInvocation(words, reader)
 }
 
-func hookDotglob(command string) bool {
+func hookDotglob(command string, cache *shell.LexCache) bool {
 	for _, segment := range hookSegments(command) {
-		w := shell.POSIXWords(segment)
+		w := cache.Lex(segment, shell.LexPOSIX).Words
 		if len(w) > 2 && w[0] == "shopt" && w[1] == "-s" {
 			for _, v := range w[2:] {
 				if v == "dotglob" {

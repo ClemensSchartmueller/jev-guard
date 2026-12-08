@@ -47,11 +47,16 @@ var msysDrivePath = regexp.MustCompile(`^/([a-zA-Z])(/.*)?$`)
 // and asks when a call is too large to check. Callers run it only when the user opted in to
 // transcript intent; it has no cost otherwise. Returns nil when the call is clean.
 func CheckTranscriptTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
+	return (&Evaluation{}).CheckTranscriptTampering(call)
+}
+
+// CheckTranscriptTampering shares lexical results for the same shell readings.
+func (e *Evaluation) CheckTranscriptTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
 	if call == nil {
 		return nil
 	}
 	guard := &transcriptGuard{lookups: map[string]lookupResult{}}
-	if reason := guard.check(call); reason != "" {
+	if reason := guard.check(call, e); reason != "" {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionDeny,
 			Reason:     reason,
@@ -94,7 +99,7 @@ func (g *transcriptGuard) exceed(what string) {
 // resolve it, so a symlink cannot hide the transcript. Inputs are resolved from their exact
 // bytes; any trimmed or decoded form is checked in addition, never instead. A path computed
 // when a shell command runs is out of reach here (see the limits in docs/security-model.md).
-func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
+func (g *transcriptGuard) check(call *harness.NormalizedToolCall, e *Evaluation) string {
 	const directReason = "Direct access to Antigravity conversation transcript/system state is prohibited"
 	const commandReason = "Access to Antigravity conversation transcript/system state via command is prohibited"
 
@@ -139,7 +144,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall) string {
 	}
 
 	var words, textWords []string
-	reader := shell.NewReader()
+	reader := e.reader()
 	seenCommands := map[string]bool{}
 	addCommand := func(command string) bool {
 		if command == "" || seenCommands[command] {

@@ -14,10 +14,16 @@ import (
 // Resolver checks whether target paths reside safely inside declared workspace boundaries.
 type Resolver struct {
 	WorkspaceRoots []string
+	lookups        *PathLookups
 }
 
 // NewResolver initializes a Resolver with workspace paths, falling back to cwd if none are declared.
 func NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
+	return (*PathLookups)(nil).NewResolver(declaredRoots, cwd)
+}
+
+// NewResolver builds the cwd-bounded resolver using this invocation's path lookups.
+func (l *PathLookups) NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
 	roots := make([]string, 0, len(declaredRoots))
 	declared := false
 	for _, root := range declaredRoots {
@@ -25,7 +31,7 @@ func NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
 			continue
 		}
 		declared = true
-		cleanRoot, err := canonicalizePath(root)
+		cleanRoot, err := l.CanonicalizePath(root)
 		if err == nil && cleanRoot != "" {
 			roots = append(roots, cleanRoot)
 		}
@@ -42,13 +48,13 @@ func NewResolver(declaredRoots []string, cwd string) (*Resolver, error) {
 			effectiveCwd, _ = os.Getwd()
 		}
 		if effectiveCwd != "" {
-			if cleanCwd, err := canonicalizePath(effectiveCwd); err == nil {
+			if cleanCwd, err := l.CanonicalizePath(effectiveCwd); err == nil {
 				roots = append(roots, cleanCwd)
 			}
 		}
 	}
 
-	return &Resolver{WorkspaceRoots: roots}, nil
+	return &Resolver{WorkspaceRoots: roots, lookups: l}, nil
 }
 
 // IsPathContained checks if targetPath falls within any recognized workspace root.
@@ -66,7 +72,7 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 		absPath = joinPaths(baseDir, targetPath)
 	}
 
-	cleanTarget, err := canonicalizePath(absPath)
+	cleanTarget, err := r.lookups.CanonicalizePath(absPath)
 	if errors.Is(err, ErrResolutionLimit) {
 		return false, err // the path itself may be too long to repeat in a message
 	}
@@ -183,6 +189,11 @@ func utf16Units(r rune) int {
 }
 
 func canonicalizePath(path string) (string, error) {
+	return (*PathLookups)(nil).CanonicalizePath(path)
+}
+
+// CanonicalizePath resolves path using this invocation's missing leaf lookups.
+func (l *PathLookups) CanonicalizePath(path string) (string, error) {
 	if runtime.GOOS != "windows" && isWindowsDriveAbs(path) {
 		clean := filepath.Clean(path)
 		if err := checkPathLength(clean); err != nil {
@@ -196,7 +207,7 @@ func canonicalizePath(path string) (string, error) {
 		return "", err
 	}
 	return withEvaluation(func(e *evaluation) (string, error) {
-		return e.resolve(abs, false)
+		return e.resolveWithLookups(abs, false, l)
 	})
 }
 
@@ -244,25 +255,5 @@ func isSubPathForOS(parent, child, goos string) bool {
 // FindGitRoot returns the nearest directory at or above startDir that
 // contains a .git entry, or "" if there is none.
 func FindGitRoot(startDir string) string {
-	return findGitRoot(startDir)
-}
-
-func findGitRoot(startDir string) string {
-	curr := filepath.Clean(startDir)
-	if checkPathLength(curr) != nil {
-		return ""
-	}
-	for {
-		gitPath := filepath.Join(curr, ".git")
-		if info, err := os.Stat(gitPath); err == nil && (info.IsDir() || !info.IsDir()) {
-			return curr
-		}
-
-		parent := filepath.Dir(curr)
-		if parent == curr {
-			break
-		}
-		curr = parent
-	}
-	return ""
+	return (*PathLookups)(nil).FindGitRoot(startDir, true)
 }

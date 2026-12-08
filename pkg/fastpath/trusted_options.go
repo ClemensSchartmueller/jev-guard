@@ -51,15 +51,15 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"python --version": {nameOnly: true},
 }
 
-func allowsTrustedCommandArgs(prefix, args string) bool {
+func (e *Evaluation) allowsTrustedCommandArgs(prefix, args string) bool {
 	spec, builtIn := trustedInspectionCommands[prefix]
 	if !builtIn {
 		// Preserve user opt-ins, and require an explicit policy for every default.
 		return !slices.Contains(defaultTrustedPrefixes, prefix)
 	}
 
-	for _, words := range [][]string{shell.POSIXWords(args), shell.PowerShellWords(args), shell.CmdWords(args)} {
-		for _, word := range words {
+	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
+		for _, word := range e.Lex(args, mode).Words {
 			if spec.allowSeparator && word == "--" {
 				// Some shells may consume the separator. Check later
 				// tokens as potential options as well.
