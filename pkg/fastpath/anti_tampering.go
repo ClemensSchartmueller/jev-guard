@@ -104,8 +104,8 @@ const maxTamperingPathLookups = 8192
 // commandWordsMentionJevguard reads every command in the call the way a shell would (see
 // shellWords) and reports whether any word names a protected file once its quotes and escapes
 // are removed, so `cat ~/.jev\guard/x` and `cat ~/.jev"guard"/x` are caught. It also denies:
-//   - a path-like word that resolves into the security directory, which may be a custom
-//     JEV_GUARD_HOME whose name says nothing (see wordReachesJevguard); and
+//   - a path-like word that resolves into the security directory, through a symlink or
+//     variable whose name says nothing (see wordReachesJevguard); and
 //   - a glob or brace pattern that singles out a protected name, such as ~/.jev*/state or
 //     ~/.{jev,x}guard/state (see patternTargetsJevguard).
 //
@@ -241,8 +241,8 @@ func (c *commandCheck) wordReachesJevguard(word string) bool {
 // inside it, is caught. Option-like words are resolved as well, since after "--" they are
 // file operands.
 //
-// The configured directory is compared with by session.IsJevguardPathIn, so a custom
-// JEV_GUARD_HOME is protected under any spelling that reaches it, including symlinks. A
+// The security directory is compared with by session.IsJevguardPathIn, so it is
+// protected under any spelling that reaches it, including symlinks. A
 // leading ~ is expanded even when quoted, because PowerShell's file system provider expands
 // it itself. Every resolution draws on the call's boundary evaluation scope (see
 // CheckAntiTampering): words under one working directory share its resolved prefix, and a
@@ -376,9 +376,9 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 //   - it singles out a protected file name (patternCheck); or
 //   - one of its brace alternatives without wildcards is a path into the security directory
 //     (pathReachesJevguard); or
-//   - one of its alternatives with wildcards singles out the configured security directory
-//     (patternSinglesOutSecurityDir), so a custom JEV_GUARD_HOME whose name says nothing is
-//     protected from /srv/guard-hom?/state and /srv/guard-{home,x}/state too.
+//   - one of its alternatives with wildcards singles out the security directory
+//     (patternSinglesOutSecurityDir), so it is protected from ~/.jevguar?/state and
+//     ~/.j*/state too, which never spell its name.
 //
 // The variables a shell would expand in it are filled in from the hook's environment. A
 // pattern too large to expand is reported as over the limit rather than denied, since a
