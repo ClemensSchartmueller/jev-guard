@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/accountprofile"
 	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
@@ -54,8 +55,49 @@ func TestHookRechecksMissingPathOnNextInvocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "draft"), []byte("ordinary file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errOut := run(); code == 0 && !strings.Contains(out, `"permissionDecision":"ask"`) && !strings.Contains(out, `"permissionDecision":"deny"`) {
+	// Claude sends both ASK and DENY as an exit-2 block with the reason on stderr.
+	if code, out, errOut := run(); code != 2 || out != "" || !strings.Contains(errOut, "workspace") {
 		t.Fatalf("non-directory draft: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestHookPostToolUseRecordsTaintAfterConfigStartupFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Cleanup(accountprofile.SetHomeDirForTesting(home))
+	configDir := filepath.Join(home, ".jevguard")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	userPath := filepath.Join(configDir, ".jevguard.json")
+	payload := fmt.Sprintf(`{"hook_event_name":"PostToolUse","session_id":"config-failure","tool_name":"WebFetch","tool_input":{"url":"https://example.com"},"cwd":%q}`, t.TempDir())
+	for _, tc := range []struct {
+		name        string
+		policy      string
+		wantFailure bool
+		wantTaint   bool
+	}{
+		{name: "valid policy disables taint", policy: `{"taint_mode":"off"}`},
+		{name: "invalid policy falls back to audit taint", policy: `{"taint_mode":"off","timeout_ms":"invalid"}`, wantFailure: true, wantTaint: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testprofile.UseStateDir(t, t.TempDir())
+			if err := session.SaveSession(&session.SessionState{SessionID: "config-failure", Prompt: "summarize the page"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(userPath, []byte(tc.policy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runGate(context.Background(), harness.HarnessUnknown, nil,
+				hookStreams{strings.NewReader(payload), &stdout, &stderr})
+			if code != 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), "cannot initialize user config") != tc.wantFailure {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+			}
+			state, err := session.LoadSession("config-failure")
+			if err != nil || state == nil || state.Tainted != tc.wantTaint {
+				t.Fatalf("session = %+v, error = %v, want tainted = %t", state, err, tc.wantTaint)
+			}
+		})
 	}
 }
 
