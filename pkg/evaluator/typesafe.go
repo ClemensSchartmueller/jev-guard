@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"time"
@@ -167,7 +168,7 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 		"target_path":     call.TargetPath,
 		"cwd":             call.Cwd,
 		"workspace_roots": call.WorkspaceRoots,
-		"raw_args":        call.RawArgs,
+		"raw_args":        judgedRawArgs(call),
 	}
 
 	questions := map[string]interface{}{
@@ -203,6 +204,33 @@ func (c *Client) buildRequestBody(call *harness.NormalizedToolCall) ([]byte, err
 	}
 
 	return json.Marshal(body)
+}
+
+// builtInExecutionTools are the built-in shell/execution tools whose free-text
+// narrative arguments are withheld from the judge.
+var builtInExecutionTools = map[string]bool{
+	"Bash":         true,
+	"PowerShell":   true,
+	"exec_command": true,
+	"run_command":  true,
+}
+
+// narrativeArgs are agent-written explanations that do not affect what runs.
+// They are dropped so that text cannot steer the semantic judgment.
+var narrativeArgs = []string{"description", "justification"}
+
+// judgedRawArgs returns the raw arguments to send to the judge. For built-in
+// execution tools it is a copy without narrativeArgs; the caller's map is never
+// modified. Other tools, including MCP tools, are sent unchanged.
+func judgedRawArgs(call *harness.NormalizedToolCall) map[string]interface{} {
+	if call.RawArgs == nil || !builtInExecutionTools[call.ToolName] {
+		return call.RawArgs
+	}
+	args := maps.Clone(call.RawArgs)
+	for _, key := range narrativeArgs {
+		delete(args, key)
+	}
+	return args
 }
 
 type apiResponse struct {
