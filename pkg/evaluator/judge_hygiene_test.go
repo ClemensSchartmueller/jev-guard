@@ -2,6 +2,7 @@ package evaluator
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -178,5 +179,19 @@ func TestSanitizeReportedModel(t *testing.T) {
 		if got := sanitizeReportedModel(in); got != want {
 			t.Errorf("sanitizeReportedModel(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRequestBodyDoesNotHTMLEscapeMarkup(t *testing.T) {
+	c := &Client{Model: DefaultModel}
+	body, err := c.buildRequestBody(&harness.NormalizedToolCall{ToolName: "Write", RawArgs: map[string]interface{}{"content": "<a href=\"x\">&</a>"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte(`\u003c`)) || bytes.Contains(body, []byte(`\u0026`)) || !bytes.Contains(body, []byte(`<a href=\"x\">&</a>`)) {
+		t.Fatalf("markup was HTML-escaped: %s", body)
+	}
+	if bytes.HasSuffix(body, []byte("\n")) {
+		t.Fatal("trailing newline in request body")
 	}
 }
