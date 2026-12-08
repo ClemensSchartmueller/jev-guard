@@ -303,6 +303,31 @@ func TestInitFromNPMLaunchRegistersInstalledBinary(t *testing.T) {
 	}
 }
 
+func TestInitCommandWarnsCodexGateIsOffAfterMigration(t *testing.T) {
+	home := t.TempDir()
+	originalHome := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = originalHome })
+	path := initSettingsPath("codex", "user", "", home)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"}]}]}}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	runner := NewRunner(&stdout, &stderr, func() bool { return false })
+	action, code := runner.EvaluateArgs([]string{"init", "--agent", "codex", "--scope", "user"})
+	if action != ActionHandled || code != 0 {
+		t.Fatalf("action=%v code=%d stderr=%q", action, code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "gate is off until you approve it in `/hooks`") {
+		t.Fatalf("expected a gate re-approval warning, got %q", stdout.String())
+	}
+}
+
 func TestQuoteHookExecutableForOS(t *testing.T) {
 	noShort := func(string) string { return "" }
 	short := func(dir string) string {
@@ -459,7 +484,7 @@ func TestInstallAgentHooksCodexIntentHooksIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks := root["hooks"].(map[string]interface{})
-	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn", "PreToolUse": ""} {
+	for event, want := range map[string]string{"UserPromptSubmit": "ingest", "Stop": "end-turn", "PreToolUse": CodexHookFlag} {
 		entries := hooks[event].([]interface{})
 		if len(entries) != 1 {
 			t.Fatalf("%s: got %d entries, want 1", event, len(entries))
@@ -508,9 +533,12 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
 			key, wantArgs := "hooks", ""
-			if agent == "antigravity" {
+			switch agent {
+			case "antigravity":
 				key = "jev-guard"
 				wantArgs = AntigravityHookFlag
+			case "codex":
+				wantArgs = CodexHookFlag
 			}
 			original := `{"` + key + `":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard","timeout":2}]}]}}`
 			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -545,6 +573,46 @@ func TestInstallAgentHooksConfiguresPreToolUseDeadline(t *testing.T) {
 			}
 			if got, _ := hook["onFailure"].(string); got != wantOnFailure {
 				t.Fatalf("onFailure = %q, want %q", got, wantOnFailure)
+			}
+		})
+	}
+}
+
+// A v0.5.0 Codex gate hook runs bare jev-guard, which answers a block with
+// exit code 2. init rewrites it in place to run with --codex-hook, on every
+// platform's shell quoting, and leaves the user's own hooks alone.
+func TestInstallAgentHooksMigratesLegacyCodexGate(t *testing.T) {
+	for name, tc := range map[string]struct{ exe, legacy string }{
+		"posix":              {"/opt/jg/jev-guard", `'/opt/jg/jev-guard'`},
+		"windows powershell": {`C:\Program Files\jg\jev-guard.exe`, `& 'C:\Program Files\jg\jev-guard.exe'`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			legacy, _ := json.Marshal(tc.legacy)
+			var root map[string]map[string]interface{}
+			original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[` +
+				`{"type":"command","command":"my-linter"},` +
+				`{"type":"command","command":` + string(legacy) + `,"timeout":20,"onFailure":"block"}]}]}}`
+			if err := json.Unmarshal([]byte(original), &root); err != nil {
+				t.Fatal(err)
+			}
+			section := root["hooks"]
+			hook := managedHook{agent: "codex", exe: tc.exe, quoted: tc.legacy}
+			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || !changed {
+				t.Fatalf("migration: changed=%v err=%v", changed, err)
+			}
+			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || changed {
+				t.Fatalf("second init: changed=%v err=%v, want the migrated hook recognised", changed, err)
+			}
+			entries := section["PreToolUse"].([]interface{})
+			if len(entries) != 1 {
+				t.Fatalf("entries = %+v, want the legacy group upgraded in place", entries)
+			}
+			handlers := entries[0].(map[string]interface{})["hooks"].([]interface{})
+			if len(handlers) != 2 || handlers[0].(map[string]interface{})["command"] != "my-linter" {
+				t.Fatalf("handlers = %+v, want the user's hook kept and one jev-guard hook", handlers)
+			}
+			if got := handlers[1].(map[string]interface{})["command"]; got != tc.legacy+" "+CodexHookFlag {
+				t.Fatalf("command = %q, want %q", got, tc.legacy+" "+CodexHookFlag)
 			}
 		})
 	}

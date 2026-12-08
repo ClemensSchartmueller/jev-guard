@@ -221,7 +221,7 @@ This feature is optional. Disable it with `"context_awareness_enabled": false` i
 | **Stop/abort prompt** | Holds until the TTL expires or the next prompt | Holds until the TTL expires or the next prompt | Holds while it is the latest user message |
 | **Setting** | `context_awareness_enabled` turns it off | `context_awareness_enabled` turns it off | `antigravity_transcript_intent: true` turns it on; off by default. It also needs `context_awareness_enabled` |
 
-**Codex.** `ingest` stores the `turn_id` of the `UserPromptSubmit` event, and `PreToolUse` uses that intent only when its own `turn_id` is the same, so the intent of an interrupted or older turn is never applied. If either the stored session or the call has a string `turn_id`, both must have the same one, or the call gets no intent. A `turn_id` that names no turn, such as an empty string or a JSON object, never gives intent on either side; `null` counts as no `turn_id`. A call without one therefore cannot pick up a keyed session's prompt, whichever agent sent it. A recorded abort still holds across any such mismatch. A payload with a string `turn_id` is reported as harness `codex`; other Codex payloads are reported as `claude-code`.
+**Codex.** `ingest` stores the `turn_id` of the `UserPromptSubmit` event, and `PreToolUse` uses that intent only when its own `turn_id` is the same, so the intent of an interrupted or older turn is never applied. If either the stored session or the call has a string `turn_id`, both must have the same one, or the call gets no intent. A `turn_id` that names no turn, such as an empty string or a JSON object, never gives intent on either side; `null` counts as no `turn_id`. A call without one therefore cannot pick up a keyed session's prompt, whichever agent sent it. A recorded abort still holds across any such mismatch. A payload with a string `turn_id` is reported as harness `codex`; other Codex payloads are reported as `claude-code`, except under the `--codex-hook` entry point that `init` installs, which answers every Claude Code or Codex payload in the Codex protocol.
 
 **Antigravity is opt-in.** With `antigravity_transcript_intent` off, which is the default, no transcript is read and Antigravity calls are gated without intent. Claude Code and Codex intent do not depend on this setting.
 
@@ -335,16 +335,16 @@ The same heuristic is used for the credential-egress cap and session taint. It i
 
 ## Behavior per agent
 
-`jev-guard` enforces its verdicts through each agent's hook protocol. In Claude Code and Codex, every `ASK` and `force_ask` is exit code 2 (blocked, reason on stderr) in every mode, interactive or autonomous, because jev-guard never emits Claude's interactive "ask" decision. Autonomous, turbo, and bypass modes therefore do not change the outcome for these agents.
+`jev-guard` enforces its verdicts through each agent's hook protocol. In Claude Code and Codex, every `ASK` and `force_ask` is a block in every mode, interactive or autonomous, because jev-guard never emits Claude's interactive "ask" decision: exit code 2 with the reason on stderr in Claude Code, and a JSON `permissionDecision: "deny"` on exit code 0 in Codex. Autonomous, turbo, and bypass modes therefore do not change the outcome for these agents.
 
 | Verdict | Antigravity | Claude Code | Codex CLI |
 | :--- | :--- | :--- | :--- |
 | **`ALLOW`** | Proceeds (`"allow"`) | Proceeds (`permissionDecision: "allow"`) | Proceeds (`permissionDecision: "allow"`) |
-| **`ASK`** / sensitive / escape | **Stops and prompts you** (`"force_ask"` overrides the cache) | **Blocks** (exit `2`, reason on stderr) | **Blocks** (exit `2`, reason on stderr) |
-| **`DENY`** / catastrophic | **Blocks** (`"deny"`) | **Blocks** (exit `2`) | **Blocks** (exit `2`) |
+| **`ASK`** / sensitive / escape | **Stops and prompts you** (`"force_ask"` overrides the cache) | **Blocks** (exit `2`, reason on stderr) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
+| **`DENY`** / catastrophic | **Blocks** (`"deny"`) | **Blocks** (exit `2`) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
 
 - **Antigravity.** Confirmation decisions map to `force_ask`, which overrides Antigravity's auto-execution and turbo cache and guarantees a human review. For an allowed call that carries a shell command, the response includes `permissionOverrides: ["command(...)"]` naming exactly that command, so the approval covers no other command. It is omitted for commands containing `*`, `?`, brackets, parentheses, braces or commas, surrounding whitespace, or control characters (including newlines and tabs), which a permission pattern could read more broadly, and for every `ask` and `force_ask`: an approval prompt covers only the call it asks about.
-- **Claude Code and Codex.** `ALLOW` is emitted as `hookSpecificOutput.permissionDecision: "allow"`, which pre-approves the call so the agent does not show its own permission prompt. Every `ASK` and `force_ask` is exit code 2, so the call is rejected and the reason is sent to the agent on stderr. Sensitive files and boundary escapes therefore never run silently.
+- **Claude Code and Codex.** `hookSpecificOutput.permissionDecision: "allow"` pre-approves the call. For `ASK`, `force_ask`, and `DENY`, Claude Code receives the reason on stderr with exit code 2. Codex receives `permissionDecision: "deny"` and a non-empty `permissionDecisionReason` in JSON on stdout with exit code 0. This preserves the block on older Codex releases that lose exit code 2 on Windows.
 
 ## Repository Git config (`.git/config`)
 

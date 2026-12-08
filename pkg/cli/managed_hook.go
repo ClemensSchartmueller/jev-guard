@@ -16,7 +16,7 @@ var hookExecForm = map[string]bool{
 
 // managedHookArgs are the argument lists jev-guard hooks are started with.
 // Any other list belongs to a hook jev-guard doesn't manage.
-var managedHookArgs = []string{"ingest", "end-turn", AntigravityHookFlag}
+var managedHookArgs = []string{"ingest", "end-turn", AntigravityHookFlag, CodexHookFlag}
 
 // codexWindowsCommandKeys are the fields Codex runs instead of command on Windows.
 var codexWindowsCommandKeys = []string{"commandWindows", "command_windows"}

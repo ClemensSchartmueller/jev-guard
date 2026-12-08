@@ -252,7 +252,7 @@ func TestCodexFlow_StaleTurnIntentDoesNotDeferSensitiveRead(t *testing.T) {
 	}
 }
 
-func TestCodexAbortHoldBlocksWithExitTwo(t *testing.T) {
+func TestCodexAbortHoldDeniesWithJSON(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"cx","turn_id":"turn-A","prompt":"Stop! Cancel all operations"}`)
 	call, cfg := toolCall(t, "cx", "turn-B")
@@ -260,9 +260,9 @@ func TestCodexAbortHoldBlocksWithExitTwo(t *testing.T) {
 	if hold == nil {
 		t.Fatal("expected a hold")
 	}
-	code, _, err := harness.FormatResponseForCall(call, *hold)
-	if err != nil || code != 2 || call.Harness != harness.HarnessCodex {
-		t.Fatalf("code=%d err=%v harness=%s", code, err, call.Harness)
+	code, out, err := harness.FormatResponseForCall(call, *hold)
+	if err != nil || code != 0 || call.Harness != harness.HarnessCodex || !strings.Contains(string(out), `"permissionDecision":"deny"`) {
+		t.Fatalf("code=%d out=%q err=%v harness=%s", code, out, err, call.Harness)
 	}
 }
 
@@ -338,7 +338,8 @@ func TestEvalReportsCodexHarnessFromStringTurnID(t *testing.T) {
 	}
 	rep := e.report("--payload="+payload, "--offline")
 	requireVerdict(t, rep, harness.DecisionAsk, "fastpath_sensitive")
-	if rep.Harness != string(harness.HarnessCodex) || rep.HookExitCode == nil || *rep.HookExitCode != 2 {
+	if rep.Harness != string(harness.HarnessCodex) || rep.HookExitCode == nil || *rep.HookExitCode != 0 ||
+		!strings.Contains(rep.HarnessOutput, `"permissionDecision":"deny"`) {
 		t.Errorf("%+v", rep)
 	}
 }
