@@ -33,11 +33,11 @@ jobs:
             output: jev-guard-windows-amd64.exe
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Go
         id: setup-go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: 'go.mod'
           # Not setup-go's cache: see the test job. The build cache is cached
@@ -52,7 +52,7 @@ jobs:
       # Keyed on the cross-compile target as well as the Go version, since each
       # matrix entry builds for a different GOOS/GOARCH.
       - name: Cache Go build cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go-env.outputs.gocache }}
           key: go-build-release-${{ matrix.os }}-${{ matrix.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', '**/*.go') }}
@@ -75,10 +75,10 @@ jobs:
         working-directory: npm/jev-guard
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -98,11 +98,11 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Go
         id: setup-go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: 'go.mod'
           # setup-go's built-in cache is not used: it also archives GOMODCACHE,
@@ -122,7 +122,7 @@ jobs:
       # fall back to the nearest older snapshot. GOCACHE is content-addressed,
       # so stale entries are ignored rather than reused incorrectly.
       - name: Cache Go build cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go-env.outputs.gocache }}
           key: go-build-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', '**/*.go') }}
