@@ -159,7 +159,7 @@ func TestTypedOptionValuesRejectShellSyntax(t *testing.T) {
 		deferred = append(deferred, "head -n "+value+" notes.txt", "head --lines="+value+" notes.txt", "tail -n"+value+" notes.txt")
 	}
 	deferred = append(deferred,
-		"head -n 5 @args notes.txt", "cat @args", "wc -l notes.txt; uname", "cat notes.txt && uname", "cat notes.txt | wc -l",
+		"head -n 5 @args notes.txt", "cat @args", "wc -l notes.txt; uname", "cat notes.txt && uname", "cat notes.txt | sh",
 		"cat notes.txt > copy.txt", "uname\nuname",
 		"git -C src --version", "git -c core.pager=x -v", "git --no-pager --version", "git --git-dir=x -v",
 		"git --work-tree=src --version", "git -C src log", "git --no-pager diff",

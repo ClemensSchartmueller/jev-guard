@@ -22,6 +22,15 @@ const (
 	valueSafeString
 	// valueLineRange is two valueUint joined by a comma, such as 10,20.
 	valueLineRange
+	// valueFilterText is a pipeline filter's pattern or character set (see isFilterText).
+	valueFilterText
+	// valueFilterChar is one filter text character, such as a field delimiter.
+	valueFilterChar
+	// valueFieldList is one field, character or byte position or range of cut: 2, 2-, 2-5.
+	valueFieldList
+	// valueSortKey is one sort key without a comma: a field, an optional .character and
+	// ordering letters, such as 2, 2n or 1.3r.
+	valueSortKey
 )
 
 // optionForm is a way of passing a value to an option.
@@ -102,6 +111,15 @@ func (o valueOption) accepts(value string) bool {
 	case valueLineRange:
 		start, end, ok := strings.Cut(value, ",")
 		return ok && isUint(start) && isUint(end)
+	case valueFilterText:
+		return isFilterText(value)
+	case valueFilterChar:
+		return len(value) == 1 && isFilterText(value)
+	case valueFieldList:
+		start, end, ranged := strings.Cut(value, "-")
+		return isUint(start) && (!ranged || end == "" || isUint(end))
+	case valueSortKey:
+		return isSortKey(value)
 	}
 	return false
 }

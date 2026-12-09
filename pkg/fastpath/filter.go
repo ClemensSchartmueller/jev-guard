@@ -203,6 +203,9 @@ func (f *Filter) SensitiveReasonWith(call *harness.NormalizedToolCall, e *Evalua
 // boundary.ErrResolutionLimit when a path could not be resolved to check it.
 func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
 	arguments := sensitiveCommandArguments(call.Command)
+	if staged := commandStagesSpelling(call.Command); staged != call.Command {
+		arguments = append(arguments, sensitiveCommandArguments(staged)...)
+	}
 	if reason := f.checkResolvedXDGConfig(call, arguments); reason != "" {
 		return reason, nil
 	}
@@ -234,7 +237,8 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 // (see LocalTargetPaths) and to the command's arguments.
 func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string, arguments []string, e *Evaluation) (string, error) {
 	target := strings.ToLower(normalizePathSeparators(targetRaw))
-	cmd := strings.ToLower(normalizePathSeparators(strings.Join(e.read(call.Command).words, " ")))
+	words := e.sensitiveWords(call.Command)
+	cmd := strings.ToLower(normalizePathSeparators(strings.Join(words, " ")))
 	baseName := strings.ToLower(path.Base(target))
 	cmdTokens := strings.Fields(cmd)
 
@@ -277,7 +281,7 @@ func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRa
 	if reason := checkRepoGitConfig(targetRaw, arguments, call.Cwd); reason != "" {
 		return reason, nil
 	}
-	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, e.read(call.Command).words, e.Paths)
+	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, words, e.Paths)
 }
 
 // targetGlobMatches reports whether a lower-case, slash-separated target or
@@ -707,6 +711,17 @@ func (f *Filter) isTrustedOperation(call *harness.NormalizedToolCall, e *Evaluat
 
 func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
 	rawCmd := strings.TrimSpace(call.Command)
+	if strings.Contains(rawCmd, "|") {
+		return f.isTrustedPipeline(rawCmd, call, e)
+	}
+	return f.isTrustedSimpleCommand(rawCmd, call, e, false)
+}
+
+// isTrustedSimpleCommand reports whether rawCmd, a command without pipes, starts with a
+// configured trusted prefix and passes its argument policy. With builtInOnly set, only
+// prefixes that name a built-in command spec count: a user-only prefix admits any
+// arguments, which is too loose for the producer of a pipeline.
+func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedToolCall, e *Evaluation, builtInOnly bool) (bool, error) {
 	trimmedCmd := strings.ToLower(rawCmd)
 	if trimmedCmd == "" {
 		return false, nil
@@ -730,6 +745,9 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 		}
 		prefix, builtIn := builtInPrefix(trusted)
 		if !builtIn {
+			if builtInOnly {
+				continue
+			}
 			prefix = trusted
 		} else if !prefixFlagsMatch(rawCmd[:len(trusted)], prefix) {
 			continue
