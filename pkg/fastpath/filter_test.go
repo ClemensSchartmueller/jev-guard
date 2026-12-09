@@ -290,7 +290,7 @@ func TestFastPath_TrustedCommands(t *testing.T) {
 		"git status\nrm -rf /",
 		"git status \n rm -rf /",
 		"git status\r\nrm -rf /",
-		"git status | grep foo",
+		"git status | sh",
 		"git status > out.txt",
 		"echo (Get-Process)",
 		"git status (calc)",

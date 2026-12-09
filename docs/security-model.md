@@ -207,9 +207,13 @@ Shell glob and brace patterns also defer, as do quoted wildcards (`*?[]`) that G
 
 The fast path checks the original command text for raw commas, non-ASCII bytes, and control characters other than tab before parsing trusted arguments. These characters defer even inside quotes or at the edges of the command. This includes comma-delimited Git line ranges, comma-containing filter arguments, and non-ASCII filenames.
 
+Quotes must span whole space-separated arguments, as in `grep "two words"`. POSIX shells join a quoted span with adjacent text into one argument, while PowerShell ends a word that starts with a quote at the closing quote and passes the rest as another argument. The fast path therefore defers when a quote touches any character other than a space or tab outside its own quoted span (`"a"b`, `a"b"`, `""b`, `"a""b"`, `'a'b`), when quotes do not close, when a backslash adjoins a quote or escapes the separating space, and when single quotes contain a double quote, which cmd.exe reads as a quote. This applies to every trusted command and every pipeline stage. A quoted argument that starts with a dash (`"-n"`) also defers: POSIX programs read it as an option, while PowerShell cmdlets bind it as a positional argument.
+
+A pipeline such as `cat notes.txt | grep ordinary | wc -l` can use the fast path. POSIX, PowerShell, and cmd.exe must agree on every stage boundary. The first stage must pass a built-in trusted-command policy. It can be followed by one to three stdin-only filters from `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `grep`, and `rg`. Filter options are checked under every shell reading. Sensitive-file checks examine both the whole command and the arguments of each command it holds, split at pipes and command separators under each shell reading, so a name next to an operator, as in `cat name|wc -l; true`, is checked on its own. Pipeline arguments with backslashes also defer. On Windows only bare `sort` is eligible as a filter, since the native command accepts file names and uses slash options. When `RIPGREP_CONFIG_PATH` is set, `rg` requires `--no-config` to keep its arguments limited to the command line. When `GREP_OPTIONS` is set and not empty, `grep` stages defer, since some versions read additional options from it.
+
 These shell constructs also go to TypeSafe AI for semantic evaluation:
 
-- Chained commands (`;`, `&&`, `&`, `|`, `>`, `<`, `` ` ``, or newlines).
+- Command chains, redirections, and pipelines outside the supported form (`;`, `&&`, `&`, `||`, `|&`, `>`, `<`, `` ` ``, or newlines).
 - cmd.exe expansion and escape markers (`%`, `!`, `^`), regardless of the host OS.
 - `#`, which can start a comment and drop the words after it.
 - PowerShell splatting arguments such as `@options`.

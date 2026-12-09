@@ -41,7 +41,10 @@ func TestRunGate_GitDiffCountsPathsPerReading(t *testing.T) {
 	}
 	g.requireLocalAllow("git-diff", "git diff "+separator+" "+dir)
 	g.requireJudged("git-diff", "git diff "+separator+" "+dir+" "+separator)
-	g.requireLocalAllow("git-diff", "git diff 'one''two'")
+	// Quoting must span whole arguments, so adjacent quoted spans defer even when every
+	// reading names a directory in the workspace.
+	g.requireLocalAllow("git-diff", "git diff onetwo")
+	g.requireJudged("git-diff", "git diff 'one''two'")
 }
 
 func TestRunGate_MiseLocalConfigurationDefersVersions(t *testing.T) {
