@@ -144,11 +144,14 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		}
 		fmt.Fprintf(r.Stdout, "%s: %s (%s)\n", name, status, path)
 		for _, k := range kept {
-			if k.coverage.unverified {
+			switch {
+			case k.coverage.uncompilable:
 				fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged. init cannot check which tools it selects: Go regular expressions cannot compile it. Check that it selects %s.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.alternatives, ", "))
-				continue
+			case len(k.coverage.missing) > 0:
+				fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged; the matcher this version installs also selects %s. Add them to the matcher to have jev-guard check those tools.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.missing, ", "))
+			default:
+				fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged. init cannot establish that it selects every tool %s stands for: it has no such top-level alternative and does not select every tool. Add %s as an alternative.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.unverified, ", "), strings.Join(k.coverage.unverified, ", "))
 			}
-			fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged; the matcher this version installs also selects %s. Add them to the matcher to have jev-guard check those tools.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.missing, ", "))
 		}
 	}
 	if codexChanged {
@@ -612,16 +615,16 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 // has upgraded it: every field except those init writes. Two handlers with
 // the same key under one matcher run for the same calls, so one of them is
 // redundant. Any other difference, such as a Claude Code "if" filter, a
-// status message or a failure policy init does not set, gives a different
-// key, and both handlers stay.
+// status message, a failure policy init does not set or a different timeout
+// after the upgrade, gives a different key, and both handlers stay.
 func coverageKey(obj map[string]interface{}, hook managedHook, configure func(map[string]interface{}) bool) string {
 	upgraded := maps.Clone(obj)
 	hook.writeTo(upgraded)
 	if configure != nil {
+		// The key keeps the timeout after the upgrade: configure raises a
+		// short one to the minimum and keeps a longer one, which init must
+		// not drop by removing its handler.
 		configure(upgraded)
-		// configure keeps any timeout at or above its minimum, so timeouts
-		// may still differ; they do not change which calls run the hook.
-		delete(upgraded, "timeout")
 	}
 	data, err := json.Marshal(upgraded)
 	if err != nil {

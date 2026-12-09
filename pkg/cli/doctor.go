@@ -139,6 +139,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	report(level, "Model: %s (%s)%s", model, modelPinning(model), detail)
 	report(doctorOK, "Features: fastpath: %t; context awareness: %t", cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
 
+	switch source := cfg.Sources["mcp"]; {
+	case strings.HasPrefix(source, "safe fallback"):
+		report(doctorWarn, "MCP policy: %s; every MCP call asks until the mcp object is fixed", source)
+	case source == "user config":
+		report(doctorOK, "MCP policy: user config")
+	default:
+		report(doctorOK, "MCP policy: %s; every MCP call is evaluated", effectiveValue(source, "built-in default"))
+	}
+
 	switch source := cfg.Sources["antigravity_transcript_intent"]; {
 	case !cfg.IsAntigravityTranscriptIntentEnabled():
 		report(doctorOK, "Antigravity transcript intent: off (%s); Codex and Claude Code intent do not depend on it", source)
@@ -326,11 +335,18 @@ func reportStaleMatcher(report func(level, format string, a ...interface{}), lab
 		case isShippedMatcher(agent, event, entry.matcher):
 			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is from an earlier jev-guard version and differs from the one this version installs%s; run `%s`%s", label, agent, event, scope.name, scope.path, mcp, initCommand(agent, scope.name), reapprove)
 			warned = true
-		case coverage.unverified:
+		case coverage.uncompilable:
 			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; its coverage is unverified because doctor reads matchers with Go regular expressions, which cannot compile this one. Check that it selects %s%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.alternatives, ", "), reapprove)
 			warned = true
 		case len(coverage.missing) > 0:
 			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; it does not select %s, which this version's matcher covers%s. Add them to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.missing, ", "), mcp, reapprove)
+			warned = true
+		case len(coverage.unverified) > 0:
+			kind := "its coverage is unverified"
+			if len(coverage.unverifiedMCP(agent)) > 0 {
+				kind = "its MCP coverage is unverified"
+			}
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; %s: it selects sample names but neither has %s as a top-level alternative nor selects every tool. Add %s to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, kind, strings.Join(coverage.unverified, ", "), strings.Join(coverage.unverified, ", "), reapprove)
 			warned = true
 		}
 	}

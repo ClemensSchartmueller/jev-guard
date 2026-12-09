@@ -82,18 +82,37 @@ func isExactList(agent, matcher string) bool {
 	return ok && matcher != "" && matcher != "*" && list.form.MatchString(matcher)
 }
 
-// familySamples are server and tool name parts a matcher must accept for a
-// pattern alternative such as mcp__.* to count as selected: different
-// servers and tools, with underscores, dashes, digits and capitals. A sample
-// the matcher skips shows a gap; selecting all of them is evidence, not
-// proof, that the matcher selects the whole family.
-var familySamples = [][2]string{
-	{"server", "tool"},
-	{"github", "create_issue"},
-	{"my-server", "get-item"},
-	{"srv2", "tool_3"},
-	{"Context7", "resolve-library-id"},
-	{"jev_guard_probe", "x9-y"},
+// familySamples are, per agent, server and tool name parts a matcher must
+// accept for a pattern alternative such as mcp__.* that it does not contain
+// verbatim: different servers and tools, with underscores, digits and
+// capitals in both parts. Codex builds MCP hook names from characters in
+// [A-Za-z0-9_] only, so its samples have no dashes. A sample the matcher
+// skips shows a gap; selecting all of them does not establish coverage.
+var familySamples = map[string][][2]string{
+	"claude": {
+		{"server", "tool"},
+		{"github", "create_issue"},
+		{"my-server", "get-item"},
+		{"srv2", "tool_3"},
+		{"Context7", "resolve-library-id"},
+		{"jev_guard_probe", "GetItem_X9"},
+	},
+	"codex": {
+		{"server", "tool"},
+		{"github", "create_issue"},
+		{"my_server", "get_item"},
+		{"srv2", "tool_3"},
+		{"Context7", "resolve_library_id"},
+		{"jev_guard_probe", "GetItem_X9"},
+	},
+	"antigravity": {
+		{"server", "tool"},
+		{"github", "create_issue"},
+		{"my-server", "get-item"},
+		{"srv2", "tool_3"},
+		{"Context7", "resolve-library-id"},
+		{"jev_guard_probe", "GetItem_X9"},
+	},
 }
 
 // hookCoverage is what a matcher selects of the matcher init installs for
@@ -102,19 +121,25 @@ type hookCoverage struct {
 	// missing lists the alternatives of the installed matcher, as written
 	// there (such as "mcp__.*"), that the matcher does not select.
 	missing []string
-	// unverified is set when the matcher is an expression Go cannot
+	// unverified lists the alternatives whose coverage cannot be
+	// established: a pattern alternative the matcher neither contains nor
+	// shows a gap in, or any alternative when uncompilable is set.
+	unverified []string
+	// uncompilable is set when the matcher is an expression Go cannot
 	// compile, so which tools it selects is unknown.
-	unverified bool
+	uncompilable bool
 	// alternatives are the installed matcher's alternatives.
 	alternatives []string
 }
 
-func (c hookCoverage) complete() bool { return len(c.missing) == 0 && !c.unverified }
+func (c hookCoverage) complete() bool { return len(c.missing) == 0 && len(c.unverified) == 0 }
 
 // matcherCoverage checks matcher against each alternative of the matcher
-// init installs for agent's event. A literal alternative must be selected;
-// a pattern alternative (prefix.*) must select a name built from each of
-// familySamples, and an exact list of names never covers one.
+// init installs for agent's event. A literal alternative must be selected.
+// A pattern alternative (prefix.*) is covered when the matcher selects every
+// tool or has the pattern as a top-level alternative; otherwise it is missing
+// if the matcher skips a name built from familySamples (an exact list of
+// names always does), and unverified if it selects them all.
 func matcherCoverage(agent, event, matcher string) hookCoverage {
 	canonical := managedMatchers[agent][event]
 	inner := strings.TrimSuffix(strings.TrimPrefix(canonical, "^("), ")$")
@@ -123,36 +148,109 @@ func matcherCoverage(agent, event, matcher string) hookCoverage {
 	}
 	coverage := hookCoverage{alternatives: strings.Split(inner, "|")}
 	selects, ok := matcherSelector(agent, matcher)
-	if !ok {
-		coverage.unverified = true
-		return coverage
-	}
+	coverage.uncompilable = !ok
+	top := topLevelAlternatives(matcher)
+	universal := matcher == "" || matcher == "*" || slices.Contains(top, ".*")
 	for _, alternative := range coverage.alternatives {
-		if !selectsAlternative(agent, matcher, selects, alternative) {
+		prefix, isFamily := strings.CutSuffix(alternative, ".*")
+		switch {
+		case universal, isFamily && slices.Contains(top, alternative):
+		case !ok:
+			coverage.unverified = append(coverage.unverified, alternative)
+		case !isFamily:
+			if !selects(alternative) {
+				coverage.missing = append(coverage.missing, alternative)
+			}
+		case isExactList(agent, matcher) || !selectsSamples(agent, prefix, selects):
 			coverage.missing = append(coverage.missing, alternative)
+		default:
+			coverage.unverified = append(coverage.unverified, alternative)
 		}
 	}
 	return coverage
 }
 
-func selectsAlternative(agent, matcher string, selects func(string) bool, alternative string) bool {
-	prefix, isFamily := strings.CutSuffix(alternative, ".*")
-	if !isFamily {
-		return selects(alternative)
-	}
-	if isExactList(agent, matcher) {
-		return false
-	}
+// selectsSamples reports whether selects accepts a name built from each of
+// agent's familySamples after prefix.
+func selectsSamples(agent, prefix string, selects func(string) bool) bool {
 	separator := "_"
 	if strings.HasSuffix(prefix, "__") {
 		separator = "__"
 	}
-	for _, sample := range familySamples {
+	for _, sample := range familySamples[agent] {
 		if !selects(prefix + sample[0] + separator + sample[1]) {
 			return false
 		}
 	}
 	return true
+}
+
+// topLevelAlternatives splits a regular expression matcher into its
+// top-level alternatives, without an enclosing group or the ^ and $ anchors
+// around the whole expression or around each alternative. "^(a|b.*)$",
+// "a|b.*" and "^a$|^b.*$" all give a and b.*. It does not interpret the
+// alternatives; matcherCoverage compares them with init's text.
+func topLevelAlternatives(matcher string) []string {
+	m := trimAnchors(matcher)
+	for isWholeGroup(m) {
+		m = trimAnchors(strings.TrimPrefix(m[1:len(m)-1], "?:"))
+	}
+	var out []string
+	depth, inClass, start := 0, false, 0
+	for i := 0; i < len(m); i++ {
+		switch c := m[i]; {
+		case c == '\\':
+			i++
+		case inClass:
+			inClass = c != ']'
+		case c == '[':
+			inClass = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == '|' && depth == 0:
+			out = append(out, trimAnchors(m[start:i]))
+			start = i + 1
+		}
+	}
+	return append(out, trimAnchors(m[start:]))
+}
+
+// trimAnchors removes a leading ^ and a trailing unescaped $.
+func trimAnchors(s string) string {
+	s = strings.TrimPrefix(s, "^")
+	if strings.HasSuffix(s, "$") && !strings.HasSuffix(s, `\$`) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// isWholeGroup reports whether s is one parenthesised group from its first
+// to its last character.
+func isWholeGroup(s string) bool {
+	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
+		return false
+	}
+	depth, inClass := 0, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\':
+			i++
+		case inClass:
+			inClass = c != ']'
+		case c == '[':
+			inClass = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 && i != len(s)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }
 
 // mcpAlternatives are, per agent, the alternatives of the installed matchers
@@ -169,4 +267,16 @@ func (c hookCoverage) missesMCP(agent string) bool {
 	return slices.ContainsFunc(c.missing, func(alternative string) bool {
 		return slices.Contains(mcpAlternatives[agent], alternative)
 	})
+}
+
+// unverifiedMCP returns the MCP alternatives whose coverage the matcher
+// neither establishes nor shows a gap in.
+func (c hookCoverage) unverifiedMCP(agent string) []string {
+	var out []string
+	for _, alternative := range c.unverified {
+		if slices.Contains(mcpAlternatives[agent], alternative) {
+			out = append(out, alternative)
+		}
+	}
+	return out
 }

@@ -142,3 +142,20 @@ func TestIngestBlankTurnKeyFlagIsUnusable(t *testing.T) {
 		}
 	}
 }
+
+// doctor names where the MCP policy comes from; the safe fallback after an
+// invalid mcp object, which asks for every MCP call, warns.
+func TestDoctorReportsMCPPolicySource(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	for source, want := range map[string]string{
+		"built-in default": "[OK]   MCP policy: built-in default; every MCP call is evaluated",
+		"user config":      "[OK]   MCP policy: user config",
+		"safe fallback after invalid user config": "[WARN] MCP policy: safe fallback after invalid user config; every MCP call asks",
+	} {
+		cfg := doctorConfig(t)
+		cfg.Sources["mcp"] = source
+		if out, _ := doctorRun(t, &Runner{}, cfg, dir, home, true); !strings.Contains(out, want) {
+			t.Errorf("source %q: want %q:\n%s", source, want, out)
+		}
+	}
+}

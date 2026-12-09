@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,12 +89,12 @@ func TestInitDedupKeepsUnrestrictedHandler(t *testing.T) {
 }
 
 // Handlers that differ only in what init rewrites (the command and the
-// PreToolUse timeout) are duplicates: one remains.
+// PreToolUse timeout below its minimum) are duplicates: one remains.
 func TestInitDedupRemovesEquivalentHandlers(t *testing.T) {
 	const shipped = "Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob"
 	original := `{"hooks":{"PreToolUse":[` +
 		`{"matcher":"` + shipped + `","hooks":[{"type":"command","command":"/old/jev-guard","timeout":5}]},` +
-		`{"matcher":"` + managedMatchers["claude"]["PreToolUse"] + `","hooks":[{"type":"command","command":"/bin/jev-guard","args":[],"timeout":30,"onFailure":"block"}]}` +
+		`{"matcher":"` + managedMatchers["claude"]["PreToolUse"] + `","hooks":[{"type":"command","command":"/bin/jev-guard","args":[],"timeout":20,"onFailure":"block"}]}` +
 		`]}}`
 	path := tempHooks(t, original)
 	if _, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil {
@@ -102,6 +103,47 @@ func TestInitDedupRemovesEquivalentHandlers(t *testing.T) {
 	data := readHooks(t, path)
 	if got := managedHandlers(t, data, "claude", "PreToolUse"); len(got) != 1 {
 		t.Fatalf("want one handler, got %d:\n%s", len(got), data)
+	}
+}
+
+// A handler whose explicit timeout init keeps (at or above the minimum) is
+// not a duplicate of one with a different timeout: both remain. Handlers
+// whose timeouts become equal after the upgrade are still duplicates.
+func TestInitDedupKeepsDifferentEffectiveTimeouts(t *testing.T) {
+	const shipped = "Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob"
+	canonical := managedMatchers["claude"]["PreToolUse"]
+	for _, tc := range []struct {
+		name, legacyTimeout, currentTimeout string
+		want                                int
+	}{
+		{"explicit 180 kept beside 20", `,"timeout":180`, `,"timeout":20`, 2},
+		{"both raised to the minimum", `,"timeout":5`, `,"timeout":20`, 1},
+		{"equal explicit timeouts", `,"timeout":180`, `,"timeout":180`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tempHooks(t, `{"hooks":{"PreToolUse":[`+
+				`{"matcher":"`+shipped+`","hooks":[{"type":"command","command":"/old/jev-guard"`+tc.legacyTimeout+`}]},`+
+				`{"matcher":"`+canonical+`","hooks":[{"type":"command","command":"/bin/jev-guard","args":[],"onFailure":"block"`+tc.currentTimeout+`}]}]}}`)
+			if _, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil {
+				t.Fatal(err)
+			}
+			data := readHooks(t, path)
+			got := managedHandlers(t, data, "claude", "PreToolUse")
+			if len(got) != tc.want {
+				t.Fatalf("want %d handlers, got %d:\n%s", tc.want, len(got), data)
+			}
+			for _, h := range got {
+				if h.matcher != canonical {
+					t.Errorf("handler left under matcher %q", h.matcher)
+				}
+			}
+			if tc.want == 2 && !strings.Contains(string(data), `"timeout": 180`) {
+				t.Fatalf("explicit timeout lost:\n%s", data)
+			}
+			if changed, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil || changed {
+				t.Fatalf("repeat: changed=%v err=%v", changed, err)
+			}
+		})
 	}
 }
 
@@ -146,20 +188,29 @@ func TestInitMixedCodexHandlerSharedFields(t *testing.T) {
 	}
 }
 
-// A matcher that selects one sample MCP name is not taken as covering MCP
-// calls: init and doctor check several different server and tool names, and
-// a list of literal names never covers the family.
-func TestInitAndDoctorProbeSeveralMCPNames(t *testing.T) {
+// MCP family coverage is structural. A matcher covers the MCP family only
+// when it has the family pattern init writes as a top-level alternative, or
+// selects every tool. A matcher that skips a sample name valid for the
+// client misses MCP calls; one that selects every sample but is not of
+// either form is reported as unverified.
+func TestInitAndDoctorMCPFamilyCoverage(t *testing.T) {
 	const builtins = "Bash|exec_command|apply_patch|view_file|read_file|list_dir"
+	const missing, unverified, covered = "missing", "unverified", "covered"
 	for _, tc := range []struct {
-		name, matcher string
-		warn          bool
+		name, matcher, want string
 	}{
-		{"regex with one literal MCP tool", "^(" + builtins + "|mcp__server__tool)$", true},
-		{"exact list with one literal MCP tool", builtins + "|mcp__server__tool", true},
-		{"exact list with several literal MCP tools", builtins + "|mcp__server__tool|mcp__github__create_issue", true},
-		{"server names without dashes or digits", "^(" + builtins + "|mcp__[a-z_]+__.*)$", true},
-		{"any MCP name", "^(" + builtins + "|mcp__.+)$", false},
+		{"regex with one literal MCP tool", "^(" + builtins + "|mcp__server__tool)$", missing},
+		{"exact list with one literal MCP tool", builtins + "|mcp__server__tool", missing},
+		{"exact list with several literal MCP tools", builtins + "|mcp__server__tool|mcp__github__create_issue", missing},
+		{"server names without digits", "^(" + builtins + "|mcp__[a-z_]+__.*)$", missing},
+		{"lowercase tool names only", "^(" + builtins + "|mcp__[A-Za-z0-9_-]+__[a-z0-9_-]+)$", missing},
+		{"Codex sanitized names, no dashes", "^(" + builtins + "|mcp__[A-Za-z0-9_]+)$", unverified},
+		{"any MCP name, other pattern", "^(" + builtins + "|mcp__.+)$", unverified},
+		{"canonical pattern", "^(" + builtins + "|mcp__.*)$", covered},
+		{"canonical pattern, unanchored list", builtins + "|mcp__.*", covered},
+		{"canonical pattern, anchored alternatives", "^Bash$|^exec_command$|^apply_patch$|^view_file$|^read_file$|^list_dir$|^mcp__.*$", covered},
+		{"universal regex", ".*", covered},
+		{"star", "*", covered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, runInit := t.TempDir(), jevGuardInit(t)
@@ -167,19 +218,44 @@ func TestInitAndDoctorProbeSeveralMCPNames(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
-			settings := `{"hooks":{"PreToolUse":[{"matcher":"` + tc.matcher + `","hooks":[{"type":"command","command":"EXE --codex-hook","timeout":20,"onFailure":"block"}]}]}}`
+			settings := `{"hooks":{"PreToolUse":[{"matcher":"` + strings.ReplaceAll(tc.matcher, `\`, `\\`) + `","hooks":[{"type":"command","command":"EXE --codex-hook","timeout":20,"onFailure":"block"}]}]}}`
 			if err := os.WriteFile(path, []byte(strings.ReplaceAll(settings, "EXE", "jev-guard")), 0600); err != nil {
 				t.Fatal(err)
 			}
 			out := runInit(project, "--agent", "codex")
-			if got := strings.Contains(out, "left it unchanged") && strings.Contains(out, "mcp__.*"); got != tc.warn {
-				t.Errorf("init notice about mcp__.* = %v, want %v:\n%s", got, tc.warn, out)
-			}
 			doctor := doctorWithScopes(t, "codex", settings, "")
-			if got := strings.Contains(doctor, "it does not cover MCP calls"); got != tc.warn {
-				t.Errorf("doctor MCP warning = %v, want %v:\n%s", got, tc.warn, doctor)
+			initMissing := strings.Contains(out, "also selects") && strings.Contains(out, "mcp__.*")
+			initUnverified := strings.Contains(out, "cannot establish") && strings.Contains(out, "mcp__.*")
+			doctorMissing := strings.Contains(doctor, "it does not cover MCP calls")
+			doctorUnverified := strings.Contains(doctor, "its MCP coverage is unverified")
+			if initMissing != (tc.want == missing) || doctorMissing != (tc.want == missing) {
+				t.Errorf("missing: init=%v doctor=%v, want %v:\n%s\n%s", initMissing, doctorMissing, tc.want == missing, out, doctor)
+			}
+			if initUnverified != (tc.want == unverified) || doctorUnverified != (tc.want == unverified) {
+				t.Errorf("unverified: init=%v doctor=%v, want %v:\n%s\n%s", initUnverified, doctorUnverified, tc.want == unverified, out, doctor)
+			}
+			if tc.want == covered && (strings.Contains(out, "left it unchanged") || strings.Contains(doctor, "set up by hand")) {
+				t.Errorf("covered matcher reported:\n%s\n%s", out, doctor)
 			}
 		})
+	}
+}
+
+// Antigravity's MCP alternatives are checked the same way: the canonical
+// mcp_.* alternative covers the family, a narrower pattern that selects every
+// sample is unverified.
+func TestMatcherCoverageAntigravityMCPFamily(t *testing.T) {
+	const rest = "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file|search_web|call_mcp_tool|list_resources"
+	if c := matcherCoverage("antigravity", "PreToolUse", "^("+rest+"|mcp_.*)$"); !c.complete() {
+		t.Fatalf("canonical: %+v", c)
+	}
+	c := matcherCoverage("antigravity", "PreToolUse", "^("+rest+"|mcp_.+)$")
+	if len(c.missing) != 0 || !slices.Contains(c.unverified, "mcp_.*") {
+		t.Fatalf("narrower pattern: %+v", c)
+	}
+	c = matcherCoverage("antigravity", "PreToolUse", "^("+rest+"|mcp_[a-z]+)$")
+	if !slices.Contains(c.missing, "mcp_.*") || !c.missesMCP("antigravity") {
+		t.Fatalf("lowercase pattern: %+v", c)
 	}
 }
 
