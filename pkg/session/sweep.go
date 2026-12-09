@@ -318,8 +318,8 @@ func sweepFrom(start int) (visited, next int) {
 	for name, age := range ages {
 		switch {
 		case strings.HasSuffix(name, ".json") && age > staleAge:
-			// The modification time bounds UpdatedAt from above; the
-			// recorded UpdatedAt is checked under the lock.
+			// The modification time bounds the recorded activity from above; it
+			// recorded activity is checked under the lock.
 			candidates[name] = true
 		case strings.HasSuffix(name, ".json.lock") && age > lockIdle:
 			// A session file outside the window is found under the lock.
@@ -585,8 +585,8 @@ func removeIfOlder(path string, age time.Duration, step func() bool) bool {
 }
 
 // reapStaleSessionFile removes the session file at path, called under its
-// lock, when both its modification time and its recorded UpdatedAt are older
-// than age. It charges step before each filesystem call, including each read.
+// lock, when both its modification time and its last recorded activity
+// (UpdatedAt or a later taint time) are older than age. It charges step before each filesystem call, including each read.
 // It fails closed: a file that is unreadable, undecodable, larger than
 // sweepMaxSessionFile, or not fully read within the budget is kept (the gate
 // fails closed on an unreadable file and status reports it). It reads once,
@@ -615,7 +615,7 @@ func reapStaleSessionFile(path string, age time.Duration, step func() bool) bool
 		return false
 	}
 	state, err := decodeSession(data)
-	if err != nil || state.UpdatedAt.IsZero() || time.Since(state.UpdatedAt) <= age || !step() {
+	if err != nil || state.lastActivity().IsZero() || time.Since(state.lastActivity()) <= age || !step() {
 		return false
 	}
 	err = sweepRemove(path)

@@ -41,6 +41,11 @@ func TestIsEgressCall(t *testing.T) {
 		{"read_url_content", &harness.NormalizedToolCall{ToolName: "read_url_content"}, true},
 		{"mixed-case MCP tool without arguments", &harness.NormalizedToolCall{ToolName: "MCP__Server__Tool"}, true},
 		{"single underscore", &harness.NormalizedToolCall{ToolName: "mcp_search"}, false},
+		{"antigravity eager MCP name without MCP fields", &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, ToolName: "mcp_probe_search"}, true},
+		{"antigravity lazy MCP call without MCP fields", &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, ToolName: "Call_MCP_Tool"}, true},
+		{"antigravity resource read without MCP fields", &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, ToolName: "read_resource"}, true},
+		{"antigravity search_web", &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, ToolName: "search_web"}, true},
+		{"antigravity view_file", &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, ToolName: "view_file", TargetPath: "notes.txt"}, false},
 		{"embedded MCP prefix", &harness.NormalizedToolCall{ToolName: "my_mcp__tool"}, false},
 		{"bare MCP name", &harness.NormalizedToolCall{ToolName: "mcp"}, false},
 

@@ -10,7 +10,7 @@ import (
 // outboundTools are tool names whose only purpose is a network request. Their
 // arguments (URL, query string, prompt) can carry data off the machine.
 var outboundTools = map[string]bool{
-	"webfetch": true, "websearch": true, "read_url_content": true,
+	"webfetch": true, "websearch": true, "read_url_content": true, "search_web": true,
 }
 
 // IsOutboundTool reports whether a tool's only purpose is a network request, so
@@ -55,7 +55,10 @@ func IsEgressCall(call *harness.NormalizedToolCall) bool {
 		return false
 	}
 	// MCP servers may forward any argument off the machine, in every harness.
-	if IsOutboundTool(call.ToolName) || call.MCP != nil || harness.IsMCPTool(call.ToolName) {
+	// An Antigravity MCP call counts by its tool name even when its MCP
+	// fields could not be normalized.
+	if IsOutboundTool(call.ToolName) || call.MCP != nil || harness.IsMCPTool(call.ToolName) ||
+		(call.Harness == harness.HarnessAntigravity && harness.IsAntigravityMCPTool(call.ToolName)) {
 		return true
 	}
 	target := strings.ToLower(strings.TrimSpace(call.TargetPath))
