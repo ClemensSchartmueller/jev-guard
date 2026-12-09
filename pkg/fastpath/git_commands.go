@@ -1,7 +1,6 @@
 package fastpath
 
 import (
-	"regexp"
 	"strings"
 )
 
@@ -30,13 +29,19 @@ var gitDiffValues = []valueOption{
 	{name: "--color", kind: valueEnum, enum: []string{"never", "auto", "always"}, forms: formEquals},
 }
 
-// gitSortKey is a git for-each-ref field name, optionally reversed with "-". Keys with a
-// modifier such as version:refname, or a "*" dereference, are not accepted.
-var gitSortKey = regexp.MustCompile(`^-?[a-z][a-z0-9-]*$`)
+// gitTagSortKeys are plain metadata sort keys, each optionally reversed with "-". Other
+// for-each-ref fields are not accepted: "signature" runs the configured signature verifier,
+// and future fields may have side effects. Modifiers such as version:refname and "*"
+// dereferences are not accepted either.
+var gitTagSortKeys = map[string]bool{
+	"refname": true, "creatordate": true, "taggerdate": true, "authordate": true,
+	"committerdate": true, "objectname": true, "objecttype": true, "objectsize": true,
+	"subject": true, "tag": true,
+}
 
 func gitTagSortOption(word string) bool {
 	key, ok := strings.CutPrefix(word, "--sort=")
-	return ok && gitSortKey.MatchString(key)
+	return ok && gitTagSortKeys[strings.TrimPrefix(key, "-")]
 }
 
 // gitTagArguments admits a single tag pattern operand, and only after -l or --list: git tag

@@ -128,7 +128,7 @@ func TestGitTagOnlyLists(t *testing.T) {
 	), prefixed("git tag",
 		"v1.0", "v1.0 HEAD", "-n 5", "-n5 v1.0", "--sort=refname v1.0", "v1.0 -l", "-l v1.0 v2.0", "-l 'v1.*'", "-l v1.*",
 		"-a v1.0", "-d v1.0", "-f v1.0", "-m x v1.0", "-s v1.0", "-F notes.txt v1.0", "--sort refname", "--sort=",
-		"--sort=version:refname", "--sort=*refname", "--sort=--x", "--sort=a,b", "--contains HEAD", "--points-at HEAD",
+		"--sort=version:refname", "--sort=*refname", "--sort=signature", "--sort=-signature", "-l --sort=signature", "--sort=contents", "--sort=-", "--sort=--x", "--sort=a,b", "--contains HEAD", "--points-at HEAD",
 		"--format=x", "--column", "-l -- v1", "-l,v1.0,v2.0", "-ln", "-n-1",
 	))
 }
