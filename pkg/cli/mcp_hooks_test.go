@@ -329,27 +329,41 @@ func TestHooksDocExamplesMatchInit(t *testing.T) {
 			}
 		}
 	}
+	const exe = "/opt/bin/jev-guard"
 	for _, agent := range initAgents {
 		path := filepath.Join(t.TempDir(), "hooks.json")
-		if _, err := installAgentHooks(path, agent, "/opt/bin/jev-guard"); err != nil {
+		if _, err := installAgentHooks(path, agent, exe); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		written := strings.NewReplacer(
-			"& '/opt/bin/jev-guard'", "jev-guard", // Codex on Windows
-			`\"/opt/bin/jev-guard\"`, "jev-guard", // Antigravity on Windows
-			"'/opt/bin/jev-guard'", "jev-guard",
-			"/opt/bin/jev-guard", "jev-guard",
-		).Replace(string(data))
 		var got interface{}
-		if err := json.Unmarshal([]byte(written), &got); err != nil {
+		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatal(err)
 		}
+		normalizeHookExampleCommands(got, exe)
 		if !reflect.DeepEqual(got, examples[agent]) {
-			t.Errorf("%s: docs/hooks.md example differs from what init writes:\n%s", agent, written)
+			t.Errorf("%s: docs/hooks.md example differs from what init writes:\n%s", agent, data)
+		}
+	}
+}
+
+func normalizeHookExampleCommands(obj interface{}, exe string) {
+	switch obj := obj.(type) {
+	case map[string]interface{}:
+		if command, ok := obj["command"].(string); ok {
+			if path, args, parsed := parseManagedShellCommand(command); parsed && path == exe {
+				obj["command"] = strings.Join(append([]string{"jev-guard"}, args...), " ")
+			}
+		}
+		for _, value := range obj {
+			normalizeHookExampleCommands(value, exe)
+		}
+	case []interface{}:
+		for _, value := range obj {
+			normalizeHookExampleCommands(value, exe)
 		}
 	}
 }

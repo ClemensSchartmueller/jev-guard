@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -392,6 +393,11 @@ func readDirNames(dir string, limit int) ([]string, error) {
 // exists reports whether name is an entry of any directory, within the probe budget. A
 // lookup that fails for any reason other than a missing entry is not ok.
 func (c *mcpAllowCheck) exists(name string) (exists, ok bool) {
+	// The scanner also emits the base word. On Windows a trailing colon is
+	// stream syntax and cannot be a separate directory entry.
+	if runtime.GOOS == "windows" && strings.HasSuffix(name, ":") {
+		return false, true
+	}
 	if exists, seen := c.entries[name]; seen {
 		return exists, true
 	}

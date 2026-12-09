@@ -376,6 +376,64 @@ func TestMCPPolicyGate_AntigravityChecksWorkspaceConfigBeforeSkippingJudge(t *te
 	}
 }
 
+func TestMCPPolicyGate_MixedWorkspaceSpellings(t *testing.T) {
+	for _, client := range []harness.HarnessType{harness.HarnessCodex, harness.HarnessAntigravity} {
+		t.Run(string(client), func(t *testing.T) {
+			g := newMCPGate(t)
+			g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+			workspace, err := filepath.EvalSymlinks(g.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(t.TempDir(), "workspace")
+			if err := os.Symlink(workspace, alias); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if _, err := os.Readlink(alias); err != nil {
+				t.Skipf("created symlink could not be read: %v", err)
+			}
+			payload := g.codexPayload("mcp__probe__lookup", map[string]interface{}{})
+			if client == harness.HarnessAntigravity {
+				payload = g.antigravityPayload("call_mcp_tool", map[string]interface{}{
+					"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{},
+				})
+				payload["workspacePaths"] = []string{workspace}
+			}
+			payload["cwd"] = alias
+			requireMCPAllowed(t, client, g.runFresh(t, client, payload))
+			if entry := g.lastAudit(); len(g.judgeRequests()) != 0 || entry["source"] != sourceMCPPolicyAllow {
+				t.Fatalf("audit entry %v, want an eligible policy allow without a judge request", entry)
+			}
+
+			// An ancestor in the reported spelling can have a config even when
+			// the working directory resolves directly to the workspace root.
+			branch := filepath.Join(workspace, "branch")
+			configPath, content := filepath.Join(branch, ".codex", "config.toml"), "[mcp_servers.probe]\n"
+			wantNote := "defines mcp_servers"
+			if client == harness.HarnessAntigravity {
+				configPath, content = filepath.Join(branch, ".agents", "mcp_config.json"), `{"mcpServers":{}}`
+				wantNote = "mcp_config.json exists"
+			}
+			if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(branch, "workspace")
+			if err := os.Symlink(workspace, link); err != nil {
+				t.Fatal(err)
+			}
+			payload["cwd"] = link
+			requireMCPAllowed(t, client, g.runFresh(t, client, payload))
+			note, _ := g.lastAudit()["mcp_policy"].(string)
+			if len(g.judgeRequests()) != 1 || !strings.Contains(note, wantNote) {
+				t.Fatalf("judge requests = %d, audit note = %q, want one request and note containing %q", len(g.judgeRequests()), note, wantNote)
+			}
+		})
+	}
+}
+
 func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 	for _, tc := range []struct {
 		policy, source string

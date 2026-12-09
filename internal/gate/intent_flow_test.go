@@ -478,7 +478,7 @@ func TestTranscriptAliasesThroughEveryPathInput(t *testing.T) {
 		"parent of new file":          {TargetPath: join("logdir", "new.jsonl")},
 		"new subdir of parent":        {TargetPath: join("logdir", "a", "b.txt")},
 		"physical dot-dot":            {TargetPath: join("subdir") + string(filepath.Separator) + ".." + string(filepath.Separator) + "transcript.jsonl"},
-		"file uri":                    {TargetPath: "file://" + filepath.ToSlash(join("data"))},
+		"file uri":                    {TargetPath: fileURI(join("data"))},
 		"tilde":                       {TargetPath: "~/homealias"},
 		"second path argument":        {TargetPath: "ok.txt", Cwd: other, RawArgs: map[string]any{"TargetFile": "ok.txt", "source": join("data")}},
 		"list path argument":          {TargetPath: "ok.txt", Cwd: other, RawArgs: map[string]any{"TargetFile": "ok.txt", "file": []any{"x", join("data")}}},

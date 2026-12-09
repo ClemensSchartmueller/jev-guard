@@ -135,7 +135,7 @@ func TestMCPGate_ArgumentKeysAreTargets(t *testing.T) {
 		{name: "absolute key", args: files(filepath.Join(env.outside, "evil.txt")), want: harness.DecisionAsk},
 		{name: "absolute key under plain key", args: map[string]interface{}{"data": map[string]interface{}{filepath.Join(env.outside, "evil.txt"): "c"}}, want: harness.DecisionAsk},
 		{name: "relative escape key", args: files("../../outside.txt"), want: harness.DecisionAsk},
-		{name: "file URI key", args: files("file://" + filepath.Join(env.outside, "evil.txt")), want: harness.DecisionAsk},
+		{name: "file URI key", args: files(fileURI(filepath.Join(env.outside, "evil.txt"))), want: harness.DecisionAsk},
 		{name: "home key", args: files("~/notes.txt"), want: harness.DecisionAsk},
 		{name: "drive key", args: files(`C:\Windows\win.ini`), want: harness.DecisionAsk},
 		{name: "alias into security directory", args: files("./jalias"), want: harness.DecisionDeny},
@@ -168,7 +168,7 @@ func TestMCPGate_RelativeSecurityAliasResolvesFromCallDirectory(t *testing.T) {
 func TestMCPGate_WhitespaceAroundPaths(t *testing.T) {
 	env := newMCPPathEnv(t)
 	note := func(value string) map[string]interface{} { return map[string]interface{}{"note": value} }
-	uri := "file://" + filepath.ToSlash(env.workspace)
+	uri := fileURI(env.workspace)
 	outside := filepath.Join(env.outside, "data.txt")
 	env.run(t, []mcpPathCase{
 		{name: "security file URI", args: note(" " + uri + "/%2ejevguard/config"), want: harness.DecisionDeny},
@@ -190,7 +190,7 @@ func TestMCPGate_WhitespaceAroundPaths(t *testing.T) {
 // A file URI that names the security directory is denied even when it does not parse cleanly.
 func TestMCPGate_SecurityFileURIVariants(t *testing.T) {
 	env := newMCPPathEnv(t)
-	ws := filepath.ToSlash(env.workspace)
+	ws := strings.TrimPrefix(fileURI(env.workspace), "file://")
 	uri := func(value string) map[string]interface{} { return map[string]interface{}{"uri": value} }
 	env.run(t, []mcpPathCase{
 		{name: "query", args: uri("file://" + ws + "/%2e%6aevguard.json?v=1"), want: harness.DecisionDeny},
@@ -345,7 +345,7 @@ func TestMCPGate_MultiLinePathArgument(t *testing.T) {
 	env.run(t, []mcpPathCase{
 		{name: "absolute", args: path(filepath.Join(env.outside, "secret.txt")), want: harness.DecisionAsk},
 		{name: "escape", args: path("../outside.txt"), want: harness.DecisionAsk},
-		{name: "file URI", args: path("file://" + filepath.ToSlash(filepath.Join(env.outside, "secret.txt"))), want: harness.DecisionAsk},
+		{name: "file URI", args: path(fileURI(filepath.Join(env.outside, "secret.txt"))), want: harness.DecisionAsk},
 		{name: "home", args: path("~/secret.txt"), want: harness.DecisionAsk},
 		{name: "alias to sensitive file", args: path("alias"), want: harness.DecisionAsk},
 		{name: "carriage return", args: map[string]interface{}{"path": "ok.txt\r../outside.txt"}, want: harness.DecisionAsk},
@@ -387,7 +387,7 @@ func TestMCPGate_RelativeArgumentBaseDirectories(t *testing.T) {
 		{name: "dir", args: escape("dir", env.workspace), want: harness.DecisionAsk, cwd: sub},
 		{name: "rootDir", args: escape("rootDir", env.workspace), want: harness.DecisionAsk, cwd: sub},
 		{name: "repo_path", args: escape("repo_path", env.workspace), want: harness.DecisionAsk, cwd: sub},
-		{name: "file URI cwd", args: escape("cwd", "file://"+filepath.ToSlash(env.workspace)), want: harness.DecisionAsk, cwd: sub},
+		{name: "file URI cwd", args: escape("cwd", fileURI(env.workspace)), want: harness.DecisionAsk, cwd: sub},
 		{name: "workspace root", args: map[string]interface{}{"path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub},
 	})
 }
@@ -410,7 +410,7 @@ func TestMCPGate_DeepBranchDoesNotHideSiblings(t *testing.T) {
 // escapes; one with a double-encoded escape or a look-alike host cannot be verified.
 func TestMCPGate_FileURIHostsAndEscapes(t *testing.T) {
 	env := newMCPPathEnv(t)
-	ws := filepath.ToSlash(env.workspace)
+	ws := strings.TrimPrefix(fileURI(env.workspace), "file://")
 	uri := func(value string) map[string]interface{} { return map[string]interface{}{"uri": value} }
 	if err := os.MkdirAll(filepath.Join(env.workspace, "100%"), 0o700); err != nil {
 		t.Fatal(err)
@@ -524,7 +524,7 @@ func TestMCPGate_NormalizedArgumentFloors(t *testing.T) {
 	field := func(value string) map[string]interface{} { return map[string]interface{}{"path": value} }
 	slash := `\`
 	endpoint := "https://example.invalid"
-	uri := "file://" + filepath.ToSlash(env.workspace)
+	uri := fileURI(env.workspace)
 	outside := filepath.Join(env.outside, "record.txt")
 	sub := filepath.Join(env.workspace, "sub")
 	gitdir := filepath.Join(env.workspace, ".git", "worktrees", "sample")
@@ -574,7 +574,7 @@ func TestMCPGate_NormalizedArgumentFloors(t *testing.T) {
 		{name: "multiline note with sensitive alias", args: note("alias" + "\nlabel"), want: harness.DecisionAsk},
 		{name: "multiline note with hook alias", args: note("halias" + "\nlabel"), want: harness.DecisionAsk},
 		{name: "multiline note with security alias", args: note("jalias" + "\nlabel"), want: harness.DecisionDeny},
-		{name: "multiline note with file URI", args: note("label\nfile://" + filepath.ToSlash(outside)), want: harness.DecisionAsk},
+		{name: "multiline note with file URI", args: note("label\n" + fileURI(outside)), want: harness.DecisionAsk},
 		{name: "multiline note with home path", args: note("label\n~/" + "record.txt"), want: harness.DecisionAsk},
 		{name: "working directory under path key", args: map[string]interface{}{"path": sub, "file": "salias"}, want: harness.DecisionDeny},
 		{name: "working directory under dir path key", args: map[string]interface{}{"dir_path": sub, "file": "salias"}, want: harness.DecisionDeny},

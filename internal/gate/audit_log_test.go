@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -18,7 +19,7 @@ import (
 // entry point with the audit log at logPath, and returns stderr.
 func runGateAudited(t *testing.T, logPath string) string {
 	t.Helper()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
