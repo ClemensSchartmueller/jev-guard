@@ -323,10 +323,9 @@ func (e *Evaluation) sensitiveCommandSegments(command string) (segments [][]stri
 			continue
 		}
 		readings = append(readings, words)
-		// A reading without control operators is one segment: the whole command.
-		if read := shell.CommandSegments(words); len(read) > 1 || len(read) == 1 && len(read[0]) < len(words) {
-			segments = append(segments, read...)
-		}
+		// Keep single-segment readings too: a reading may drop grouping characters
+		// that the whole-command check still sees.
+		segments = append(segments, shell.CommandSegments(words)...)
 	}
 	return segments
 }

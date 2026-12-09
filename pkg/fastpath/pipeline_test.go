@@ -163,6 +163,7 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	}
 	for _, command := range []string{
 		"cat config|wc -l", "cat notes.txt|cat config", "cat config|wc -l; true",
+		"cat ('config')", `cat ("config")`, "cat (config)", "Set-Content ('config') data",
 	} {
 		call := shellCall(ws, command)
 		call.Cwd = gitDir
@@ -181,6 +182,8 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 		"cat git/config|wc -l", "cat notes.txt|" + read,
 		pipeline + "; true", "true && " + pipeline, "true || " + pipeline, pipeline + "\n",
 		"(" + pipeline + ")", "true;" + read + ";true",
+		"cat ('git/credentials')", `cat ("git/credentials")`, "cat (git/credentials)",
+		"Set-Content ('git/credentials') token",
 	} {
 		call := shellCall(ws, command)
 		call.Cwd = xdg

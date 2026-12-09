@@ -102,6 +102,15 @@ func TestRunGate_TrustedShellQuotesMustSpanWholeArguments(t *testing.T) {
 	} {
 		g.requireJudged("whole-argument", producer+stage)
 	}
+	// A quoted word starting with a dash is an option for POSIX programs but a
+	// positional argument for PowerShell cmdlets.
+	for _, command := range []string{
+		`cat "-n" -eA Ignore`, `cat '-n' -en utf8`, `cat "--number" -en utf8`, `cat "-n" -s x`,
+		`grep "-i" ordinary notes.txt`,
+	} {
+		g.requireJudged("quoted-dash", command)
+		g.requireJudged("quoted-dash", command+counter)
+	}
 	for _, argument := range []string{
 		`"notes.txt"ordinary`, `"src/part"../notes.txt`, `"notes.txt"@label`,
 	} {

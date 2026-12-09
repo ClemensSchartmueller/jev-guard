@@ -1070,7 +1070,8 @@ func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
 // into one argument, while PowerShell ends a word that starts with a quote where the quote
 // closes and keeps the rest as another argument. A backslash next to a quote or before the
 // separating space, and a double quote inside single quotes, which cmd.exe reads as a quote,
-// count too. Callers have already deferred non-ASCII text, so the quotes and spaces that
+// count too, as does a quoted word starting with a dash: an option for POSIX programs but a
+// positional argument for PowerShell cmdlets. Callers have already deferred non-ASCII text, so the quotes and spaces that
 // PowerShell also reads in Unicode do not occur.
 func quoteJoinsText(text string) bool {
 	separated := func(i int) bool {
@@ -1087,7 +1088,7 @@ func quoteJoinsText(text string) bool {
 		}
 		span := text[i+1 : i+1+end]
 		i += end + 1
-		if strings.HasSuffix(span, "\\") || quote == '\'' && strings.ContainsRune(span, '"') || !separated(i+1) {
+		if strings.HasSuffix(span, "\\") || strings.HasPrefix(span, "-") || quote == '\'' && strings.ContainsRune(span, '"') || !separated(i+1) {
 			return true
 		}
 	}
