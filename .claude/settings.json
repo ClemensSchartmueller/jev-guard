@@ -8,7 +8,7 @@
             "type": "command"
           }
         ],
-        "matcher": "WebFetch|WebSearch|mcp__.*"
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$"
       }
     ],
     "PreToolUse": [
@@ -19,7 +19,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS"
+        "matcher": "^(Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS|mcp__.*)$"
       }
     ],
     "Stop": [
@@ -41,6 +41,17 @@
           }
         ],
         "matcher": ".*"
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "command": "jev-guard",
+            "type": "command"
+          }
+        ],
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$"
       }
     ]
   }
