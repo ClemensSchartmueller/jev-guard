@@ -551,9 +551,15 @@ func TestLoadSession_AbsentReturnsNilNil(t *testing.T) {
 // old remove-then-rename fallback was never reached. CI runs windows-latest.
 func TestSaveSession_ConcurrentSaveLoadNeverMissing(t *testing.T) {
 	setupTestJevguardDir(t)
-	// Runs with the production lockTimeout: readers share delete access and
-	// saves replace with POSIX semantics, so open readers never stretch a
-	// writer's lock hold with rename retries (#172).
+	// 10 writers each take the lock 10 times back to back, far above real hook
+	// concurrency. On a healthy windows-latest runner saves take about 1ms and
+	// never retry the rename (#172), but when the whole test suite starves the
+	// runner, every lock poll and hold slows 15-30x and some waits pass the 2s
+	// production timeout. The test checks that readers never see a missing
+	// file, not lock latency, so it allows more time.
+	oldTimeout := lockTimeout
+	lockTimeout = 10 * time.Second
+	t.Cleanup(func() { lockTimeout = oldTimeout })
 	if err := SaveSession(&SessionState{SessionID: "cc", Prompt: "init"}); err != nil {
 		t.Fatal(err)
 	}
