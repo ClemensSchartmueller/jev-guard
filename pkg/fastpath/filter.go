@@ -332,7 +332,7 @@ func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string,
 			}
 			candidate, ok := joinCwd(v, cwd)
 			if !ok {
-				return "The working directory drive for a rooted path is unknown", nil
+				return "", errUnknownWorkingDrive
 			}
 			if _, err := os.Lstat(candidate); err == nil {
 				candidates = append(candidates, v)
@@ -342,7 +342,7 @@ func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string,
 	for _, c := range candidates {
 		candidate, ok := joinCwd(c, cwd)
 		if !ok {
-			return "The working directory drive for a rooted path is unknown", nil
+			return "", errUnknownWorkingDrive
 		}
 		resolved, err := lookups.CanonicalizePath(candidate)
 		if errors.Is(err, boundary.ErrResolutionLimit) {
@@ -370,6 +370,11 @@ func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string,
 }
 
 // joinCwd resolves a path against the call's working directory.
+// errUnknownWorkingDrive fails closed like other resolution limits: the call is held
+// locally (boundary_limit) instead of being treated as a sensitive-file hit that user
+// intent could hand to the judge.
+var errUnknownWorkingDrive = fmt.Errorf("%w: the working directory drive for a rooted path is unknown", boundary.ErrResolutionLimit)
+
 func joinCwd(p, cwd string) (string, bool) {
 	if strings.TrimSpace(cwd) == "" {
 		cwd = ""
