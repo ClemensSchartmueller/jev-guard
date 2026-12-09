@@ -142,7 +142,7 @@ func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("got %d hook entries, want one", len(entries))
 	}
-	if got := entries[0].(map[string]interface{})["matcher"]; got != "Bash|exec_command|apply_patch|view_file|read_file|list_dir" {
+	if got := entries[0].(map[string]interface{})["matcher"]; got != "^(Bash|exec_command|apply_patch|view_file|read_file|list_dir|mcp__.*)$" {
 		t.Fatalf("matcher remains too narrow: %v", got)
 	}
 }
@@ -179,7 +179,7 @@ func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 		t.Fatal("other hook changed")
 	}
 	dedicated := entries[1].(map[string]interface{})
-	if dedicated["matcher"] != "Bash|exec_command|apply_patch|view_file|read_file|list_dir" {
+	if dedicated["matcher"] != "^(Bash|exec_command|apply_patch|view_file|read_file|list_dir|mcp__.*)$" {
 		t.Fatal("new jev-guard matcher is too narrow")
 	}
 	if exe, _ := handlerRuns(t, firstHandler(dedicated)); exe != command {
@@ -323,7 +323,7 @@ func TestInitCommandWarnsCodexGateIsOffAfterMigration(t *testing.T) {
 	if action != ActionHandled || code != 0 {
 		t.Fatalf("action=%v code=%d stderr=%q", action, code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "gate is off until you approve it in `/hooks`") {
+	if !strings.Contains(stdout.String(), "re-approve them in `/hooks`") {
 		t.Fatalf("expected a gate re-approval warning, got %q", stdout.String())
 	}
 }

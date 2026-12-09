@@ -25,9 +25,36 @@ const preToolUseTimeoutSeconds = 20
 
 var initAgents = []string{"claude", "codex", "antigravity"}
 
-// claudePostToolUseMatcher selects the Claude Code tools whose output is
-// untrusted external content.
-const claudePostToolUseMatcher = "WebFetch|WebSearch|mcp__.*"
+// managedMatchers are the tool matchers init writes, per agent and event.
+// Claude Code and Codex read a matcher with any character beyond letters,
+// digits, "_" and "|" as an unanchored regex, so "Write|mcp__.*" would also
+// match TodoWrite. Every matcher is anchored the same way so that the names in
+// it stay exact; Antigravity does not document anchoring, so it gets the same
+// form. Antigravity names MCP calls call_mcp_tool, list_resources,
+// read_resource and mcp_<server>_<tool>; Claude Code and Codex name them
+// mcp__<server>__<tool>.
+var managedMatchers = map[string]map[string]string{
+	"claude": {
+		"PreToolUse": anchorMatcher("Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS|mcp__.*"),
+		// The taint hooks mark the session after untrusted output (web, MCP)
+		// enters it; an MCP error result arrives as PostToolUseFailure.
+		"PostToolUse":        claudeTaintMatcher,
+		"PostToolUseFailure": claudeTaintMatcher,
+	},
+	"codex": {
+		"PreToolUse": anchorMatcher("Bash|exec_command|apply_patch|view_file|read_file|list_dir|mcp__.*"),
+	},
+	"antigravity": {
+		"PreToolUse":  anchorMatcher("run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file|search_web|call_mcp_tool|mcp_.*|list_resources"),
+		"PostToolUse": anchorMatcher("call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web"),
+	},
+}
+
+// claudeTaintMatcher selects the Claude Code tools whose output is untrusted
+// external content.
+var claudeTaintMatcher = anchorMatcher("WebFetch|WebSearch|mcp__.*")
+
+func anchorMatcher(alternatives string) string { return "^(" + alternatives + ")$" }
 
 func (r *Runner) handleInit(args []string) (Action, int) {
 	agent, scope := "", "project"
@@ -89,7 +116,7 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 	if agent == "" {
 		fmt.Fprintf(r.Stdout, "Detected agents: %s\n", strings.Join(selected, ", "))
 	}
-	failed := false
+	failed, codexChanged := false, false
 	for _, name := range selected {
 		path := initSettingsPath(name, scope, cwd, home)
 		if scope == "project" {
@@ -108,16 +135,18 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		status := "already configured"
 		if changed {
 			status = "configured"
+			codexChanged = codexChanged || name == "codex"
 		}
 		fmt.Fprintf(r.Stdout, "%s: %s (%s)\n", name, status, path)
+	}
+	if codexChanged {
+		// Codex runs a new or changed hook only after the user trusts it again.
+		fmt.Fprintln(r.Stdout, "Codex: init changed hooks.json. Codex does not run new or changed hooks until you re-approve them in `/hooks`, so the jev-guard gate can be off for Codex until then.")
 	}
 	if failed {
 		return ActionHandled, 1
 	}
 	fmt.Fprintln(r.Stdout, "Run `jev-guard config show` to check policy and API key status.")
-	if agent == "codex" || agent == "all" || containsAgent(selected, "codex") {
-		fmt.Fprintln(r.Stdout, "If init installed or updated the Codex gate, the gate is off until you approve it in `/hooks`. Review and approve any new or changed UserPromptSubmit and Stop hooks there too.")
-	}
 	return ActionHandled, 0
 }
 
@@ -188,15 +217,6 @@ func requireRealProjectDir(dir string) error {
 
 func initSettingsPath(agent, scope, cwd, home string) string {
 	return hookconfig.SettingsPath(agent, scope, cwd, home)
-}
-
-func containsAgent(agents []string, name string) bool {
-	for _, agent := range agents {
-		if agent == name {
-			return true
-		}
-	}
-	return false
 }
 
 // plainWindowsPath matches a drive path that every Windows shell reads as one
@@ -325,14 +345,24 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		}
 		changed = changed || c
 	}
-	if agent == "claude" {
-		// PostToolUse taints the session after untrusted output (web, MCP) enters it.
-		c, err := ensureHook(section, "PostToolUse", claudePostToolUseMatcher, hook.with(), nil)
-		if err != nil {
-			return false, err
+	switch agent {
+	case "claude":
+		for _, event := range taintEvents[agent] {
+			c, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(), nil)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || c
 		}
-		changed = changed || c
-	} else if agent == "antigravity" {
+	case "antigravity":
+		// The flag keeps any failure reply in Antigravity's protocol.
+		for _, event := range taintEvents[agent] {
+			c, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(AntigravityHookFlag), nil)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || c
+		}
 		// Antigravity's documented PreInvocation payload does not expose prompt text.
 		// Remove the older managed ingest hook instead of installing a hook that
 		// always fails validation, while preserving any unrelated user hooks.
@@ -343,24 +373,14 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		changed = changed || c
 	}
 	preToolUse := map[string]struct {
-		matcher, onFailure string
-		args               []string
+		onFailure string
+		args      []string
 	}{
-		"claude": {
-			matcher:   "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS",
-			onFailure: "block",
-		},
-		"codex": {
-			matcher:   "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
-			onFailure: "block",
-			args:      []string{CodexHookFlag},
-		},
-		"antigravity": {
-			matcher: "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
-			args:    []string{AntigravityHookFlag},
-		},
+		"claude":      {onFailure: "block"},
+		"codex":       {onFailure: "block", args: []string{CodexHookFlag}},
+		"antigravity": {args: []string{AntigravityHookFlag}},
 	}[agent]
-	c, err := ensureHook(section, "PreToolUse", preToolUse.matcher, hook.with(preToolUse.args...), func(hook map[string]interface{}) bool {
+	c, err := ensureHook(section, "PreToolUse", managedMatchers[agent]["PreToolUse"], hook.with(preToolUse.args...), func(hook map[string]interface{}) bool {
 		changed := setPreToolUseTimeout(hook)
 		if preToolUse.onFailure != "" && hook["onFailure"] != preToolUse.onFailure {
 			hook["onFailure"] = preToolUse.onFailure

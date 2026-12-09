@@ -35,6 +35,7 @@ type hookEntry struct {
 	shell          string // Claude Code's per-hook "shell" field
 	commandWindows string // Codex's Windows-only command override
 	execForm       bool   // exec form: command is the executable, started without a shell
+	matcher        string // the tool matcher of the group the handler is in
 }
 
 // hookShellFor returns the shell the harness runs the hook in, and the command

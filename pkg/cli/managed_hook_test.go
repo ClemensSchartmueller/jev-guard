@@ -23,18 +23,19 @@ func TestInstallClaudeHooksWritesExecForm(t *testing.T) {
 	}
 	// An empty argument list must be written as [], which selects exec form;
 	// null or a missing field would make Claude Code run the path in a shell.
-	if strings.Contains(string(data), "null") || strings.Count(string(data), `"args": []`) != 2 {
-		t.Fatalf("PreToolUse and PostToolUse need \"args\": []:\n%s", data)
+	if strings.Contains(string(data), "null") || strings.Count(string(data), `"args": []`) != 3 {
+		t.Fatalf("PreToolUse, PostToolUse and PostToolUseFailure need \"args\": []:\n%s", data)
 	}
 	var root map[string]map[string][]interface{}
 	if err := json.Unmarshal(data, &root); err != nil {
 		t.Fatal(err)
 	}
 	for event, want := range map[string][]interface{}{
-		"UserPromptSubmit": {"ingest"},
-		"Stop":             {"end-turn"},
-		"PreToolUse":       {},
-		"PostToolUse":      {},
+		"UserPromptSubmit":   {"ingest"},
+		"Stop":               {"end-turn"},
+		"PreToolUse":         {},
+		"PostToolUse":        {},
+		"PostToolUseFailure": {},
 	} {
 		entries := root["hooks"][event]
 		if len(entries) != 1 {

@@ -213,16 +213,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				if agent == "codex" && slices.ContainsFunc(entries, codexGateLacksFlag) {
 					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
 				}
+				reportStaleMatcher(report, "Hooks", agent, "PreToolUse", s.path, entries)
 			}
 		}
 		if registered {
 			reportIntentSource(report, cfg, agent, checked, home)
+			reportTaintHooks(report, cfg, agent, checked, home)
 		}
 		if !found {
 			report(doctorWarn, "Hooks (%s): no jev-guard PreToolUse entry in %s; run `jev-guard init --agent %s`", agent, strings.Join(checked, " or "), agent)
-		}
-		if agent == "claude" {
-			reportPostToolUse(report, cfg, checked, home)
 		}
 	}
 
@@ -232,25 +231,115 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	return 0
 }
 
-// reportPostToolUse checks the Claude Code PostToolUse hook that taints a
-// session after untrusted tool output. A missing hook only warns: the gate
-// still works, it just never sees a taint.
-func reportPostToolUse(report func(level, format string, a ...interface{}), cfg *config.Config, paths []string, home string) {
+// taintEvents are the post-tool events whose jev-guard hook taints a session
+// after untrusted tool output, per agent. Codex has none.
+var taintEvents = map[string][]string{
+	"claude":      {"PostToolUse", "PostToolUseFailure"},
+	"antigravity": {"PostToolUse"},
+}
+
+// reportTaintHooks checks the hooks that taint a session after untrusted tool
+// output. A missing or stale hook only warns: the gate still works, it just
+// misses some taints.
+func reportTaintHooks(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home string) {
+	events := taintEvents[agent]
+	if len(events) == 0 {
+		return
+	}
 	mode := cfg.EffectiveTaintMode()
 	if mode == config.TaintModeOff {
-		report(doctorOK, "Taint (claude): off (taint_mode or context awareness disabled)")
+		report(doctorOK, "Taint (%s): off (taint_mode or context awareness disabled)", agent)
 		return
 	}
-	if path, entry, ok := findManagedHook(paths, "claude", "PostToolUse", "gate"); ok {
-		if level, detail := checkHookLaunch("claude", entry, home); level != doctorOK {
-			report(level, "Taint (claude): PostToolUse registered in %s; %s", path, detail)
-			return
+	var registered []string
+	problem := false
+	for _, event := range events {
+		path, _, ok := findManagedHook(paths, agent, event, "gate")
+		if !ok {
+			consequence := "untrusted tool output never taints the session"
+			if event == "PostToolUseFailure" {
+				consequence = "error output from a failed web or MCP call does not taint the session"
+			}
+			report(doctorWarn, "Taint (%s): no jev-guard %s entry in %s, so %s (taint_mode %s); run `jev-guard init --agent %s`", agent, event, strings.Join(paths, " or "), consequence, mode, agent)
+			problem = true
+			continue
 		}
-		report(doctorOK, "Taint (claude): PostToolUse registered in %s; taint_mode %s", path, mode)
-		return
+		entries, _ := findHookEntries(path, agent, event, "gate")
+		if level, detail := checkHookLaunch(agent, entries[0], home); level != doctorOK {
+			report(level, "Taint (%s): %s registered in %s; %s", agent, event, path, detail)
+			problem = true
+		}
+		if reportStaleMatcher(report, "Taint", agent, event, path, entries) {
+			problem = true
+		}
+		registered = append(registered, event)
 	}
-	report(doctorWarn, "Taint (claude): no jev-guard PostToolUse entry in %s, so untrusted tool output never taints the session (taint_mode %s); run `jev-guard init --agent claude`", strings.Join(paths, " or "), mode)
+	if !problem {
+		report(doctorOK, "Taint (%s): %s registered; taint_mode %s", agent, strings.Join(registered, " and "), mode)
+	}
 }
+
+// mcpProbeNames are tool names a matcher must select to cover each agent's
+// MCP calls.
+var mcpProbeNames = map[string][]string{
+	"claude":      {"mcp__server__tool"},
+	"codex":       {"mcp__server__tool"},
+	"antigravity": {"call_mcp_tool", "list_resources", "read_resource", "mcp_server_tool"},
+}
+
+// reportStaleMatcher warns when a jev-guard hook for event sits under a
+// matcher other than the one init writes, and says when that matcher misses
+// MCP calls. It reports whether it warned.
+func reportStaleMatcher(report func(level, format string, a ...interface{}), label, agent, event, path string, entries []hookEntry) bool {
+	want := managedMatchers[agent][event]
+	for _, entry := range entries {
+		if entry.matcher == want {
+			continue
+		}
+		detail := ""
+		if !matcherCoversAll(entry.matcher, mcpProbeNames[agent]) {
+			detail = ", and it does not cover MCP calls"
+		}
+		reapprove := ""
+		if agent == "codex" {
+			reapprove = " and re-approve the hook in /hooks"
+		}
+		report(doctorWarn, "%s (%s): %s matcher in %s differs from the one this version installs%s; run `jev-guard init --agent %s`%s", label, agent, event, path, detail, agent, reapprove)
+		return true
+	}
+	return false
+}
+
+// matcherCoversAll reports whether a hook matcher selects every name. It reads
+// the matcher as Claude Code and Codex do: empty or "*" matches everything, a
+// plain list of names (letters, digits, "_", "|") matches those names exactly,
+// and anything else is an unanchored regular expression. An expression Go
+// cannot compile covers nothing.
+func matcherCoversAll(matcher string, names []string) bool {
+	if matcher == "" || matcher == "*" {
+		return true
+	}
+	if plainMatcherList.MatchString(matcher) {
+		for _, name := range names {
+			if !slices.Contains(strings.Split(matcher, "|"), name) {
+				return false
+			}
+		}
+		return true
+	}
+	re, err := regexp.Compile(matcher)
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		if !re.MatchString(name) {
+			return false
+		}
+	}
+	return true
+}
+
+var plainMatcherList = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
 
 // reportIntentSource says where an agent with a registered gate gets prompt intent.
 // Claude Code and Codex need the UserPromptSubmit and Stop hooks, which may live in
@@ -428,6 +517,7 @@ func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 				continue
 			}
 			found := hookEntry{execForm: execForm}
+			found.matcher, _ = item["matcher"].(string)
 			found.command, _ = obj["command"].(string)
 			if !execForm {
 				found.shell, _ = obj["shell"].(string)
