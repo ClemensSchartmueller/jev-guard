@@ -17,7 +17,7 @@ Contents:
 
 The default `PreToolUse` matchers cover the tools listed in the examples below. To gate selected MCP calls, add their exact `mcp__server__tool` names to the jev-guard `PreToolUse` matcher for your harness. The gate treats those calls as potential network egress, including calls to local servers. See [Egress policy](security-model.md#threat-injected-instructions-in-the-prompt).
 
-Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The gate gives itself 10 seconds and caps each hook payload at 8 MiB. Deadline, input, and recoverable evaluation failures return the harness's hold response.
+Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The gate gives itself 10 seconds and caps each hook payload at 8 MiB. Deadline, input, and recoverable evaluation failures return the harness's hold response. Post-tool events are not held; see [Semantic evaluation with TypeSafe AI](security-model.md#semantic-evaluation-with-typesafe-ai) for oversized post-tool payloads.
 
 - Claude Code blocks `PreToolUse` on exit code 2. With the installed `onFailure: "block"` setting, Claude Code 2.1.295 and later also blocks when a command hook fails to start, crashes, or times out. [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#exit-code-output)
 - Codex CLI 0.117.0 and later honor `PreToolUse` JSON `permissionDecision: "deny"` on stdout with exit code 0. Version 0.117.0 introduced `PreToolUse` for shell tools, but disabled hooks on Windows; Codex runs hooks on Windows only from 0.120.0 ([openai/codex#17268](https://github.com/openai/codex/pull/17268)), so on Windows the gate needs Codex 0.120.0 or later. `jev-guard` uses this response because older Codex releases on Windows lose exit code 2 under PowerShell. Codex documents a default timeout of 600 seconds for most command hooks. With the installed `onFailure: "block"` setting, Codex 0.173.0 and later also block when the hook fails to start, crashes or times out. Older versions ignore the setting and let the tool run. [Codex 0.117.0 release](https://github.com/openai/codex/releases/tag/rust-v0.117.0) · [Exit-0 deny test in Codex 0.117.0](https://github.com/openai/codex/blob/rust-v0.117.0/codex-rs/hooks/src/events/pre_tool_use.rs#L246-L274) · [Codex hooks reference](https://developers.openai.com/codex/hooks) · [Codex 0.173.0 change](https://github.com/openai/codex/pull/62831)
@@ -196,7 +196,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
     ],
     "PostToolUse": [
       {
-        "matcher": "call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content",
+        "matcher": "call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web",
         "hooks": [
           {
             "type": "command",

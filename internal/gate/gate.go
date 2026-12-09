@@ -51,15 +51,24 @@ func ExecuteGate(expectedHarness harness.HarnessType) int {
 	return runGate(ctx, expectedHarness, nil, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
-const postToolUseProtocol harness.HarnessType = "post_tool_use"
+// Reply protocols of post-tool events. A post event that cannot finish still
+// replies in its harness's post protocol: nothing for Claude Code (the reason
+// goes to stderr) and the empty object for Antigravity.
+const (
+	postToolUseProtocol            harness.HarnessType = "post_tool_use"
+	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
+)
 
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, initialize func() error, streams hookStreams) (code int) {
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
 		current := protocol.Load().(harness.HarnessType)
-		if current == postToolUseProtocol {
+		switch current {
+		case postToolUseProtocol:
 			return hookReply{diagnostic: reason}
+		case antigravityPostToolUseProtocol:
+			return hookReply{output: []byte("{}\n"), diagnostic: reason}
 		}
 		return formatHookReply(&harness.NormalizedToolCall{Harness: current}, harness.EvaluationResult{
 			Decision: harness.DecisionAsk,
@@ -80,22 +89,35 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, initializ
 }
 
 func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func() error, protocol *atomic.Value, failure func(string) hookReply) hookReply {
-	input, err := readStandardInput(streams.input)
-	if err != nil {
-		return failure("Failed to read standard input: " + err.Error())
-	}
-
 	expected := protocol.Load().(harness.HarnessType)
-	call, post, err := harness.ParseGatePayload(input, expected)
-	if err != nil {
-		return failure("Failed to parse tool call payload: " + err.Error())
+	input, err := readStandardInput(streams.input)
+	var call *harness.NormalizedToolCall
+	var post bool
+	switch {
+	case errors.Is(err, errHookInputTooLarge):
+		// A post event with a large tool result still taints the session.
+		if call = harness.ParseTruncatedPostEnvelope(input, expected); call == nil {
+			return failure("Failed to read standard input: " + err.Error())
+		}
+		post = true
+		fmt.Fprintf(streams.stderr, "jev-guard: %v; read the post-tool event from its start\n", err)
+	case err != nil:
+		return failure("Failed to read standard input: " + err.Error())
+	default:
+		call, post, err = harness.ParseGatePayload(input, expected)
+		if err != nil {
+			return failure("Failed to parse tool call payload: " + err.Error())
+		}
 	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
-	if post {
+	switch {
+	case post && call.Harness == harness.HarnessAntigravity:
+		protocol.Store(antigravityPostToolUseProtocol)
+	case post:
 		protocol.Store(postToolUseProtocol)
-	} else {
+	default:
 		protocol.Store(call.Harness)
 	}
 
@@ -302,13 +324,17 @@ func applyTranscriptIntent(call *harness.NormalizedToolCall, cfg *config.Config,
 	return false
 }
 
+var errHookInputTooLarge = fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+
+// readStandardInput reads the hook payload. A payload over maxHookInput
+// returns its first maxHookInput bytes with errHookInputTooLarge.
 func readStandardInput(input io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(input, maxHookInput+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxHookInput {
-		return nil, fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+		return data[:maxHookInput], errHookInputTooLarge
 	}
 	return data, nil
 }

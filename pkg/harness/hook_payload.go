@@ -31,10 +31,41 @@ func ParseHookPayload(raw []byte, acceptPost bool) (*NormalizedToolCall, bool, e
 
 // ParseGatePayload uses the gate's explicit protocol when normalizing calls that
 // share an envelope. Auto-detecting gates accept the Claude Code and Antigravity
-// post-tool envelopes; an Antigravity gate accepts only Antigravity's.
+// post-tool envelopes; a Claude Code or Antigravity gate accepts only its own
+// harness's, and a Codex gate none.
 func ParseGatePayload(raw []byte, expected HarnessType) (*NormalizedToolCall, bool, error) {
-	acceptPost := expected == HarnessUnknown || expected == HarnessAntigravity
+	acceptPost := expected != HarnessCodex
 	return parseHookPayload(raw, acceptPost, expected)
+}
+
+// ParseTruncatedPostEnvelope reads the start of a hook payload too large to
+// read whole and returns the post-tool event it begins, or nil. Only top-level
+// fields that end before the cut-off are read. The event marker must be among
+// them; the tool name may be missing, which counts as an untrusted tool. A
+// marker of a pending call or of the other harness's protocol in the read part
+// rejects the envelope, as for a complete payload.
+func ParseTruncatedPostEnvelope(prefix []byte, expected HarnessType) *NormalizedToolCall {
+	if expected == HarnessCodex {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil
+	}
+	var payload hookPayload
+	for dec.More() {
+		tok, err := dec.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok {
+			break
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			break
+		}
+		payload.fields = append(payload.fields, hookField{name, raw})
+	}
+	return payload.postToolUse(expected, true)
 }
 
 func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*NormalizedToolCall, bool, error) {
@@ -47,7 +78,7 @@ func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*Norma
 		return nil, false, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
 	}
 	if acceptPost {
-		if call := payload.postToolUse(expected); call != nil {
+		if call := payload.postToolUse(expected, false); call != nil {
 			return call, true, nil
 		}
 	}
@@ -164,12 +195,23 @@ const (
 	hookEventPostToolUseFailure = "PostToolUseFailure"
 )
 
+// Envelope markers of each harness's hook protocol. A post-tool envelope is
+// accepted only when its own markers each appear once, spelled exactly, and no
+// marker of the other protocol appears in any letter case. Any other mix is
+// left to normalize, so the gate evaluates it as a pending call.
+var (
+	claudeHookMarkers      = []string{"hook_event_name", "tool_name", "tool_input"}
+	antigravityHookMarkers = []string{"hookEventName", "toolCall"}
+)
+
 // postToolUse returns the lightweight post-tool event, if present. Its fields
 // are independent: malformed arguments or output do not change its protocol.
 // The Claude Code envelope names its event in hook_event_name; the Antigravity
 // envelope in hookEventName, next to a toolCall object. expected limits the
-// envelopes accepted to that harness's (HarnessUnknown accepts both).
-func (p *hookPayload) postToolUse(expected HarnessType) *NormalizedToolCall {
+// envelopes accepted to that harness's (HarnessUnknown accepts both). For a
+// truncated envelope the event marker must be present, but other markers may
+// lie beyond the cut-off.
+func (p *hookPayload) postToolUse(expected HarnessType, truncated bool) *NormalizedToolCall {
 	field := func(name string) string {
 		var value string
 		if raw := p.field(name); raw != nil {
@@ -177,7 +219,8 @@ func (p *hookPayload) postToolUse(expected HarnessType) *NormalizedToolCall {
 		}
 		return value
 	}
-	if expected == HarnessUnknown {
+	if (expected == HarnessUnknown || expected == HarnessClaudeCode) &&
+		p.hasOnlyExact(truncated, "hook_event_name", "tool_name") && !p.hasAnyFold(antigravityHookMarkers...) {
 		if event := field("hook_event_name"); event == hookEventPostToolUse || event == hookEventPostToolUseFailure {
 			return &NormalizedToolCall{
 				Harness:   HarnessClaudeCode,
@@ -191,14 +234,15 @@ func (p *hookPayload) postToolUse(expected HarnessType) *NormalizedToolCall {
 	if expected != HarnessUnknown && expected != HarnessAntigravity {
 		return nil
 	}
-	toolCall := p.field("toolCall")
-	if toolCall == nil || field("hookEventName") != hookEventPostToolUse {
+	if !p.hasOnlyExact(truncated, antigravityHookMarkers...) || p.hasAnyFold(claudeHookMarkers...) || field("hookEventName") != hookEventPostToolUse {
 		return nil
 	}
 	var tool struct {
 		Name string `json:"name"`
 	}
-	_ = json.Unmarshal(toolCall, &tool)
+	if raw := p.field("toolCall"); raw != nil {
+		_ = json.Unmarshal(raw, &tool)
+	}
 	return &NormalizedToolCall{
 		Harness:   HarnessAntigravity,
 		HookEvent: hookEventPostToolUse,
@@ -206,6 +250,37 @@ func (p *hookPayload) postToolUse(expected HarnessType) *NormalizedToolCall {
 		SessionID: field("conversationId"),
 		Cwd:       field("cwd"),
 	}
+}
+
+// hasOnlyExact reports whether each name appears exactly once among the
+// fields in any letter case, spelled exactly as given. With missingOK a name
+// may also be absent.
+func (p *hookPayload) hasOnlyExact(missingOK bool, names ...string) bool {
+	for _, name := range names {
+		count, exact := 0, false
+		for _, f := range p.fields {
+			if strings.EqualFold(f.name, name) {
+				count++
+				exact = exact || f.name == name
+			}
+		}
+		if (count != 1 || !exact) && !(missingOK && count == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasAnyFold reports whether any field matches one of names in any letter case.
+func (p *hookPayload) hasAnyFold(names ...string) bool {
+	for _, f := range p.fields {
+		for _, name := range names {
+			if strings.EqualFold(f.name, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // normalize decodes only the fields of the detected pre-tool harness.

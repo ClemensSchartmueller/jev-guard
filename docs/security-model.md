@@ -220,7 +220,7 @@ These shell constructs also go to TypeSafe AI for semantic evaluation:
 - `#`, which can start a comment and drop the words after it.
 - PowerShell splatting arguments such as `@options`.
 - PowerShell subexpression operators (`(`, `)`, `{`, `}`, `$`, `@(`).
-- Outbound network fetches (`read_url_content`, `WebFetch`, `WebSearch`).
+- Outbound network fetches (`read_url_content`, `search_web`, `WebFetch`, `WebSearch`).
 
 ## Semantic evaluation with TypeSafe AI
 
@@ -239,7 +239,7 @@ Fail-safe: if the API key is missing, the endpoint is unsafe, the response is no
 
 `Write` and `Edit` have a deliberate 30 KiB (30,720 byte) limit on the encoded judge request, including the prompt, file content and metadata. Above that limit, `jev-guard` skips the judge request and fails closed to `ASK` (`force_ask` in Antigravity).
 
-The hook holds pending calls when stdin cannot be read or parsed, the payload exceeds 8 MiB, evaluation panics, or the gate's 10-second deadline expires. The deadline includes reading stdin, loading configuration, filesystem checks, session work and the judge call. Managed `PreToolUse` hooks leave at least 10 additional seconds for startup and delivery. For external termination or startup failure, the managed Claude Code hook requests `onFailure: "block"` (Claude Code 2.1.295 or later). Codex and Antigravity depend on the harness when the guard cannot deliver a verdict. See [hook setup](hooks.md) for upgrading an existing installation.
+The hook holds pending calls when stdin cannot be read or parsed, the payload exceeds 8 MiB, evaluation panics, or the gate's 10-second deadline expires. The deadline includes reading stdin, loading configuration, filesystem checks, session work and the judge call. Managed `PreToolUse` hooks leave at least 10 additional seconds for startup and delivery. For external termination or startup failure, the managed Claude Code hook requests `onFailure: "block"` (Claude Code 2.1.295 or later). Codex and Antigravity depend on the harness when the guard cannot deliver a verdict. See [hook setup](hooks.md) for upgrading an existing installation. Post-tool events are never held, since the tool has already run. A post-tool event over 8 MiB, such as one with a large tool result, is read from its start: when its hook event comes before the cut-off it is handled as a post-tool event, and for Antigravity, whose `toolCall` follows the tool result, a tool name beyond the cut-off counts as untrusted, so the session is tainted. When a post-tool event cannot finish (an internal error or the deadline), Claude Code gets no output and Antigravity gets `{}`; both exit 0.
 
 ## Context-aware intent
 
@@ -285,12 +285,12 @@ Agent access to the transcript is denied, within its limits (see [Antigravity tr
 
 ## Tool-output taint
 
-Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (matcher `WebFetch|WebSearch|mcp__.*`) and Antigravity's `PostToolUse` hook (matcher `call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content`) mark the session as **tainted** and record which tool did it and when. Failed calls count: an MCP error result (`isError: true`) reaches Claude Code hooks as `PostToolUseFailure` and Antigravity hooks as `PostToolUse` with the error text in `error`, and that text reaches the model like a result. The taint is based on provenance alone: no tool output is sent to TypeSafe AI or anywhere else, and no classifier runs. It lasts until `end-turn` clears the session or the next ingested prompt replaces it. Antigravity has neither hook by default, so there the taint lasts until the conversation's session has been idle for `intent_ttl_minutes` (default 30). `jev-guard status` shows it.
+Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (matcher `WebFetch|WebSearch|mcp__.*`) and Antigravity's `PostToolUse` hook (matcher `call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web`) mark the session as **tainted** and record which tool did it and when. Failed calls count: an MCP error result (`isError: true`) reaches Claude Code hooks as `PostToolUseFailure` and Antigravity hooks as `PostToolUse` with the error text in `error`, and that text reaches the model like a result. The taint is based on provenance alone: no tool output is sent to TypeSafe AI or anywhere else, and no classifier runs. It lasts until `end-turn` clears the session or the next ingested prompt replaces it. Antigravity has neither hook by default, so there the taint lasts until `intent_ttl_minutes` (default 30) have passed since the last taint event; each taint event restarts that period, while a recorded prompt still expires on its own schedule. `jev-guard status` shows it.
 
 While a session is tainted, the gate checks every `ALLOW`, from both the fast path and the policy, for:
 
 - an `ALLOW` produced only by the `explicitly_requested` intent upgrade (source `policy_jev_intent_allow`),
-- network egress (`WebFetch`, `WebSearch`, gated `mcp__*` calls, URL targets, `curl`/`wget`/`ssh`/`scp`/`nc` and similar, `git push`, package `publish`),
+- network egress (`WebFetch`, `WebSearch`, Antigravity `read_url_content` and `search_web`, gated `mcp__*` calls, URL targets, `curl`/`wget`/`ssh`/`scp`/`nc` and similar, `git push`, package `publish`),
 - sensitive file access (the `sensitive_files` patterns),
 - writes to execution-sensitive paths (the list above, such as `.claude/`, `.github/`, `CLAUDE.md`, `AGENTS.md` and `.husky/`). A shell command that names such a path counts too.
 
@@ -360,7 +360,7 @@ Instead, intent's power is kept narrow by deterministic limits that hold whateve
 
 A call counts as network-capable when any of these hold:
 
-- The tool is an outbound fetch tool (`WebFetch`, `WebSearch`, `read_url_content`), or its target is an HTTP(S) URL.
+- The tool is an outbound fetch tool (`WebFetch`, `WebSearch`, `read_url_content`, `search_web`), or its target is an HTTP(S) URL.
 - The call is an MCP call in any harness (see [MCP calls](#mcp-calls)), including a tool name starting with `mcp__`. Classification does not depend on the arguments or transport.
 - The shell command contains a network program as any command word, for example `curl`, `wget`, `nc`, `socat`, `ssh`, `scp`, `sftp`, `ftp`, `rsync`, `rclone`, `http`, `gh`, `aws`, `gsutil`, `gcloud`, `az`, `mail`, `sendmail`, `Invoke-WebRequest`, `Invoke-RestMethod`, `iwr`, `irm`, or `bitsadmin` (paths and `.exe` are stripped).
 - It contains `git push`, `git send-email`, or a publish subcommand for `npm`, `pnpm`, `yarn`, or `cargo`.

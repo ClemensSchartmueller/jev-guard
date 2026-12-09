@@ -9,7 +9,8 @@ import (
 // The recorded post-tool payloads dispatch as post-tool events, before any
 // tool arguments are decoded, for the gates that install them: Claude Code
 // PostToolUse and PostToolUseFailure on the bare gate, Antigravity PostToolUse
-// on the bare gate and on --antigravity-hook.
+// on the bare gate and on --antigravity-hook. A Claude Code gate accepts the
+// Claude Code envelopes.
 func TestParseGatePayload_RecordedPostToolEvents(t *testing.T) {
 	for _, tc := range []struct {
 		dir, file string
@@ -20,6 +21,7 @@ func TestParseGatePayload_RecordedPostToolEvents(t *testing.T) {
 		session   string
 	}{
 		{claudeMCPFixtures, "code_mode_post_tool_use_failure.json", HarnessUnknown, HarnessClaudeCode, "PostToolUseFailure", "mcp__probe__fail", "3cf1a0a5-3881-42f5-9abd-417e2bc0af74"},
+		{claudeMCPFixtures, "code_mode_post_tool_use_failure.json", HarnessClaudeCode, HarnessClaudeCode, "PostToolUseFailure", "mcp__probe__fail", "3cf1a0a5-3881-42f5-9abd-417e2bc0af74"},
 		{claudeMCPFixtures, "direct_post_tool_use.json", HarnessUnknown, HarnessClaudeCode, "PostToolUse", "mcp__probe__delete_record", ""},
 		{antigravityMCPFixtures, "call_mcp_tool_post_tool_use.json", HarnessAntigravity, HarnessAntigravity, "PostToolUse", "call_mcp_tool", "75c48b61-8aa1-4801-a8ce-6385ffaf4b19"},
 		{antigravityMCPFixtures, "call_mcp_tool_post_tool_use_error.json", HarnessAntigravity, HarnessAntigravity, "PostToolUse", "call_mcp_tool", "6cd62b7f-4f49-4a90-bf87-6e21c544edc7"},
