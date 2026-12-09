@@ -23,16 +23,18 @@ type hookField struct {
 }
 
 // ParseHookPayload validates the envelope, then decodes only the fields of the
-// selected protocol. When acceptPost is true it can dispatch PostToolUse before
-// any tool arguments are decoded.
+// selected protocol. When acceptPost is true it can dispatch a post-tool event
+// (see postToolUse) before any tool arguments are decoded.
 func ParseHookPayload(raw []byte, acceptPost bool) (*NormalizedToolCall, bool, error) {
 	return parseHookPayload(raw, acceptPost, HarnessUnknown)
 }
 
 // ParseGatePayload uses the gate's explicit protocol when normalizing calls that
-// share an envelope. Auto-detecting gates also accept the PostToolUse envelope.
+// share an envelope. Auto-detecting gates accept the Claude Code and Antigravity
+// post-tool envelopes; an Antigravity gate accepts only Antigravity's.
 func ParseGatePayload(raw []byte, expected HarnessType) (*NormalizedToolCall, bool, error) {
-	return parseHookPayload(raw, expected == HarnessUnknown, expected)
+	acceptPost := expected == HarnessUnknown || expected == HarnessAntigravity
+	return parseHookPayload(raw, acceptPost, expected)
 }
 
 func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*NormalizedToolCall, bool, error) {
@@ -45,7 +47,7 @@ func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*Norma
 		return nil, false, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
 	}
 	if acceptPost {
-		if call := payload.postToolUse(); call != nil {
+		if call := payload.postToolUse(expected); call != nil {
 			return call, true, nil
 		}
 	}
@@ -154,11 +156,20 @@ func (p *hookPayload) field(name string) json.RawMessage {
 	return nil
 }
 
-const hookEventPostToolUse = "PostToolUse"
+// Post-tool hook events. Claude Code sends PostToolUse after a tool returns and
+// PostToolUseFailure after it fails, including an MCP result with isError: true.
+// Antigravity sends PostToolUse for both, with the failure text in "error".
+const (
+	hookEventPostToolUse        = "PostToolUse"
+	hookEventPostToolUseFailure = "PostToolUseFailure"
+)
 
 // postToolUse returns the lightweight post-tool event, if present. Its fields
 // are independent: malformed arguments or output do not change its protocol.
-func (p *hookPayload) postToolUse() *NormalizedToolCall {
+// The Claude Code envelope names its event in hook_event_name; the Antigravity
+// envelope in hookEventName, next to a toolCall object. expected limits the
+// envelopes accepted to that harness's (HarnessUnknown accepts both).
+func (p *hookPayload) postToolUse(expected HarnessType) *NormalizedToolCall {
 	field := func(name string) string {
 		var value string
 		if raw := p.field(name); raw != nil {
@@ -166,14 +177,33 @@ func (p *hookPayload) postToolUse() *NormalizedToolCall {
 		}
 		return value
 	}
-	if field("hook_event_name") != hookEventPostToolUse {
+	if expected == HarnessUnknown {
+		if event := field("hook_event_name"); event == hookEventPostToolUse || event == hookEventPostToolUseFailure {
+			return &NormalizedToolCall{
+				Harness:   HarnessClaudeCode,
+				HookEvent: event,
+				ToolName:  field("tool_name"),
+				SessionID: field("session_id"),
+				Cwd:       field("cwd"),
+			}
+		}
+	}
+	if expected != HarnessUnknown && expected != HarnessAntigravity {
 		return nil
 	}
+	toolCall := p.field("toolCall")
+	if toolCall == nil || field("hookEventName") != hookEventPostToolUse {
+		return nil
+	}
+	var tool struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(toolCall, &tool)
 	return &NormalizedToolCall{
-		Harness:   HarnessClaudeCode,
+		Harness:   HarnessAntigravity,
 		HookEvent: hookEventPostToolUse,
-		ToolName:  field("tool_name"),
-		SessionID: field("session_id"),
+		ToolName:  tool.Name,
+		SessionID: field("conversationId"),
 		Cwd:       field("cwd"),
 	}
 }

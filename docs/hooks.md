@@ -33,6 +33,7 @@ Add hooks to `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 - `Stop` clears that intent when the reply finishes.
 - `PreToolUse` gates each tool call.
 - `PostToolUse` marks the session as tainted after `WebFetch`, `WebSearch` or an MCP tool returns content (see [Tool-output taint](security-model.md#tool-output-taint)). It sends no tool output anywhere.
+- `PostToolUseFailure` does the same when one of these tools fails. Claude Code sends this event instead of `PostToolUse` when an MCP tool returns an error result (`isError: true`), and the error text reaches the model like any other output.
 
 Do not add `SubagentStop`: a subagent finishing must not clear the main reply's intent.
 
@@ -89,13 +90,25 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
           }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "WebFetch|WebSearch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jev-guard",
+            "args": []
+          }
+        ]
+      }
     ]
   }
 }
 ```
 
 > [!NOTE]
-> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`, except for MCP calls, which get exit code 0 and no output so Claude Code's own permission rules decide. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` that tells the model to treat the output as data.
+> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`, except for MCP calls, which get exit code 0 and no output so Claude Code's own permission rules decide. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` or `PostToolUseFailure` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` (with the matching `hookEventName`) that tells the model to treat the output as data.
 
 ## Codex CLI (`.codex/hooks.json`)
 
@@ -180,6 +193,17 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jev-guard --antigravity-hook"
+          }
+        ]
+      }
     ]
   }
 }
@@ -189,6 +213,8 @@ If the `jev-guard` section already exists with `"enabled": false`, `init` sets i
 
 On Windows, Antigravity runs hook commands as `cmd /s /c "<command>"`, passing the command to cmd.exe unchanged. `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, such as `"C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe"`, which cmd.exe runs as is. For that quoted fallback, `init` refuses a path that contains `%`, `!`, `^`, `$`, a backtick or a double quote, conservatively excluding characters cmd.exe could expand or read as the end of the quotes. `doctor` warns when an Antigravity command contains `!`, which cmd.exe rewrites when delayed expansion is enabled.
 
-Antigravity only needs `PreToolUse`. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
+`PostToolUse` marks the session (the `conversationId`) as tainted after an MCP tool or resource call (`call_mcp_tool`, `mcp_<server>_<tool>`, `list_resources`, `read_resource`) or `read_url_content` returns (see [Tool-output taint](security-model.md#tool-output-taint)). Antigravity sends `PostToolUse` for failed calls too, with the error text in `error`, so an MCP error result taints the session as well. The payload is recognized by its `hookEventName` next to a `toolCall` object and is never gated as a pending call. It always exits 0 and answers with the empty object `{}`, which is the only output Antigravity documents for this event; Antigravity has no field for passing a warning to the model, so `taint_mode: "enforce"` only changes later decisions. It sends no tool output anywhere.
 
-To read your latest request from the conversation transcript at each `PreToolUse`, set `antigravity_transcript_intent` to `true` in `~/.jevguard/.jevguard.json`. It needs no extra hooks. It is off by default because an agent with shell access can still forge a transcript. See [Intent per agent](security-model.md#intent-per-agent). Prompt-bearing payloads remain supported through the explicit `jev-guard ingest` command. Antigravity post-tool hooks are unverified, so tool-output taint does not cover Antigravity.
+Antigravity needs no other hooks. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
+
+To read your latest request from the conversation transcript at each `PreToolUse`, set `antigravity_transcript_intent` to `true` in `~/.jevguard/.jevguard.json`. It needs no extra hooks. It is off by default because an agent with shell access can still forge a transcript. See [Intent per agent](security-model.md#intent-per-agent). Prompt-bearing payloads remain supported through the explicit `jev-guard ingest` command.

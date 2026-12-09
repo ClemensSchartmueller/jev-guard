@@ -285,7 +285,7 @@ Agent access to the transcript is denied, within its limits (see [Antigravity tr
 
 ## Tool-output taint
 
-Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` hook (matcher `WebFetch|WebSearch|mcp__.*`, installed by `init`) marks the session as **tainted** and records which tool did it and when. The taint is based on provenance alone: no tool output is sent to TypeSafe AI or anywhere else, and no classifier runs. It lasts until `end-turn` clears the session or the next ingested prompt replaces it. `jev-guard status` shows it.
+Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (matcher `WebFetch|WebSearch|mcp__.*`) and Antigravity's `PostToolUse` hook (matcher `call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content`) mark the session as **tainted** and record which tool did it and when. Failed calls count: an MCP error result (`isError: true`) reaches Claude Code hooks as `PostToolUseFailure` and Antigravity hooks as `PostToolUse` with the error text in `error`, and that text reaches the model like a result. The taint is based on provenance alone: no tool output is sent to TypeSafe AI or anywhere else, and no classifier runs. It lasts until `end-turn` clears the session or the next ingested prompt replaces it. Antigravity has neither hook by default, so there the taint lasts until the conversation's session has been idle for `intent_ttl_minutes` (default 30). `jev-guard status` shows it.
 
 While a session is tainted, the gate checks every `ALLOW`, from both the fast path and the policy, for:
 
@@ -302,7 +302,7 @@ These path checks look at each path as written and as resolved: relative paths a
 | :--- | :--- |
 | `off` | No taint is recorded and the gate ignores existing taint. |
 | `audit` (default) | Verdicts are unchanged. Each matching decision gets a `taint` field in the audit log (`audit: enforce would ask (...)`), which measures how often enforce would apply. |
-| `enforce` | Matching decisions become `ASK` (source `session_tainted`), and the `PostToolUse` hook warns the model through `additionalContext`. |
+| `enforce` | Matching decisions become `ASK` (source `session_tainted`), and in Claude Code the post-tool hook warns the model through `additionalContext`. Antigravity's `PostToolUse` has no such field. |
 
 A project config cannot set `taint_mode`, even when trusted. An invalid value falls back to `enforce`. When `context_awareness_enabled` is false, taint is off. A recorded abort still takes precedence over a taint.
 
@@ -310,7 +310,9 @@ Session writes (ingest, taint, end-turn) take a per-session OS file lock (`flock
 
 The taint fails closed. Before taking the lock, the `PostToolUse` hook creates its own marker file next to the session file (`<session>.json.taint.<event id>`). The gate treats the session as tainted while a fresh marker exists, even if the lock timed out or the session file could not be written. An abort prompt that cannot be saved writes an `<session>.json.abort.<event id>` marker in the same way, which holds the session until the next prompt. Only the writers that clear a signal (the next ingested prompt, `end-turn`, `clear-intent`) remove markers, and only the markers that existed when they took the lock. A taint or abort published while an older write is in progress therefore survives it. A delayed taint whose marker was already removed by the next prompt or `end-turn` is discarded instead of re-tainting the new turn. `status` applies markers the same way as the gate, so it also lists a session that exists only as a marker. In `audit` mode a marker-only taint behaves like any other taint: it adds audit notes and changes no verdict. If neither the marker nor the session file can be written (the sessions directory is unwritable), the hook reports the lost taint on stderr. In `enforce` mode it still warns the model.
 
-Limits: only Claude Code is covered (see [Manual hook setup](hooks.md)). The taint ends with the reply, even though the injected text can stay in the model's context for later turns. The egress check uses tool names, URL targets, and shell command tokens.
+This escalation applies to every `ALLOW` the gate produces for an MCP call, whatever stage produced it, because every MCP call counts as egress.
+
+Limits: Claude Code and Antigravity are covered; Codex CLI is not (see [Manual hook setup](hooks.md)). The taint ends with the reply, even though the injected text can stay in the model's context for later turns. The egress check uses tool names, URL targets, and shell command tokens.
 
 ## Intent policy matrix
 

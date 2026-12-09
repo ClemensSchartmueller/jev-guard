@@ -172,6 +172,14 @@ func normalizeAntigravityMCP(toolName string, args map[string]interface{}) *MCPC
 	return nil
 }
 
+// IsAntigravityMCPTool reports whether an Antigravity tool name is an MCP tool or
+// resource call in any spelling: call_mcp_tool, list_resources, read_resource or
+// an eager mcp_<server>_<tool> name. It matches normalizeAntigravityMCP.
+func IsAntigravityMCPTool(toolName string) bool {
+	lower := strings.ToLower(toolName)
+	return strings.HasPrefix(lower, "mcp_") || lower == "call_mcp_tool" || lower == "list_resources" || lower == "read_resource"
+}
+
 // isIdentityName reports whether a server or tool name can identify one: it is not empty and
 // has no surrounding whitespace, which a harness or a rule could read as another name.
 func isIdentityName(name string) bool {
