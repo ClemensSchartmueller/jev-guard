@@ -50,12 +50,75 @@ func TestRunGate_PipelineStageBoundaries(t *testing.T) {
 	}
 }
 
+func TestRunGate_TrustedShellQuotesMustSpanWholeArguments(t *testing.T) {
+	g := newInspectionGate(t)
+	t.Setenv("GREP_OPTIONS", "")
+	t.Setenv("RIPGREP_CONFIG_PATH", "")
+
+	const producer = "cat notes.txt | "
+	const counter = " | wc -l"
+	const note = "notes.txt"
+	for _, command := range []string{
+		`cat "notes.txt"`,
+		`git diff -- "notes.txt"`,
+		`echo "two words"`,
+		producer + `grep "two words"` + counter,
+	} {
+		g.requireLocalAllow("whole-argument", command)
+	}
+
+	for _, quote := range []string{
+		`"first"second`, `first"second"`, `""second`, `"first""second"`, `'first'second`,
+		`''second`, `first\ "second"`,
+	} {
+		g.requireJudged("whole-argument", "echo "+quote)
+		g.requireJudged("whole-argument", "echo "+quote+counter)
+		g.requireJudged("whole-argument", producer+"grep "+quote)
+	}
+
+	const joinedPath = `"notes".txt`
+	for _, prefix := range []string{"cat ", "head ", "git diff -- ", "ls "} {
+		g.requireJudged("whole-argument", prefix+joinedPath)
+		g.requireJudged("whole-argument", prefix+joinedPath+counter)
+	}
+	g.cfg.TrustedCommands = append(g.cfg.TrustedCommands, "printf")
+	g.requireJudged("whole-argument", "printf "+joinedPath)
+
+	for _, stage := range []string{
+		`rg "-ea"` + note + ` "-eb"ordinary`,
+		`uniq "-c"di "-u"cd`,
+		`grep "a"src/main.go`, `rg "a"src/main.go`,
+		`grep "-ea"` + note, `grep "--regexp="` + note,
+		`cut "--output-delimiter="` + note + ` -f 1`,
+		`grep "a"` + note, `grep "a"-i`, `grep ""` + note,
+		`head "-2"0`, `tail "-n1"2`, `wc "-l"w`, `sort "-r"n`,
+	} {
+		g.requireJudged("whole-argument", producer+stage)
+	}
+	for _, argument := range []string{
+		`"notes.txt"ordinary`, `"src/part"../notes.txt`, `"notes.txt"@label`,
+	} {
+		g.requireJudged("whole-argument", "cat "+argument)
+		g.requireJudged("whole-argument", "cat "+argument+counter)
+	}
+}
+
 func TestRunGate_PipelineFilterEnvironment(t *testing.T) {
 	g := newInspectionGate(t)
 	t.Setenv("RIPGREP_CONFIG_PATH", filepath.Join(g.ws, "rg.conf"))
 	const pipeline = "cat notes.txt|rg "
 	g.requireJudged("pipeline-filter", pipeline+"ordinary")
 	g.requireLocalAllow("pipeline-filter", pipeline+"--no-config ordinary")
+}
+
+func TestRunGate_PipelineGrepOptions(t *testing.T) {
+	g := newInspectionGate(t)
+	const pipeline = "cat notes.txt|"
+	t.Setenv("GREP_OPTIONS", "")
+	g.requireLocalAllow("grep-options", pipeline+"grep ordinary")
+	t.Setenv("GREP_OPTIONS", "--ignore-case")
+	g.requireJudged("grep-options", pipeline+"grep ordinary")
+	g.requireLocalAllow("grep-options", pipeline+"wc -l")
 }
 
 func TestRunGate_PipelineChecksWholeStageArgumentsForSensitiveFiles(t *testing.T) {

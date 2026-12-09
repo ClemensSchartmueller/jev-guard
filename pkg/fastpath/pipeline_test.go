@@ -11,6 +11,7 @@ import (
 
 func TestReadOnlyPipelinesFastPath(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
+	t.Setenv("GREP_OPTIONS", "")
 	t.Setenv("RIPGREP_CONFIG_PATH", "")
 	requireTrustedCommands(t, ws, []string{
 		"cat notes.txt | wc -l",
@@ -160,7 +161,9 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	} {
 		assertSensitiveAsk(t, filter, command, shellCall(ws, command))
 	}
-	for _, command := range []string{"cat config|wc -l", "cat notes.txt|cat config"} {
+	for _, command := range []string{
+		"cat config|wc -l", "cat notes.txt|cat config", "cat config|wc -l; true",
+	} {
 		call := shellCall(ws, command)
 		call.Cwd = gitDir
 		assertSensitiveAsk(t, filter, command, call)
@@ -172,7 +175,13 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	xdgFilter := NewDefaultFilter()
-	for _, command := range []string{"cat git/config|wc -l", "cat notes.txt|cat git/credentials"} {
+	const read = "cat git/credentials"
+	const pipeline = read + "|wc -l"
+	for _, command := range []string{
+		"cat git/config|wc -l", "cat notes.txt|" + read,
+		pipeline + "; true", "true && " + pipeline, "true || " + pipeline, pipeline + "\n",
+		"(" + pipeline + ")", "true;" + read + ";true",
+	} {
 		call := shellCall(ws, command)
 		call.Cwd = xdg
 		assertSensitiveAsk(t, xdgFilter, command, call)
