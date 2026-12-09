@@ -168,11 +168,12 @@ Claude Code and Codex calls with absent or null `tool_input` go to the judge und
 ## Operating modes
 
 - **`enforcing`** (default) actively gates tool calls.
-  - Catastrophic operations or security violations are blocked (`DENY` / exit code 2).
+  - Catastrophic operations or security violations are blocked (`DENY`; exit code 2 in Claude Code, a JSON deny with exit code 0 in Codex).
   - Sensitive file access, boundary escapes, and moderate-risk operations are escalated:
     - **Antigravity**: emits `"force_ask"`, which guarantees an approval prompt even in Turbo mode.
-    - **Claude Code and Codex**: exit with **code 2** (blocked, reason on stderr), so bypass flags (`--dangerously-skip-permissions`, `--yolo`, headless `-p`) cannot run unconfirmed actions.
+    - **Claude Code**: exit with **code 2** (blocked, reason on stderr). **Codex**: a JSON `permissionDecision: "deny"` reply with exit code 0. Both block, so bypass flags (`--dangerously-skip-permissions`, `--yolo`, headless `-p`) cannot run unconfirmed actions.
   - Safe, contained operations are allowed (`ALLOW` / exit code 0).
+- Per-agent responses to each verdict are listed in the [behavior per agent table](security-model.md#behavior-per-agent).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.
   - Every call goes through the fast path and TypeSafe AI as usual. Results are written to the audit log only if `audit_log_path` is set.
   - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`. Rewritten entries carry an `[AUDIT-MODE: <decision>]` prefix in their reason.

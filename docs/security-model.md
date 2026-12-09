@@ -417,7 +417,7 @@ The same heuristic is used for the credential-egress cap and session taint. It i
 
 ## Behavior per agent
 
-`jev-guard` enforces its verdicts through each agent's hook protocol. In Claude Code and Codex, every `ASK` and `force_ask` is a block in every mode, interactive or autonomous, because jev-guard never emits Claude's interactive "ask" decision: exit code 2 with the reason on stderr in Claude Code, and a JSON `permissionDecision: "deny"` on exit code 0 in Codex. Autonomous, turbo, and bypass modes therefore do not change the outcome for these agents.
+`jev-guard` enforces its verdicts through each agent's hook protocol. In Claude Code and Codex, every `ASK` and `force_ask` is a block in every client mode, interactive or autonomous, while jev-guard's `mode` is `enforcing` (`audit` converts it to `ALLOW`), because jev-guard never emits Claude's interactive "ask" decision: exit code 2 with the reason on stderr in Claude Code, and a JSON `permissionDecision: "deny"` on exit code 0 in Codex. Autonomous, turbo, and bypass modes therefore do not change the outcome for these agents.
 
 | Verdict | Antigravity | Claude Code | Codex CLI |
 | :--- | :--- | :--- | :--- |
