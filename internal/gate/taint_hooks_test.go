@@ -254,12 +254,12 @@ func TestTaintHooks_AntigravitySearchWebTaintsAndIsEgress(t *testing.T) {
 	}
 }
 
-// An envelope that mixes Claude Code and Antigravity markers is not a post
-// event of either harness: the bare gate evaluates it as a pending call
-// instead of skipping the gate.
-func TestTaintHooks_HybridEnvelopeIsGated(t *testing.T) {
+func TestTaintHooks_MixedEnvelopesAreHeld(t *testing.T) {
 	g := newMCPGate(t)
+	g.taintMode = config.TaintModeEnforce
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
+	huge := strings.Repeat("x", maxHookInput+1)
+	const id = "mixed-envelope"
 	for _, tc := range []struct {
 		name    string
 		payload func() map[string]interface{}
@@ -277,32 +277,44 @@ func TestTaintHooks_HybridEnvelopeIsGated(t *testing.T) {
 			return p
 		}},
 		{"antigravity post with a claude tool input", func() map[string]interface{} {
-			p := g.antigravityPostToolUse("hybrid", "call_mcp_tool", mcpCall, "x", "")
+			p := g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "x", "")
 			p["tool_input"] = map[string]interface{}{"id": "a1"}
 			return p
 		}},
-		{"antigravity post with a second toolCall spelling", func() map[string]interface{} {
-			p := g.antigravityPostToolUse("hybrid", "call_mcp_tool", mcpCall, "x", "")
-			p["ToolCall"] = map[string]interface{}{"id": "call_2", "name": "run_command", "args": map[string]interface{}{"CommandLine": "ls"}}
+		{"antigravity post with an incomplete claude field", func() map[string]interface{} {
+			p := g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "x", "")
+			p["tool_input"] = map[string]interface{}{"id": huge}
+			return p
+		}},
+		{"claude post with an incomplete antigravity field", func() map[string]interface{} {
+			p := g.claudePostToolUseFailure(id, "WebFetch")
+			p["toolCall"] = map[string]interface{}{"id": huge}
 			return p
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries := len(g.auditEntriesOrNone())
+			judged := len(g.judgeRequests())
 			got := g.run(harness.HarnessUnknown, tc.payload())
-			if len(g.auditEntriesOrNone()) == entries {
-				t.Fatalf("no gate decision recorded (exit %d, stdout %q, stderr %q); the envelope skipped the gate", got.code, got.stdout, got.stderr)
+			requireMCPBlocked(t, harness.HarnessClaudeCode, got, "")
+			if len(g.judgeRequests()) != judged {
+				t.Fatal("sent a mixed envelope to the judge")
+			}
+			if state, err := session.LoadSession(id); err != nil || state != nil {
+				t.Fatalf("mixed envelope wrote state: %+v, error %v", state, err)
 			}
 		})
 	}
 }
 
-func (g *mcpGate) auditEntriesOrNone() []map[string]interface{} {
-	g.t.Helper()
-	if _, err := os.Stat(g.auditLog); os.IsNotExist(err) {
-		return nil
+func TestTaintHooks_DuplicatePostMarkerIsGated(t *testing.T) {
+	g := newMCPGate(t)
+	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
+	p := g.antigravityPostToolUse("duplicate-marker", "call_mcp_tool", mcpCall, "x", "")
+	p["ToolCall"] = map[string]interface{}{"id": "call_2", "name": "run_command", "args": map[string]interface{}{"CommandLine": "ls"}}
+	got := g.run(harness.HarnessUnknown, p)
+	if _, err := os.Stat(g.auditLog); err != nil {
+		t.Fatalf("expected a pending decision (exit %d, stdout %q, stderr %q): %v", got.code, got.stdout, got.stderr, err)
 	}
-	return g.auditEntries()
 }
 
 // A post event larger than the gate reads is still a post event when its
@@ -321,6 +333,14 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		if got.code != 0 || got.stdout != "{}\n" {
 			t.Fatalf("reply = exit %d stdout %.200q, want exit 0 and {}", got.code, got.stdout)
 		}
+		requireTainted(t, id)
+	})
+	t.Run("antigravity oversized error", func(t *testing.T) {
+		id := "taint-hooks-oversized-antigravity-error"
+		// json.Marshal sorts object keys, matching the recorded failure
+		// envelope's conversationId, cwd, error, hookEventName order.
+		got := g.run(harness.HarnessAntigravity, g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "", huge))
+		requireMCPBlocked(t, harness.HarnessAntigravity, got, "force_ask")
 		requireTainted(t, id)
 	})
 	t.Run("claude post", func(t *testing.T) {
@@ -355,39 +375,77 @@ func requireTainted(t *testing.T, id string) {
 	}
 }
 
-// When a post event cannot finish (an internal error or the gate deadline),
-// Antigravity still gets the empty object its PostToolUse protocol expects.
-func TestTaintHooks_AntigravityPostFailureRepliesEmptyObject(t *testing.T) {
+// A classified post event records taint before a failure delivering diagnostics.
+func TestTaintHooks_AntigravityPostRecordsTaintBeforeDiagnostics(t *testing.T) {
 	g := newMCPGate(t)
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
-	post := g.antigravityPostToolUse("taint-hooks-post-failure", "call_mcp_tool", mcpCall, "x", "")
 	loaded := gateLoadConfig
+	const diagnostic = "test post-tool diagnostic"
+	gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
+		cfg := loaded(call)
+		cfg.Diagnostics = []string{diagnostic}
+		return cfg
+	}
+	t.Cleanup(func() { gateLoadConfig = loaded })
 
-	t.Run("internal error", func(t *testing.T) {
-		gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { panic("config") }
-		t.Cleanup(func() { gateLoadConfig = loaded })
-		got := g.run(harness.HarnessAntigravity, post)
-		if got.code != 0 || got.stdout != "{}\n" {
-			t.Fatalf("reply = exit %d stdout %q, want exit 0 and {}", got.code, got.stdout)
-		}
-	})
-	t.Run("deadline", func(t *testing.T) {
-		release := make(chan struct{})
-		gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
-			<-release
-			return loaded(call)
-		}
-		t.Cleanup(func() { close(release); gateLoadConfig = loaded })
-		raw, err := json.Marshal(post)
+	run := func(t *testing.T, ctx context.Context, id string, stderr hookDiagnosticWriter) {
+		t.Helper()
+		raw, err := json.Marshal(g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "x", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var stdout, stderr bytes.Buffer
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		code := runGate(ctx, harness.HarnessAntigravity, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, &stderr})
+		var stdout bytes.Buffer
+		code := runGate(ctx, harness.HarnessAntigravity, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, stderr})
 		if code != 0 || stdout.String() != "{}\n" {
 			t.Fatalf("reply = exit %d stdout %q, want exit 0 and {}", code, stdout.String())
 		}
+		requireTainted(t, id)
+	}
+
+	t.Run("internal error", func(t *testing.T) {
+		var stderr bytes.Buffer
+		run(t, context.Background(), "post-panic", func(data []byte) (int, error) {
+			if strings.Contains(string(data), diagnostic) {
+				panic("diagnostic write")
+			}
+			return stderr.Write(data)
+		})
+		if !strings.Contains(stderr.String(), hookInternalError) {
+			t.Fatalf("stderr = %q, want the internal error diagnostic", stderr.String())
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan struct{})
+		release := make(chan struct{})
+		finished := make(chan struct{})
+		t.Cleanup(func() {
+			close(release)
+			select {
+			case <-started:
+				<-finished
+			default:
+			}
+		})
+		var stderr bytes.Buffer
+		run(t, ctx, "post-deadline", func(data []byte) (int, error) {
+			if strings.Contains(string(data), diagnostic) {
+				defer close(finished)
+				close(started)
+				// Exercise deadline handling with the worker still in its final write.
+				cancel()
+				<-release
+				return len(data), nil
+			}
+			return stderr.Write(data)
+		})
+		if !strings.Contains(stderr.String(), "exceeded its evaluation deadline") {
+			t.Fatalf("stderr = %q, want the deadline diagnostic", stderr.String())
+		}
 	})
 }
+
+type hookDiagnosticWriter func([]byte) (int, error)
+
+func (w hookDiagnosticWriter) Write(data []byte) (int, error) { return w(data) }

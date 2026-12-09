@@ -64,30 +64,11 @@ func isUntrustedTool(call *harness.NormalizedToolCall) bool {
 // a lock timeout or failed state write still taints the gate's next decision.
 // Only when both writes fail is the taint lost; that is reported on stderr.
 func runPostToolUse(call *harness.NormalizedToolCall, cfg *config.Config, stdout, stderr io.Writer) int {
+	toolName := markToolTaint(call, cfg, stderr)
 	if call.Harness == harness.HarnessAntigravity {
 		fmt.Fprintln(stdout, "{}")
 	}
-	mode := cfg.EffectiveTaintMode()
-	if mode == config.TaintModeOff || !isUntrustedTool(call) {
-		return 0
-	}
-	session.SetSessionTTL(cfg.IntentTTL())
-	sessionID := call.SessionID
-	if sessionID == "" {
-		sessionID = "default"
-	}
-	toolName := call.ToolName
-	if strings.TrimSpace(toolName) == "" {
-		toolName = "unknown tool"
-	}
-	if err := session.MarkTainted(sessionID, toolName, time.Now()); err != nil {
-		if errors.Is(err, session.ErrTaintNotRecorded) {
-			fmt.Fprintf(stderr, "jev-guard: failed to record taint from %s for session '%s'; later calls are not tainted: %v\n", toolName, sessionID, err)
-		} else {
-			fmt.Fprintf(stderr, "jev-guard: taint from %s for session '%s' kept in its marker file: %v\n", toolName, sessionID, err)
-		}
-	}
-	if mode != config.TaintModeEnforce || call.Harness == harness.HarnessAntigravity {
+	if toolName == "" || cfg.EffectiveTaintMode() != config.TaintModeEnforce || call.Harness == harness.HarnessAntigravity {
 		return 0
 	}
 	event := call.HookEvent
@@ -107,6 +88,30 @@ func runPostToolUse(call *harness.NormalizedToolCall, cfg *config.Config, stdout
 	}
 	fmt.Fprintln(stdout, string(data))
 	return 0
+}
+
+// markToolTaint returns the tool name to warn about even if persistence fails.
+func markToolTaint(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer) string {
+	if cfg.EffectiveTaintMode() == config.TaintModeOff || !isUntrustedTool(call) {
+		return ""
+	}
+	session.SetSessionTTL(cfg.IntentTTL())
+	sessionID := call.SessionID
+	if sessionID == "" {
+		sessionID = "default"
+	}
+	toolName := call.ToolName
+	if strings.TrimSpace(toolName) == "" {
+		toolName = "unknown tool"
+	}
+	if err := session.MarkTainted(sessionID, toolName, time.Now()); err != nil {
+		if errors.Is(err, session.ErrTaintNotRecorded) {
+			fmt.Fprintf(stderr, "jev-guard: failed to record taint from %s for session '%s'; later calls are not tainted: %v\n", toolName, sessionID, err)
+		} else {
+			fmt.Fprintf(stderr, "jev-guard: taint from %s for session '%s' kept in its marker file: %v\n", toolName, sessionID, err)
+		}
+	}
+	return toolName
 }
 
 // applyTaint tightens an ALLOW while the session is tainted by untrusted tool

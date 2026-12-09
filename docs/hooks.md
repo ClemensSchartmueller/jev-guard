@@ -108,7 +108,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
 ```
 
 > [!NOTE]
-> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`, except for MCP calls, which get exit code 0 and no output so Claude Code's own permission rules decide. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. A `PostToolUse` or `PostToolUseFailure` payload is recognized by its `hook_event_name` and is never gated as a pending call. It always exits 0. With `taint_mode: "enforce"` it also returns `hookSpecificOutput.additionalContext` (with the matching `hookEventName`) that tells the model to treat the output as data.
+> `jev-guard` formats Claude Code `PreToolUse` verdicts using the standard `hookSpecificOutput.permissionDecision` schema. `ALLOW` is returned as `permissionDecision: "allow"`, except for MCP calls, which get exit code 0 and no output so Claude Code's own permission rules decide. `ASK` and `DENY` verdicts are returned as exit code 2 with the reason on stderr (Codex uses a JSON deny instead; see below). Ingest confirmations go to stderr so they never pollute your prompt. When jev-guard recognizes a `PostToolUse` or `PostToolUseFailure` event from its `hook_event_name`, the hook exits 0. With `taint_mode: "enforce"`, a matching tool gets a `hookSpecificOutput.additionalContext` warning (with the matching `hookEventName`) when the handler runs to completion.
 
 ## Codex CLI (`.codex/hooks.json`)
 
@@ -184,7 +184,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
   "jev-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|search_web|read_file|write_file|edit_file",
         "hooks": [
           {
             "type": "command",
@@ -209,11 +209,13 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
 }
 ```
 
-If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The matcher covers both the Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) and the Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`).
+If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The `PreToolUse` matcher covers Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`), Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`), and outbound page fetches (`read_url_content`) and web searches (`search_web`).
 
 On Windows, Antigravity runs hook commands as `cmd /s /c "<command>"`, passing the command to cmd.exe unchanged. `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, such as `"C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe"`, which cmd.exe runs as is. For that quoted fallback, `init` refuses a path that contains `%`, `!`, `^`, `$`, a backtick or a double quote, conservatively excluding characters cmd.exe could expand or read as the end of the quotes. `doctor` warns when an Antigravity command contains `!`, which cmd.exe rewrites when delayed expansion is enabled.
 
-`PostToolUse` marks the session (the `conversationId`) as tainted after an MCP tool or resource call (`call_mcp_tool`, `mcp_<server>_<tool>`, `list_resources`, `read_resource`) or `read_url_content` returns (see [Tool-output taint](security-model.md#tool-output-taint)). Antigravity sends `PostToolUse` for failed calls too, with the error text in `error`, so an MCP error result taints the session as well. The payload is recognized by its `hookEventName` next to a `toolCall` object and is never gated as a pending call. It always exits 0 and answers with the empty object `{}`, which is the only output Antigravity documents for this event; Antigravity has no field for passing a warning to the model, so `taint_mode: "enforce"` only changes later decisions. It sends no tool output anywhere.
+`PostToolUse` marks the session (the `conversationId`) as tainted after an MCP tool or resource call (`call_mcp_tool`, `mcp_<server>_<tool>`, `list_resources`, `read_resource`), a page fetch (`read_url_content`), or a web search (`search_web`) returns. Antigravity sends `PostToolUse` for failed calls too, with the error text in `error`, so an MCP error result taints the session as well. Once jev-guard identifies a `PostToolUse` event, the hook exits 0 and replies with `{}`. Enforcement changes later verdicts for the conversation. [Tool-output taint](security-model.md#tool-output-taint)
+
+If an oversized payload cuts off the event marker, `--antigravity-hook` replies with `force_ask` and records taint when the prefix still identifies the conversation and taint is enabled. When the prefix also cuts off the conversation ID, jev-guard cannot record taint for that conversation. [Gate failure handling](security-model.md#semantic-evaluation-with-typesafe-ai)
 
 Antigravity needs no other hooks. Its payload has a transcript path but not the prompt text, so by default it gets no intent. `jev-guard init --agent antigravity` installs the tool gates and removes any older managed `PreInvocation` ingest hook. Do not add that hook back.
 
