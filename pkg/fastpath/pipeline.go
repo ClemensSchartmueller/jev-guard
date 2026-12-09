@@ -248,7 +248,7 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 	for _, word := range read.words {
 		// PowerShell may pass an option with a "." or ":" in it to a program as two
 		// arguments (-ex.txt as -ex .txt), or bind it as -Name:value.
-		if looksLikeOption(word) && strings.ContainsAny(word, ".: ") {
+		if strings.HasPrefix(word, "-") && strings.ContainsAny(word, ".: ") {
 			return false, nil
 		}
 	}
@@ -261,7 +261,7 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 // a quote. PowerShell may split such a word where the quote starts.
 func optionHoldsQuote(args string) bool {
 	for _, field := range strings.Fields(args) {
-		if looksLikeOption(field) && strings.ContainsAny(field, `"'`+shell.PowerShellQuoteChars) {
+		if strings.HasPrefix(field, "-") && strings.ContainsAny(field, `"'`) {
 			return true
 		}
 	}
