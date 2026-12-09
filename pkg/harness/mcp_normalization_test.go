@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -165,12 +166,9 @@ func TestBuiltInToolsHaveNoMCPBlock(t *testing.T) {
 }
 
 // MCP arguments are walked recursively. Values under path-like keys at any depth,
-// local path-shaped strings and file URIs are targets; API identifiers are not.
+// local path-shaped strings and file URIs are targets; API identifiers are not. A
+// home-relative name is kept as written: a server may or may not expand "~".
 func TestMCPArgumentTargets(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
 	outside := t.TempDir() // an absolute path whose first component exists
 	args := map[string]interface{}{
 		"repo":     "owner/repo",
@@ -196,14 +194,13 @@ func TestMCPArgumentTargets(t *testing.T) {
 		got[target] = true
 	}
 	for _, want := range []string{
-		"src/main.go", outside + "/notes.txt", "../up.txt", "file:///etc/hosts", "./here.txt",
-		filepath.Join(home, "notes.txt"),
+		"src/main.go", outside + "/notes.txt", "../up.txt", "file:///etc/hosts", "./here.txt", "~/notes.txt",
 	} {
 		if !got[want] {
 			t.Errorf("missing target %q in %q", want, call.Targets())
 		}
 	}
-	for _, unwanted := range []string{"owner/repo", "/v1/issues", "plain text", "https://example.com/a", "https://example.com/b", "~/notes.txt"} {
+	for _, unwanted := range []string{"owner/repo", "/v1/issues", "plain text", "https://example.com/a", "https://example.com/b"} {
 		if got[unwanted] {
 			t.Errorf("unexpected target %q", unwanted)
 		}
@@ -235,5 +232,55 @@ func TestMCPArgumentWalkLimits(t *testing.T) {
 				t.Fatalf("arguments over the walk limits not marked unverified")
 			}
 		})
+	}
+}
+
+// Past the node limit the walk reads nothing more, object keys included.
+func TestMCPArgumentWalkStopsAtNodeLimit(t *testing.T) {
+	for name, value := range map[string]interface{}{
+		"wide object": func() interface{} {
+			wide := map[string]interface{}{}
+			for i := 0; i < 2*maxMCPArgumentNodes; i++ {
+				wide[fmt.Sprintf("k%05d", i)] = 1
+			}
+			return wide
+		}(),
+		"many small objects": func() interface{} {
+			list := make([]interface{}, 0, maxMCPArgumentNodes)
+			for i := 0; i < maxMCPArgumentNodes; i++ {
+				list = append(list, map[string]interface{}{fmt.Sprintf("a%d", i): 1, fmt.Sprintf("b%d", i): 2})
+			}
+			return list
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			scan := scanMCPArguments(map[string]interface{}{"a": value}, []string{t.TempDir()})
+			if !scan.Unverified {
+				t.Fatal("arguments over the node limit not marked unverified")
+			}
+			if len(scan.Strings) > maxMCPArgumentNodes {
+				t.Fatalf("read %d strings past the node limit", len(scan.Strings))
+			}
+		})
+	}
+}
+
+// Keys are split into words, so a path-like last word marks a path key and a word that only
+// ends in "path" or "file" does not.
+func TestMCPPathLikeKeys(t *testing.T) {
+	for _, key := range []string{"path", "output_path", "configFile", "source-dirs", "directories", "folders", "uris", "filenames", "workingDirectory", "repo_path", "rootDir"} {
+		if !isPathLikeKey(key) {
+			t.Errorf("%q is not a path key", key)
+		}
+	}
+	for _, key := range []string{"profile", "dockerfile", "xpath", "jsonpath", "body", "text"} {
+		if isPathLikeKey(key) {
+			t.Errorf("%q is a path key", key)
+		}
+	}
+	for _, key := range []string{"cwd", "base_dir", "working_directory", "repo_path", "rootDir", "dir"} {
+		if !isDirKey(key) {
+			t.Errorf("%q is not a directory key", key)
+		}
 	}
 }

@@ -679,7 +679,7 @@ func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool
 	dirs := callWorkingDirs(call)
 	// The target is checked by CheckAntiTampering as given; here it is also resolved from
 	// each working directory.
-	targets := append([]string{call.TargetPath}, call.AdditionalTargets...)
+	targets := call.Targets()
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
 		for _, target := range harness.PatchFileTargets(text) {
 			target = strings.TrimSpace(target)
@@ -754,15 +754,27 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 		}
 	}
 	for _, target := range call.Targets() {
-		paths, ok := LocalTargetPaths(target)
+		paths, ok := TargetPaths(call, target)
 		if !ok {
-			paths = mcpStringForms(target)
+			// The target cannot be verified (the call is asked about), but it is denied when
+			// any reading of it reaches the security directory: each line, a decoded file URI,
+			// and a home-relative name under the home directory.
+			paths = nil
+			for _, form := range mcpStringForms(target) {
+				paths = append(paths, form)
+				if home := expandHome(form); home != form {
+					paths = append(paths, home)
+				}
+			}
 		}
 		for _, path := range paths {
 			// A relative target is resolved from every directory the server may use, never
-			// from the hook process directory.
+			// from the hook process directory, both as the OS does and lexically cleaned, as
+			// a server that normalizes the name would.
 			for _, dir := range targetDirs(call) {
-				if session.IsJevguardPathWithLookups(joinCwd(path, dir), e.Paths) {
+				joined := joinCwd(path, dir)
+				if session.IsJevguardPathWithLookups(joined, e.Paths) ||
+					session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths) {
 					return true
 				}
 			}

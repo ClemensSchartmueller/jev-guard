@@ -512,3 +512,37 @@ func TestEvalReportsMCPMetadata(t *testing.T) {
 		t.Fatalf("mcp = %v, want %v", report.MCP, want)
 	}
 }
+
+// eval reports an MCP target as contained only when it is contained from every directory the
+// server may resolve it against, as the pre-allow checks require.
+func TestEvalMCPContainmentUsesArgumentDirectories(t *testing.T) {
+	e := newEvalEnv(t, "")
+	ws := e.workspace()
+	sub := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := filepath.Join(e.root, "payload.json")
+	raw, err := json.Marshal(map[string]interface{}{
+		"conversationId": "c1", "workspacePaths": []string{ws}, "cwd": sub,
+		"toolCall": map[string]interface{}{"name": "call_mcp_tool", "args": map[string]interface{}{
+			"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"cwd": ws, "path": "../outside.txt"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(payload, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stdout, stderr := e.run("--payload", payload, "--offline", "--json")
+	var report struct {
+		Contained *bool `json:"boundary_contained"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("%v: %s %s", err, stdout, stderr)
+	}
+	if report.Contained == nil || *report.Contained {
+		t.Fatalf("boundary_contained = %v, want false: %s", report.Contained, stdout)
+	}
+}

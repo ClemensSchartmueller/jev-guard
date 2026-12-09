@@ -99,6 +99,8 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		}
 		key := target
 		target, directoryOps, windows := hookTargetMode(target)
+		// A server may move or remove whatever an MCP argument names, directories included.
+		directoryOps = directoryOps || call.MCP != nil
 		if !strings.ContainsAny(target, "*?[{") || seenPatterns[key] {
 			continue
 		}
@@ -123,7 +125,10 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	protectedRead := false
 	for _, target := range targets {
 		target, directoryOps, _ := hookTargetMode(target)
-		if strings.ContainsAny(target, "*?[{") {
+		directoryOps = directoryOps || call.MCP != nil
+		// A pattern was matched above. An MCP argument is not expanded by a shell, so it is
+		// also the literal name of a file, which may be an alias.
+		if strings.ContainsAny(target, "*?[{") && call.MCP == nil {
 			continue
 		}
 		// An MCP target is a local path even when it looks like a URI (see scanMCPArguments).

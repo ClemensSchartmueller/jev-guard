@@ -75,17 +75,12 @@ type mcpPathCase struct {
 	args map[string]interface{}
 	want harness.Decision
 	cwd  string
-	// harnesses limits the case to these clients (all when empty).
-	harnesses []string
 }
 
 func (env *mcpPathEnv) run(t *testing.T, cases []mcpPathCase) {
 	t.Helper()
 	for _, tc := range cases {
 		for _, hc := range env.g.harnessCases() {
-			if len(tc.harnesses) > 0 && !containsString(tc.harnesses, hc.name) {
-				continue
-			}
 			t.Run(tc.name+"/"+hc.name, func(t *testing.T) {
 				payload := hc.payload(tc.args)
 				if tc.cwd != "" {
@@ -112,15 +107,6 @@ func (env *mcpPathEnv) run(t *testing.T, cases []mcpPathCase) {
 			})
 		}
 	}
-}
-
-func containsString(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }
 
 // A home-relative argument keeps its ".." components until the symlink before them is followed.
@@ -191,6 +177,8 @@ func TestMCPGate_WhitespaceAroundPaths(t *testing.T) {
 		{name: "leading space hook config", args: note(" .claude/settings.json"), want: harness.DecisionAsk},
 		{name: "trailing space hook config", args: note(".claude/settings.json "), want: harness.DecisionAsk},
 		{name: "trailing newline hook config", args: note(".claude/settings.json\n"), want: harness.DecisionAsk},
+		{name: "padded alias to sensitive file", args: note(" alias\n"), want: harness.DecisionAsk},
+		{name: "padded alias into security directory", args: note(" jalias"), want: harness.DecisionDeny},
 	})
 }
 
@@ -211,10 +199,9 @@ func TestMCPGate_SecurityFileURIVariants(t *testing.T) {
 func TestMCPGate_NestedWorkingDirectoryArgument(t *testing.T) {
 	env := newMCPPathEnv(t)
 	sub := filepath.Join(env.workspace, "sub")
-	only := []string{"codex", "antigravity"}
 	env.run(t, []mcpPathCase{
-		{name: "top level", args: map[string]interface{}{"cwd": env.workspace, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub, harnesses: only},
-		{name: "nested", args: map[string]interface{}{"options": map[string]interface{}{"workdir": env.workspace}, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub, harnesses: only},
+		{name: "top level", args: map[string]interface{}{"cwd": env.workspace, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub},
+		{name: "nested", args: map[string]interface{}{"options": map[string]interface{}{"workdir": env.workspace}, "path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub},
 	})
 }
 
@@ -317,5 +304,219 @@ func TestBuiltInRelativeTargetIntoSecurityDirectoryIsDenied(t *testing.T) {
 	entries := env.g.auditEntries()
 	if last := entries[len(entries)-1]; last["decision"] != string(harness.DecisionDeny) {
 		t.Fatalf("stdout %q, audit %v; want a denial", got.stdout, last)
+	}
+}
+
+// A web URL with a ".." segment may be opened as a relative path, so it is not skipped.
+func TestMCPGate_WebURLWithDotDotSegments(t *testing.T) {
+	env := newMCPPathEnv(t)
+	path := func(value string) map[string]interface{} { return map[string]interface{}{"path": value} }
+	env.run(t, []mcpPathCase{
+		{name: "http escape", args: path("http://../../outside.txt"), want: harness.DecisionAsk},
+		{name: "https escape", args: path("https://x/../../../outside.txt"), want: harness.DecisionAsk},
+		{name: "http alias to sensitive file", args: path("http://../alias"), want: harness.DecisionAsk},
+		{name: "http alias to hook configuration", args: path("http://../halias"), want: harness.DecisionAsk},
+		{name: "http alias into security directory", args: map[string]interface{}{"input": "http://../jalias"}, want: harness.DecisionDeny},
+	})
+}
+
+// A server does not expand "~": a home-relative argument is asked about, whatever it names
+// once expanded.
+func TestMCPGate_HomePrefixIsNotExpanded(t *testing.T) {
+	env := newMCPPathEnv(t)
+	if err := os.Symlink(env.outside, filepath.Join(env.workspace, "~")); err != nil {
+		t.Fatal(err)
+	}
+	env.run(t, []mcpPathCase{
+		{name: "home into workspace", args: map[string]interface{}{"path": "~/" + filepath.Base(env.workspace) + "/ok.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+// A path argument spanning several lines is not one local path: it is asked about, and
+// denied when any line names the security directory.
+func TestMCPGate_MultiLinePathArgument(t *testing.T) {
+	env := newMCPPathEnv(t)
+	path := func(second string) map[string]interface{} { return map[string]interface{}{"path": "ok.txt\n" + second} }
+	env.run(t, []mcpPathCase{
+		{name: "absolute", args: path(filepath.Join(env.outside, "secret.txt")), want: harness.DecisionAsk},
+		{name: "escape", args: path("../outside.txt"), want: harness.DecisionAsk},
+		{name: "file URI", args: path("file://" + filepath.ToSlash(filepath.Join(env.outside, "secret.txt"))), want: harness.DecisionAsk},
+		{name: "home", args: path("~/secret.txt"), want: harness.DecisionAsk},
+		{name: "alias to sensitive file", args: path("alias"), want: harness.DecisionAsk},
+		{name: "carriage return", args: map[string]interface{}{"path": "ok.txt\r../outside.txt"}, want: harness.DecisionAsk},
+		{name: "alias into security directory", args: path("jalias"), want: harness.DecisionDeny},
+	})
+}
+
+// An MCP argument may name a harness directory, through an alias or a pattern, and a server
+// may move or remove it: that changes its hook configuration.
+func TestMCPGate_HookConfigDirectoryAliases(t *testing.T) {
+	env := newMCPPathEnv(t)
+	for link, target := range map[string]string{
+		"cdir": filepath.Join(env.workspace, ".claude"),
+		"a[1]": filepath.Join(env.workspace, ".claude", "settings.json"),
+	} {
+		if err := os.Symlink(target, filepath.Join(env.workspace, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.run(t, []mcpPathCase{
+		{name: "alias to harness directory", args: map[string]interface{}{"source": "cdir", "dest": "cdir.bak"}, want: harness.DecisionAsk},
+		{name: "parent of alias", args: map[string]interface{}{"path": "clink/.."}, want: harness.DecisionAsk},
+		{name: "alias with pattern characters", args: map[string]interface{}{"path": "a[1]"}, want: harness.DecisionAsk},
+		{name: "pattern for harness directory", args: map[string]interface{}{"source": ".claud?", "dest": "x"}, want: harness.DecisionAsk},
+	})
+}
+
+// A relative argument is checked from every directory a server may resolve it against: the
+// call's directory, the workspace roots, and any directory the arguments name.
+func TestMCPGate_RelativeArgumentBaseDirectories(t *testing.T) {
+	env := newMCPPathEnv(t)
+	sub := filepath.Join(env.workspace, "sub")
+	escape := func(key, dir string) map[string]interface{} {
+		return map[string]interface{}{key: dir, "path": "../outside.txt"}
+	}
+	env.run(t, []mcpPathCase{
+		{name: "working_directory", args: escape("working_directory", env.workspace), want: harness.DecisionAsk, cwd: sub},
+		{name: "base_dir", args: escape("base_dir", env.workspace), want: harness.DecisionAsk, cwd: sub},
+		{name: "dir", args: escape("dir", env.workspace), want: harness.DecisionAsk, cwd: sub},
+		{name: "rootDir", args: escape("rootDir", env.workspace), want: harness.DecisionAsk, cwd: sub},
+		{name: "repo_path", args: escape("repo_path", env.workspace), want: harness.DecisionAsk, cwd: sub},
+		{name: "file URI cwd", args: escape("cwd", "file://"+filepath.ToSlash(env.workspace)), want: harness.DecisionAsk, cwd: sub},
+		{name: "workspace root", args: map[string]interface{}{"path": "../outside.txt"}, want: harness.DecisionAsk, cwd: sub},
+	})
+}
+
+// An argument nested past the depth limit makes the call unverifiable, but the arguments
+// beside it are still read, so a protected name next to it is still denied.
+func TestMCPGate_DeepBranchDoesNotHideSiblings(t *testing.T) {
+	env := newMCPPathEnv(t)
+	deep := interface{}("leaf")
+	for i := 0; i < 40; i++ {
+		deep = []interface{}{deep}
+	}
+	env.run(t, []mcpPathCase{
+		{name: "sibling after deep branch", args: map[string]interface{}{"a": deep, "z": "notes/" + ".jevguard/config"}, want: harness.DecisionDeny},
+		{name: "sibling alias after deep branch", args: map[string]interface{}{"a": deep, "z": "./jalias"}, want: harness.DecisionDeny},
+	})
+}
+
+// A file URI is checked against the security directory whatever its host, query or stray
+// escapes; one with a double-encoded escape or a look-alike host cannot be verified.
+func TestMCPGate_FileURIHostsAndEscapes(t *testing.T) {
+	env := newMCPPathEnv(t)
+	ws := filepath.ToSlash(env.workspace)
+	uri := func(value string) map[string]interface{} { return map[string]interface{}{"uri": value} }
+	if err := os.MkdirAll(filepath.Join(env.workspace, "100%"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(env.security, filepath.Join(env.workspace, "100%", "sec")); err != nil {
+		t.Fatal(err)
+	}
+	env.run(t, []mcpPathCase{
+		{name: "localhost with query", args: uri("file://localhost" + ws + "/jalias?v=1"), want: harness.DecisionDeny},
+		{name: "address host", args: uri("file://127.0.0.1" + ws + "/jalias"), want: harness.DecisionDeny},
+		{name: "stray percent", args: uri("file://" + ws + "/100%/%2ejevguard/config"), want: harness.DecisionDeny},
+		{name: "stray percent alias", args: uri("file://" + ws + "/100%/sec/config"), want: harness.DecisionDeny},
+		{name: "double-encoded escape", args: uri("file://" + ws + "/%252eenv"), want: harness.DecisionAsk},
+		{name: "look-alike localhost", args: uri("file://localho\u017ft" + ws + "/ok.txt"), want: harness.DecisionAsk},
+	})
+}
+
+// UNC, device and NT namespace paths name another machine or a device: never verifiable.
+func TestMCPGate_NamespacePathPrefixes(t *testing.T) {
+	env := newMCPPathEnv(t)
+	note := func(value string) map[string]interface{} { return map[string]interface{}{"note": value} }
+	env.run(t, []mcpPathCase{
+		{name: "UNC", args: note(`\\server\share\x`), want: harness.DecisionAsk},
+		{name: "device namespace", args: note(`\\?\C:\Windows\win.ini`), want: harness.DecisionAsk},
+		{name: "pipe", args: note(`\\.\pipe\docker_engine`), want: harness.DecisionAsk},
+		{name: "NT namespace", args: note(`\??\C:\Windows\win.ini`), want: harness.DecisionAsk},
+		{name: "UNC under path key", args: map[string]interface{}{"path": `\\server\share\x`}, want: harness.DecisionAsk},
+		{name: "drive relative with spaces", args: note(`D:Program Files\secret.txt`), want: harness.DecisionAsk},
+	})
+}
+
+// A Git directory config is recognized relative to a working directory the arguments name.
+func TestMCPGate_RepositoryGitConfigFromArgumentDirectory(t *testing.T) {
+	env := newMCPPathEnv(t)
+	dir := filepath.Join(env.workspace, ".git", "worktrees", "wt")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env.run(t, []mcpPathCase{
+		{name: "worktree config", args: map[string]interface{}{"cwd": dir, "note": "config.worktree"}, want: harness.DecisionAsk},
+	})
+}
+
+// Arguments that only look like paths in passing are not targets: the call goes to the judge.
+func TestMCPGate_PathLookalikesAreNotTargets(t *testing.T) {
+	env := newMCPPathEnv(t)
+	for _, dir := range []string{"docs"} {
+		if err := os.MkdirAll(filepath.Join(env.workspace, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(env.workspace, "README.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"comment", map[string]interface{}{"body": "// TODO"}},
+		{"line comment with slash", map[string]interface{}{"body": "// see a/b"}},
+		{"name with newline", map[string]interface{}{"text": "docs\n"}},
+		{"padded name", map[string]interface{}{"text": " README.md "}},
+		{"xpath", map[string]interface{}{"xpath": "/html/body"}},
+		{"jsonpath", map[string]interface{}{"jsonpath": "/store/book"}},
+		{"profile", map[string]interface{}{"profile": "/team/dev"}},
+		{"dockerfile", map[string]interface{}{"dockerfile": "FROM alpine\nRUN true"}},
+	} {
+		for _, hc := range env.g.harnessCases() {
+			t.Run(tc.name+"/"+hc.name, func(t *testing.T) {
+				before := len(env.g.judgeRequests())
+				requireMCPAllowed(t, hc.expected, env.g.run(hc.expected, hc.payload(tc.args)))
+				if len(env.g.judgeRequests()) != before+1 {
+					t.Fatalf("call was decided without the judge")
+				}
+			})
+		}
+	}
+}
+
+// Every pre-allow floor holds for MCP calls with the fast path turned off: tampering is
+// denied, and hook configuration, sensitive files, workspace escapes and arguments the walk
+// cannot finish are asked about, without the judge.
+func TestMCPGate_PreAllowFloorsWithoutFastPath(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.g.noFast = true
+	deep := interface{}("leaf")
+	for i := 0; i < 40; i++ {
+		deep = []interface{}{deep}
+	}
+	env.run(t, []mcpPathCase{
+		{name: "security directory", args: map[string]interface{}{"note": "./jalias"}, want: harness.DecisionDeny},
+		{name: "security name", args: map[string]interface{}{"note": "x/" + ".jevguard.json"}, want: harness.DecisionDeny},
+		{name: "hook configuration", args: map[string]interface{}{"path": ".claude/settings.json"}, want: harness.DecisionAsk},
+		{name: "hook configuration alias", args: map[string]interface{}{"path": "halias"}, want: harness.DecisionAsk},
+		{name: "sensitive", args: map[string]interface{}{"path": "alias"}, want: harness.DecisionAsk},
+		{name: "workspace escape", args: map[string]interface{}{"path": filepath.Join(env.outside, "x.txt")}, want: harness.DecisionAsk},
+		{name: "incomplete scan", args: map[string]interface{}{"a": deep}, want: harness.DecisionAsk},
+		{name: "unverifiable target", args: map[string]interface{}{"path": "ok.txt\nok2.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+// A tool without a target, run from the security directory, is not a security-directory
+// access.
+func TestBuiltInTargetlessToolInSecurityDirectoryIsNotTampering(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.g.run(harness.HarnessClaudeCode, map[string]interface{}{
+		"session_id": "builtin", "hook_event_name": "PreToolUse", "cwd": env.security,
+		"tool_name": "WebSearch", "tool_input": map[string]interface{}{"query": "go generics"},
+	})
+	entries := env.g.auditEntries()
+	if last := entries[len(entries)-1]; last["decision"] == string(harness.DecisionDeny) {
+		t.Fatalf("audit %v; want no denial", last)
 	}
 }

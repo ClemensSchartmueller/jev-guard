@@ -3,7 +3,6 @@ package fastpath
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -228,7 +227,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 		return f.checkSensitiveTarget(call, "", call.Cwd, arguments, e)
 	}
 	for _, target := range targets {
-		paths, ok := LocalTargetPaths(target)
+		paths, ok := TargetPaths(call, target)
 		if !ok {
 			return unverifiableTargetReason, nil
 		}
@@ -244,14 +243,34 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 }
 
 // targetDirs returns the directories a call's relative targets are resolved from: the call's
-// directory, and for an MCP call every working directory its arguments name, since the
-// server may use any of them.
+// directory, and for an MCP call also each workspace root and every working directory its
+// arguments name, since the server may use any of them.
 func targetDirs(call *harness.NormalizedToolCall) []string {
+	if call.MCP == nil {
+		return []string{call.Cwd}
+	}
 	dirs := []string{call.Cwd}
-	if call.MCP != nil {
-		dirs = append(dirs, call.MCP.ArgumentDirs...)
+	for _, dir := range append(call.MCPBaseDirs(), call.MCP.ArgumentDirs...) {
+		if !containsDir(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
 	}
 	return dirs
+}
+
+// TargetDirs returns the directories a call's relative targets are resolved from (see
+// targetDirs). A target is contained only when it is contained from each of them.
+func TargetDirs(call *harness.NormalizedToolCall) []string {
+	return targetDirs(call)
+}
+
+func containsDir(dirs []string, dir string) bool {
+	for _, existing := range dirs {
+		if existing == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // checkSensitiveTarget applies the sensitive patterns to one local spelling of the target
@@ -318,8 +337,10 @@ func (f *Filter) checkSensitiveMCPStrings(call *harness.NormalizedToolCall) stri
 			if reason := f.lexicalSensitiveReason(form); reason != "" {
 				return reason
 			}
-			if isRepoGitConfigCandidate(form, call.Cwd) {
-				return repoGitConfigReason
+			for _, dir := range targetDirs(call) {
+				if isRepoGitConfigCandidate(form, dir) {
+					return repoGitConfigReason
+				}
 			}
 		}
 	}
@@ -694,7 +715,7 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 		if call.MCP == nil && isURL(raw) {
 			continue
 		}
-		targets, ok := LocalTargetPaths(raw)
+		targets, ok := TargetPaths(call, raw)
 		if !ok {
 			return unverifiableTargetReason, nil
 		}
@@ -1160,36 +1181,16 @@ func isCustomURI(p string) bool {
 
 // extractFilePathFromURI returns the local path of a file URI: the percent-decoded path when
 // the URI parses (see parseFileURI), else a lexical best effort for the guards that match more,
-// not less. The sensitive and boundary checks use LocalTargetPaths, which rejects such URIs.
+// not less (see harness.FileURIPath). The sensitive and boundary checks use LocalTargetPaths,
+// which rejects such URIs.
 func extractFilePathFromURI(uriStr string) string {
 	if decoded, _, ok := parseFileURI(uriStr); ok {
 		return decoded
 	}
-	lower := strings.ToLower(uriStr)
-	var rest string
-	switch {
-	case strings.HasPrefix(lower, "file:///"):
-		rest = uriStr[len("file:///"):]
-		// On Windows: file:///C:/path -> C:/path; on POSIX: file:///etc/passwd -> /etc/passwd
-		if len(rest) < 2 || !isDriveLetter(rest[0]) || rest[1] != ':' {
-			rest = "/" + rest
-		}
-	case strings.HasPrefix(lower, "file://"):
-		rest = uriStr[len("file://"):] // the host stays, as part of the name
-	case strings.HasPrefix(lower, "file:"):
-		rest = uriStr[len("file:"):]
-	default:
-		return uriStr
+	if path, ok := harness.FileURIPath(uriStr); ok {
+		return filepath.ToSlash(path)
 	}
-	// The query and fragment are not part of the path, and the path is percent-decoded as a
-	// consumer would; an undecodable escape is kept as written.
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
-	}
-	if decoded, err := url.PathUnescape(rest); err == nil {
-		return decoded
-	}
-	return rest
+	return uriStr
 }
 
 func isDriveLetter(b byte) bool {
