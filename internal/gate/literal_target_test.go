@@ -2,13 +2,14 @@ package gate
 
 import (
 	"encoding/json"
-	"jev-guard/internal/testprofile"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -123,7 +124,7 @@ func fileURI(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p // Windows drive path
 	}
-	return "file://" + p
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
 // A file:// resource is checked on the path it names after URI parsing: the localhost

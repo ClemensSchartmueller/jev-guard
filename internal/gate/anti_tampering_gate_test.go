@@ -386,6 +386,9 @@ func TestHookConfigJudgeDenyOutranksFloor(t *testing.T) {
 
 func TestGuardSelfInvocationGate(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
+	// This test checks command classification. Separate tests exercise the work limit.
+	t.Cleanup(fastpath.SetAntiTamperingDeadlineForTesting(time.Time{}))
+	cwd := t.TempDir()
 	deny := []string{
 		"ingest --session x --prompt hi", "end-turn --session x", "end_turn --session x",
 		"clear-intent --all", "clear_intent --all", "cache clear", "init",
@@ -412,7 +415,7 @@ func TestGuardSelfInvocationGate(t *testing.T) {
 			for _, args := range class.args {
 				for _, form := range forms {
 					command := fmt.Sprintf(form, args)
-					trace := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: command}, cfg, true)
+					trace := traceGateEvaluation(&harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: cwd}, cfg, true)
 					if trace.Final == nil || trace.Final.Decision != class.decision || trace.Final.Source != fastpath.SourceSelfInvocation {
 						t.Errorf("enabled=%t command=%q: final=%+v; want %s", enabled, command, trace.Final, class.decision)
 					}

@@ -3,6 +3,7 @@ package gate
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"jev-guard/pkg/fastpath"
@@ -91,6 +92,9 @@ func TestMCPAllowEligibility_PlainOnly(t *testing.T) {
 // A directory whose entries cannot be read makes every call ineligible: the check cannot
 // tell whether an argument names one of them.
 func TestMCPAllowEligibility_UnreadableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory permission bits")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any directory")
 	}

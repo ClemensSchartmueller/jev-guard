@@ -17,59 +17,41 @@ import (
 // directories. The call's working directory can be farther down that tree.
 func CodexProjectMCPConcern(cwd, workspace string) string {
 	const uncertain = "could not locate project .codex/config.toml layers"
-	workspace, err := filepath.Abs(workspace)
+	workspace, realWorkspace, err := absoluteAndRealDirectory(workspace)
 	if err != nil {
 		return uncertain
 	}
 	if cwd == "" {
 		cwd = workspace
 	}
-	cwd, err = filepath.Abs(cwd)
+	cwd, realCwd, err := absoluteAndRealDirectory(cwd)
 	if err != nil {
 		return uncertain
 	}
-	realWorkspace, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
+	realRoot := boundary.FindGitRoot(realWorkspace)
+	if realRoot == "" {
+		realRoot = realWorkspace
+	}
+	root := realRoot
+	if workspace != realWorkspace {
+		root = boundary.FindGitRoot(workspace)
+		if root == "" {
+			root = workspace
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if _, within := pathWithinRoot(realRoot, resolvedRoot); err != nil || !within {
+			return uncertain
+		}
+	}
+	if _, within := pathWithinRoot(realRoot, realCwd); !within {
 		return uncertain
 	}
-	realCwd, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return uncertain
-	}
-	// Check both ancestor chains when the path in the hook uses symlinks.
-	if reason := checkCodexProjectMCP(realCwd, realWorkspace); reason != "" {
-		return reason
-	}
-	if cwd != realCwd || workspace != realWorkspace {
-		return checkCodexProjectMCP(cwd, workspace)
-	}
-	return ""
+	return checkMCPConfigLayers(cwd, realCwd, root, realRoot, uncertain, codexMCPConfigConcern)
 }
 
-func checkCodexProjectMCP(cwd, workspace string) string {
-	const uncertain = "could not locate project .codex/config.toml layers"
-	root := boundary.FindGitRoot(workspace)
-	if root == "" {
-		root = workspace
-	}
-	rel, err := filepath.Rel(root, cwd)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return uncertain
-	}
-	for {
-		dir := filepath.Join(root, rel, ".codex")
-		if reason := codexMCPConfigConcern(dir); reason != "" {
-			return reason
-		}
-		if rel == "." {
-			return ""
-		}
-		rel = filepath.Dir(rel)
-	}
-}
-
-func codexMCPConfigConcern(dir string) string {
+func codexMCPConfigConcern(layer string) string {
 	const unreadable = "could not read project .codex/config.toml"
+	dir := filepath.Join(layer, ".codex")
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return ""

@@ -2,7 +2,6 @@ package gate
 
 import (
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -61,7 +60,7 @@ func TestMCPGate_SecurityPatternsAtAnyDepth(t *testing.T) {
 // A file URI's local name loses its trailing dots, as on Windows, before the sensitive check.
 func TestMCPGate_FileURITrailingDotIsSensitive(t *testing.T) {
 	env := newMCPPathEnv(t)
-	uri := "file://" + filepath.ToSlash(env.workspace) + "/.ssh.?q=1"
+	uri := fileURI(env.workspace) + "/.ssh.?q=1"
 	for _, hc := range env.g.harnessCases() {
 		t.Run(hc.name, func(t *testing.T) {
 			env.g.run(hc.expected, hc.payload(map[string]interface{}{"uri": uri}))

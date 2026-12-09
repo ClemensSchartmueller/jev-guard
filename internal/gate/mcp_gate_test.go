@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
@@ -53,7 +54,7 @@ type mcpGateResult struct {
 
 func newMCPGate(t *testing.T) *mcpGate {
 	t.Helper()
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	g := &mcpGate{t: t, workspace: t.TempDir(), taintMode: config.TaintModeAudit}
 	// Codex reports the call's working directory; its workspace root is the hook process directory.
 	chdirForTest(t, g.workspace)
@@ -362,7 +363,7 @@ func TestMCPGate_PreAllowInvariants(t *testing.T) {
 		wantDecision string // Antigravity's reply
 	}{
 		{"security directory", nest(securityFile), "deny"},
-		{"security directory as file URI", nest("file://" + filepath.ToSlash(securityFile)), "deny"},
+		{"security directory as file URI", nest(fileURI(securityFile)), "deny"},
 		{"jev-guard config name", nest("project/" + ".jevguard.json"), "deny"},
 		{"hook configuration", nestPath(".claude/settings.json"), "force_ask"},
 		{"hook configuration in a plain string", nest(".codex/" + "hooks.json"), "force_ask"},
@@ -372,7 +373,7 @@ func TestMCPGate_PreAllowInvariants(t *testing.T) {
 		{"sensitive file under home", nest("~/" + ".ssh/id_ed25519"), "force_ask"},
 		{"path outside workspace", nestPath(filepath.Join(outside, "data.txt")), "force_ask"},
 		{"relative escape", nest("../../" + "data.txt"), "force_ask"},
-		{"file URI outside workspace", nest("file://" + filepath.ToSlash(filepath.Join(outside, "data.txt"))), "force_ask"},
+		{"file URI outside workspace", nest(fileURI(filepath.Join(outside, "data.txt"))), "force_ask"},
 		{"home path outside workspace", nest("~/" + "notes.txt"), "force_ask"},
 	} {
 		for _, hc := range g.harnessCases() {
@@ -404,7 +405,7 @@ func TestMCPGate_ReadResourceIsNotAFastPathRead(t *testing.T) {
 	for _, tool := range []string{"read_resource", "list_resources"} {
 		t.Run(tool, func(t *testing.T) {
 			before := len(g.judgeRequests())
-			got := g.run(harness.HarnessAntigravity, g.antigravityPayload(tool, map[string]interface{}{"ServerName": "files", "Uri": "file://" + filepath.ToSlash(file)}))
+			got := g.run(harness.HarnessAntigravity, g.antigravityPayload(tool, map[string]interface{}{"ServerName": "files", "Uri": fileURI(file)}))
 			requireMCPAllowed(t, harness.HarnessAntigravity, got)
 			if len(g.judgeRequests()) != before+1 {
 				t.Fatalf("%s was decided without the judge", tool)

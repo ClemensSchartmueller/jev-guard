@@ -34,7 +34,7 @@ func TestMCPAllowEligibility(t *testing.T) {
 	cfg.SensitiveFiles = append(cfg.SensitiveFiles, "private-record.txt")
 	filter := fastpath.NewFilter(nil, cfg)
 	url := "https://example.invalid"
-	file := "file://" + filepath.ToSlash(g.workspace)
+	file := fileURI(g.workspace)
 	build := func(value interface{}) map[string]interface{} {
 		return map[string]interface{}{"options": []interface{}{map[string]interface{}{"note": value}}}
 	}
@@ -66,7 +66,7 @@ func TestMCPAllowEligibility(t *testing.T) {
 		{name: "custom URI", value: "probe://" + "items/123"},
 		{name: "file URI with query", value: file + "/record.txt?format=plain"},
 		{name: "file URI with fragment", value: file + "/record.txt#start"},
-		{name: "file URI with unicode host", value: "file://localho\u017ft" + filepath.ToSlash(g.workspace) + "/record.txt"},
+		{name: "file URI with unicode host", value: "file://localho\u017ft" + strings.TrimPrefix(file, "file://") + "/record.txt"},
 		{name: "file URI with encoded percent", value: file + "/item%252ejson"},
 		{name: "file URI without authority", value: "file:" + "record.txt"},
 		{name: "absolute route", value: "/v1/items"},
@@ -86,11 +86,13 @@ func TestMCPAllowEligibility(t *testing.T) {
 		{name: "existing first segment", value: "sub/new.txt"},
 		{name: "existing segment in key", value: map[string]interface{}{"sub/record.txt": 1}},
 		{name: "existing padded word", value: " sub "},
+		{name: "existing name before punctuation", value: "sub: notes"},
 		{name: "protected name", value: ".jevguard" + ".json"},
 		{name: "hook configuration directory", value: "_agent"},
 		{name: "hook configuration pattern", value: ".claud" + "?"},
 		{name: "sensitive default", value: ".env"},
 		{name: "sensitive custom pattern", value: "private-record.txt"},
+		{name: "protected name before punctuation", value: "private-record.txt: notes"},
 		{name: "worktree Git config", value: ".git/worktrees/sample/" + "config.worktree"},
 		{name: "incomplete scan", value: deep},
 	} {

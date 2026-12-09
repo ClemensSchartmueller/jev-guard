@@ -30,68 +30,41 @@ func AntigravityWorkspaceMCPConcern(call *harness.NormalizedToolCall) string {
 	cwd, realCwd := "", ""
 	if call.Cwd != "" {
 		var err error
-		cwd, realCwd, err = absoluteAndRealPath(call.Cwd)
+		cwd, realCwd, err = absoluteAndRealDirectory(call.Cwd)
 		if err != nil {
 			return uncertain
 		}
 	}
-	withinWorkspace, realWithinWorkspace := false, false
+	withinWorkspace := false
 	for _, root := range roots {
-		absRoot, realRoot, err := absoluteAndRealPath(root)
+		absRoot, realRoot, err := absoluteAndRealDirectory(root)
 		if err != nil {
 			return uncertain
 		}
-		within, reason := checkAntigravityWorkspaceMCP(cwd, absRoot)
-		if reason != "" {
-			return reason
-		}
-		realWithin := within
-		// Check both ancestor chains when the hook's paths use symlinks.
-		if absRoot != realRoot || cwd != realCwd {
-			realWithin, reason = checkAntigravityWorkspaceMCP(realCwd, realRoot)
-			if reason != "" {
+		if _, within := pathWithinRoot(realRoot, realCwd); within {
+			withinWorkspace = true
+			if reason := checkMCPConfigLayers(cwd, realCwd, absRoot, realRoot, uncertain, antigravityMCPConfigConcern); reason != "" {
 				return reason
 			}
+			continue
 		}
-		withinWorkspace = withinWorkspace || within
-		realWithinWorkspace = realWithinWorkspace || realWithin
+		// Every declared root can define a server, including roots outside cwd.
+		if reason := antigravityMCPConfigConcern(realRoot); reason != "" {
+			return reason
+		}
+		if _, within := pathWithinRoot(absRoot, cwd); within {
+			return uncertain
+		}
 	}
-	if cwd != "" && (!withinWorkspace || !realWithinWorkspace) {
+	if cwd != "" && !withinWorkspace {
 		return uncertain
 	}
 	return ""
 }
 
-func absoluteAndRealPath(path string) (abs, real string, err error) {
-	abs, err = filepath.Abs(path)
-	if err != nil {
-		return "", "", err
-	}
-	real, err = filepath.EvalSymlinks(abs)
-	return abs, real, err
-}
-
-// Check every declared root, plus the ancestors of cwd within that root.
-func checkAntigravityWorkspaceMCP(cwd, root string) (within bool, reason string) {
-	rel, err := filepath.Rel(root, cwd)
-	within = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-	if !within {
-		rel = "."
-	}
-	for {
-		dir := filepath.Join(root, rel, ".agents")
-		if reason := antigravityMCPConfigConcern(dir); reason != "" {
-			return within, reason
-		}
-		if rel == "." {
-			return within, ""
-		}
-		rel = filepath.Dir(rel)
-	}
-}
-
-func antigravityMCPConfigConcern(dir string) string {
+func antigravityMCPConfigConcern(layer string) string {
 	const unreadable = "could not read workspace .agents/mcp_config.json"
+	dir := filepath.Join(layer, ".agents")
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return ""

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -80,7 +81,7 @@ func nestedProject(t *testing.T) (repo, project, sibling string) {
 // Without declared workspace roots, the boundary is the harness cwd, not the
 // enclosing Git repository.
 func TestWorkspaceBoundaryStopsAtCwd(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	repo, project, sibling := nestedProject(t)
 	disabled := false
 	for _, tc := range []struct {
