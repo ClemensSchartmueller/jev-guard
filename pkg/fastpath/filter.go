@@ -222,6 +222,9 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 	if reason := f.checkSensitiveMCPStrings(call); reason != "" {
 		return reason, nil
 	}
+	if reason, err := f.checkSensitiveMCPCommands(call, e); reason != "" || err != nil {
+		return reason, err
+	}
 
 	words := e.sensitiveWords(call.Command, segments)
 	targets := call.Targets()
@@ -321,6 +324,79 @@ func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRa
 	// An MCP target is a local path even when it looks like a URI: the argument scan keeps
 	// only URIs that may name one.
 	return f.checkResolvedSensitiveWords(targetRaw, cwd, words, e.Paths, call.MCP != nil)
+}
+
+// maxSensitiveMCPCommandBytes bounds the command material the sensitive check reads for one
+// MCP call. A call over it is a resolution limit, never clean.
+const maxSensitiveMCPCommandBytes = 4 * shell.MaxCommandBytes
+
+var errMCPCommandsTooLarge = fmt.Errorf("%w: the MCP command arguments are too large to check", boundary.ErrResolutionLimit)
+
+// checkSensitiveMCPCommands reads each command an MCP server may run (see
+// harness.MCPCall.CommandArguments) as checkSensitive reads a built-in shell command: its
+// shell words and segments, or an argument list's words and the shell payloads it starts,
+// resolved from every directory the call's relative targets resolve from.
+func (f *Filter) checkSensitiveMCPCommands(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
+	if call.MCP == nil {
+		return "", nil
+	}
+	reader := e.reader()
+	size := 0
+	check := func(arguments [][]string, words []string) (string, error) {
+		for _, dir := range targetDirs(call) {
+			for _, argv := range arguments {
+				var candidates []string
+				for i, arg := range argv {
+					if i == 0 {
+						continue
+					}
+					candidates = append(candidates, arg)
+					if idx := strings.Index(arg, "="); idx >= 0 {
+						candidates = append(candidates, arg[idx+1:])
+					}
+				}
+				if reason := f.xdgConfigReason(candidates, dir); reason != "" {
+					return reason, nil
+				}
+			}
+			if reason, err := f.checkSensitiveTarget(call, "", dir, arguments, words, e); reason != "" || err != nil {
+				return reason, err
+			}
+		}
+		return "", nil
+	}
+	checkCommand := func(command string) (string, error) {
+		if size += len(command); size > maxSensitiveMCPCommandBytes {
+			return "", errMCPCommandsTooLarge
+		}
+		segments := e.sensitiveCommandSegments(command)
+		arguments := append([][]string{sensitiveCommandArguments(command)}, segments...)
+		return check(arguments, e.sensitiveWords(command, segments))
+	}
+	for _, raw := range commandArgValues(call) {
+		if command, ok := raw.(string); ok {
+			if reason, err := checkCommand(command); reason != "" || err != nil {
+				return reason, err
+			}
+			continue
+		}
+		words := stringValues(raw)
+		for _, word := range words {
+			size += len(word)
+		}
+		if size > maxSensitiveMCPCommandBytes {
+			return "", errMCPCommandsTooLarge
+		}
+		if reason, err := check([][]string{words}, words); reason != "" || err != nil {
+			return reason, err
+		}
+		for _, payload := range reader.CommandPayloads(words) {
+			if reason, err := checkCommand(payload); reason != "" || err != nil {
+				return reason, err
+			}
+		}
+	}
+	return "", nil
 }
 
 // checkSensitiveMCPStrings applies the sensitive patterns to every string in an MCP call's

@@ -15,6 +15,8 @@ import (
 type mcpArgumentScan struct {
 	Forms          []string
 	Commands       []interface{}
+	Patterns       []string
+	CommandKey     bool
 	Strings        []MCPArgumentString
 	Targets        []string
 	Dirs           []string
@@ -138,6 +140,63 @@ func IsCommandArgKey(key string) bool {
 	return n > 0 && commandKeyWords[words[n-1]] || n > 1 && commandKeyWords[words[n-2]+words[n-1]]
 }
 
+// argsKeyWords are keys, or last words of keys, that hold the argument list of a command
+// named by a sibling key, as in {"command": "git", "args": ["status"]}.
+var argsKeyWords = wordSet("args", "argv", "arguments")
+
+func isArgsKey(key string) bool {
+	if argsKeyWords[strings.ToLower(key)] {
+		return true
+	}
+	words := keyWords(key)
+	return len(words) > 0 && argsKeyWords[words[len(words)-1]]
+}
+
+// patternKeyWords are keys, or last words of keys, that hold file-name patterns, such as
+// "glob", "includes" or "filePattern".
+var patternKeyWords = wordSet("glob", "globs", "pattern", "patterns", "include", "includes", "exclude", "excludes")
+
+// IsPatternArgKey reports whether an MCP argument key may hold a file-name pattern: glob,
+// pattern, include or exclude (and plurals), in any letter case, as the whole key or its
+// last word.
+func IsPatternArgKey(key string) bool {
+	if patternKeyWords[strings.ToLower(key)] {
+		return true
+	}
+	words := keyWords(key)
+	return len(words) > 0 && patternKeyWords[words[len(words)-1]]
+}
+
+// maxMCPCommandCombinations bounds the argument lists joined from a command-like key and a
+// sibling argument list (see commandWithArgs). A call over it is marked ArgumentsUnverified.
+const maxMCPCommandCombinations = 256
+
+// stringList returns the words of a non-empty list of strings.
+func stringList(value interface{}) ([]string, bool) {
+	list, ok := value.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil, false
+	}
+	words := make([]string, 0, len(list))
+	for _, item := range list {
+		word, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		words = append(words, word)
+	}
+	return words, true
+}
+
+// commandWords returns a command-like key's value as the leading words of an argument list:
+// a string is one word, a list of strings its words.
+func commandWords(value interface{}) ([]string, bool) {
+	if text, ok := value.(string); ok {
+		return []string{text}, true
+	}
+	return stringList(value)
+}
+
 // mcpArgumentString holds the context in which the scanner read a key or value.
 type mcpArgumentString struct {
 	forms   []string
@@ -161,8 +220,13 @@ type MCPArgumentString struct {
 
 // mcpKeyContext is what the key above a value says about it. inPath means a key further up
 // was path-like, directory-like or a URL key; it is reported to allow eligibility only.
+//
+// inCommand means a key further up was command-like: every string below it is a command a
+// server may run and every list of strings an argument list. inPattern means a key further
+// up holds file-name patterns.
 type mcpKeyContext struct {
 	pathKey, dirKey, urlKey, envelope, inPath bool
+	inCommand, inPattern                      bool
 }
 
 func (ctx mcpKeyContext) pathLike() bool {
@@ -184,8 +248,15 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	var scan mcpArgumentScan
 	var values []mcpArgumentString
 	formBudget := maxMCPArgumentForms
+	combinations := 0
 	record := func(value string, ctx mcpKeyContext) {
 		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathLike(), URLKey: ctx.urlKey, Envelope: ctx.envelope})
+		if ctx.inCommand {
+			scan.Commands = append(scan.Commands, value)
+		}
+		if ctx.inPattern {
+			scan.Patterns = append(scan.Patterns, value)
+		}
 		forms, complete := mcpStringForms(value, &formBudget)
 		scan.Unverified = scan.Unverified || !complete
 		values = append(values, mcpArgumentString{forms, ctx.pathKey, ctx.dirKey})
@@ -217,6 +288,9 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 			if len(v) == 0 && ctx.pathLike() {
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
+			if _, ok := stringList(v); ok && ctx.inCommand {
+				scan.Commands = append(scan.Commands, v)
+			}
 			for _, item := range v {
 				if full {
 					return
@@ -232,19 +306,30 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 			if ctx.pathLike() {
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
-			for _, key := range sortedKeys(v) {
+			keys := sortedKeys(v)
+			for _, argv := range commandWithArgs(v, keys) {
+				if combinations++; combinations > maxMCPCommandCombinations {
+					scan.Unverified = true
+					break
+				}
+				scan.Commands = append(scan.Commands, argv)
+			}
+			for _, key := range keys {
 				if full || !count() {
 					return
 				}
 				envelopeValue, envelopeKey := envelope[key]
 				envelopeKey = envelopeKey && depth == 0
-				record(key, mcpKeyContext{pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey, inPath: ctx.inPath})
-				if IsCommandArgKey(key) {
-					scan.Commands = append(scan.Commands, v[key])
-				}
+				record(key, mcpKeyContext{
+					pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey, inPath: ctx.inPath,
+					inCommand: ctx.inCommand, inPattern: ctx.inPattern,
+				})
+				commandKey := IsCommandArgKey(key)
+				scan.CommandKey = scan.CommandKey || commandKey
 				walk(v[key], mcpKeyContext{
 					pathKey: isPathLikeKey(key), dirKey: isDirKey(key), urlKey: isURLKey(key),
 					envelope: envelopeKey && envelopeValue, inPath: ctx.pathLike(),
+					inCommand: ctx.inCommand || commandKey, inPattern: ctx.inPattern || IsPatternArgKey(key),
 				}, depth+1)
 			}
 		default:
@@ -261,6 +346,37 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	scan.Unverified = scan.Unverified || lookups.exhausted
 	scan.LookupsSkipped = lookups.skipped
 	return scan
+}
+
+// commandWithArgs joins each command-like key of an object that holds a string or a list of
+// strings with each sibling argument list ("args", "argv", "arguments"): a server may run
+// them as one argument list.
+func commandWithArgs(object map[string]interface{}, keys []string) [][]interface{} {
+	var joined [][]interface{}
+	for _, commandKey := range keys {
+		if !IsCommandArgKey(commandKey) || isArgsKey(commandKey) {
+			continue
+		}
+		command, ok := commandWords(object[commandKey])
+		if !ok {
+			continue
+		}
+		for _, argsKey := range keys {
+			if !isArgsKey(argsKey) {
+				continue
+			}
+			args, ok := stringList(object[argsKey])
+			if !ok {
+				continue
+			}
+			argv := make([]interface{}, 0, len(command)+len(args))
+			for _, word := range append(append([]string{}, command...), args...) {
+				argv = append(argv, word)
+			}
+			joined = append(joined, argv)
+		}
+	}
+	return joined
 }
 
 func (scan *mcpArgumentScan) collectFormsAndTargets(values []mcpArgumentString, dirs []string, lookups *mcpArgumentLookups) {
@@ -378,12 +494,16 @@ func possibleMCPDirectory(form string) bool {
 }
 
 // mcpStringForms retains the exact spelling and adds alternate spellings in bounded passes.
-// Splitting applies both before and after decoding so decoded separators are covered.
+// Control characters split a form both before and after decoding so decoded separators are
+// covered. A URL is split only at whitespace written as such: a server sends "%20" on as part
+// of the URL.
 func mcpStringForms(value string, budget *int) ([]string, bool) {
 	forms := []string{value}
 	seen := map[string]bool{value: true}
+	// decoded holds the forms that came from percent-decoding, and the forms derived from them.
+	decoded := map[string]bool{}
 	complete := true
-	add := func(form string) {
+	add := func(form string, fromDecoded bool) {
 		if form == "" || seen[form] {
 			return
 		}
@@ -393,45 +513,48 @@ func mcpStringForms(value string, budget *int) ([]string, bool) {
 		}
 		*budget = *budget - 1
 		seen[form] = true
+		decoded[form] = fromDecoded
 		forms = append(forms, form)
 	}
-	addText := func(text string) {
-		add(text)
-		add(strings.TrimSpace(text))
+	addText := func(text string, fromDecoded bool) {
+		add(text, fromDecoded)
+		add(strings.TrimSpace(text), fromDecoded)
 		for _, part := range strings.FieldsFunc(text, unicode.IsControl) {
 			part = strings.TrimSpace(part)
-			add(part)
+			add(part, fromDecoded)
 			// Unescaped whitespace terminates a URL token. Keep the remainder
 			// together, since it can name a file with spaces.
-			if networkURL.MatchString(part) {
+			if !fromDecoded && networkURL.MatchString(part) {
 				if i := strings.IndexFunc(part, unicode.IsSpace); i >= 0 {
-					add(part[:i])
-					add(strings.TrimSpace(part[i:]))
+					add(part[:i], false)
+					add(strings.TrimSpace(part[i:]), false)
 				}
 			}
 		}
 	}
-	addText(value)
+	addText(value, false)
 	for _, form := range forms {
 		if strings.Contains(form, "%") {
-			addText(percentDecodeLenient(form))
+			addText(percentDecodeLenient(form), true)
 		}
 	}
 	for _, form := range forms {
 		if strings.ContainsRune(form, '\\') {
-			addText(strings.ReplaceAll(form, `\`, "/"))
+			addText(strings.ReplaceAll(form, `\`, "/"), decoded[form])
 		}
 	}
 	// Windows drops trailing dots and spaces from each component of a name.
 	for _, form := range forms {
-		addText(boundary.TrimComponentSuffixes(form))
+		addText(boundary.TrimComponentSuffixes(form), decoded[form])
 	}
 	for _, form := range forms {
 		if name, ok := mcpFileURIName(form); ok {
 			for _, local := range []string{name, percentDecodeLenient(name)} {
 				local = mcpFileDrivePath(local)
-				addText(local)
-				addText(strings.ReplaceAll(local, `\`, "/"))
+				for _, spelling := range []string{local, strings.ReplaceAll(local, `\`, "/")} {
+					addText(spelling, decoded[form])
+					addText(boundary.TrimComponentSuffixes(spelling), decoded[form])
+				}
 			}
 		}
 	}
@@ -662,7 +785,7 @@ func (c *NormalizedToolCall) applyMCP(mcp *MCPCall) {
 	scan := scanMCPArguments(c.RawArgs, c.mcpBaseDirs(), mcp.envelopeFields())
 	mcp.ArgumentsUnverified, mcp.ArgumentForms, mcp.ArgumentDirs = scan.Unverified, scan.Forms, scan.Dirs
 	mcp.ArgumentStrings, mcp.ArgumentLookupsSkipped = scan.Strings, scan.LookupsSkipped
-	mcp.CommandArguments = scan.Commands
+	mcp.CommandArguments, mcp.PatternArguments, mcp.HasCommandKey = scan.Commands, scan.Patterns, scan.CommandKey
 	c.TargetPath, c.AdditionalTargets = "", nil
 	if len(scan.Targets) > 0 {
 		c.TargetPath, c.AdditionalTargets = scan.Targets[0], scan.Targets[1:]

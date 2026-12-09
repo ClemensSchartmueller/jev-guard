@@ -723,6 +723,14 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 			}
 		}
 	}
+	if call.MCP != nil {
+		// An MCP server may read a pattern under any pattern-like key, at any depth.
+		for _, value := range call.MCP.PatternArguments {
+			if patternTargetsJevguard(value) {
+				return true
+			}
+		}
+	}
 	tool := strings.ToLower(strings.TrimSpace(call.ToolName))
 	for key, raw := range args {
 		lowerKey := strings.ToLower(key)

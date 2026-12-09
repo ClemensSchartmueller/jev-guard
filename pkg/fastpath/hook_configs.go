@@ -69,7 +69,9 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 			continue
 		}
 		seenCommands[command] = true
-		if call.Harness != harness.HarnessClaudeCode {
+		// Codex and Antigravity may run a command through PowerShell on Windows, and an MCP
+		// server may run it through any shell: read it both ways.
+		if call.Harness != harness.HarnessClaudeCode || call.MCP != nil {
 			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, false, true)...)
 			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, true, false)...)
 		} else {

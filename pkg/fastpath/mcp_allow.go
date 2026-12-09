@@ -23,9 +23,20 @@ import (
 // text or a plain https URL (see mcpAllowCheck), so anything that could name a local file
 // beyond a plain word is ineligible. The caller must enforce the deterministic floors
 // separately. An ineligible allow rule leaves the decision to ordinary evaluation.
+//
+// It is a best-effort syntactic guard over local names, not a semantic safety proof: a
+// server may still interpret a plain word or a web URL in ways no syntax shows (as a query,
+// a name relative to its own directory, or a host that resolves to a local address).
 func (f *Filter) MCPAllowEligibility(call *harness.NormalizedToolCall) (eligible bool, reason string) {
 	if call == nil || call.MCP == nil || !call.MCP.IdentityVerified {
 		return false, "MCP identity is not verified"
+	}
+	if !reportsWorkingDirectory(call) {
+		// No directory to check local names against; the hook process directory is not one.
+		return false, "the harness reported no workspace root"
+	}
+	if !isPlainIdentityName(call.MCP.Server) || !isPlainIdentityName(call.MCP.Tool) {
+		return false, "an MCP server or tool name is not plain"
 	}
 	if call.MCP.ArgumentsUnverified || call.MCP.ArgumentLookupsSkipped {
 		return false, "MCP argument scan is incomplete"
@@ -33,7 +44,7 @@ func (f *Filter) MCPAllowEligibility(call *harness.NormalizedToolCall) (eligible
 	if call.MCP.ArgumentsNotObject {
 		return false, "MCP arguments are not an object"
 	}
-	if len(call.MCP.CommandArguments) > 0 {
+	if call.MCP.HasCommandKey || len(call.MCP.CommandArguments) > 0 {
 		return false, "an MCP argument may hold a command"
 	}
 	if reason := f.checkSensitiveMCPStrings(call); reason != "" {
@@ -78,7 +89,8 @@ type mcpAllowCheck struct {
 // envelope field names the server or the tool: it needs only a name's characters.
 func (c *mcpAllowCheck) argument(arg harness.MCPArgumentString) string {
 	if arg.Envelope {
-		if arg.Text == "" || strings.ContainsFunc(arg.Text, func(r rune) bool { return !isNameRune(r) }) {
+		if arg.Text == "" || strings.ContainsFunc(arg.Text, func(r rune) bool { return !isNameRune(r) }) ||
+			!isPlainIdentityName(arg.Text) {
 			return "an MCP server or tool name is not plain"
 		}
 		return ""
@@ -96,6 +108,29 @@ func (c *mcpAllowCheck) argument(arg harness.MCPArgumentString) string {
 		return reason
 	}
 	return c.tokensReason(arg.Text, true)
+}
+
+// reportsWorkingDirectory reports whether the harness named a directory or a workspace root
+// for the call.
+func reportsWorkingDirectory(call *harness.NormalizedToolCall) bool {
+	if call.NoWorkspaceRoot {
+		return false
+	}
+	if strings.TrimSpace(call.Cwd) != "" {
+		return true
+	}
+	for _, root := range call.WorkspaceRoots {
+		if strings.TrimSpace(root) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// isPlainIdentityName reports whether a server or tool name cannot read as a relative path
+// step: it is not "..", has no "..", and neither starts nor ends with ".".
+func isPlainIdentityName(name string) bool {
+	return !strings.Contains(name, "..") && !strings.HasPrefix(name, ".") && !strings.HasSuffix(name, ".")
 }
 
 // plainArgChars are the characters of plain text: letters, digits, space and punctuation that
@@ -155,8 +190,9 @@ func isNameRune(r rune) bool {
 }
 
 // plainWebURL parses a plain https URL: printable ASCII without spaces or backslashes, a
-// DNS host name (not an address), an optional port from 1 to 65535, no user information, an
-// explicit path without empty segments, and no encoded dot.
+// public DNS host name (not an address or a local-network name), an optional port from 1 to
+// 65535 in canonical form, no user information, an explicit path without empty segments or
+// encoded separators, and no encoded dot.
 func plainWebURL(text string) (*url.URL, bool) {
 	lower := strings.ToLower(text)
 	if !strings.HasPrefix(lower, "https://") || strings.Contains(lower, "%2e") ||
@@ -165,16 +201,34 @@ func plainWebURL(text string) (*url.URL, bool) {
 	}
 	u, err := url.Parse(text)
 	if err != nil || u.Opaque != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") ||
-		strings.Contains(u.EscapedPath(), "//") || strings.ContainsAny(u.Host, "[]") || !isDNSName(u.Hostname()) {
+		strings.ContainsAny(u.Host, "[]") || !isDNSName(u.Hostname()) || isLocalNetworkHost(u.Hostname()) {
+		return nil, false
+	}
+	escapedPath := strings.ToLower(u.EscapedPath())
+	if strings.Contains(escapedPath, "//") || strings.Contains(escapedPath, "%2f") || strings.Contains(escapedPath, "%5c") {
 		return nil, false
 	}
 	if u.Host != u.Hostname() {
 		port, err := strconv.Atoi(u.Port())
-		if err != nil || port < 1 || port > 65535 || u.Host != u.Hostname()+":"+u.Port() {
+		if err != nil || port < 1 || port > 65535 || u.Port() != strconv.Itoa(port) || u.Host != u.Hostname()+":"+u.Port() {
 			return nil, false
 		}
 	}
 	return u, true
+}
+
+// localNetworkLabels are top-level names reserved for, or commonly used on, local networks.
+var localNetworkLabels = map[string]bool{
+	"localhost": true, "localdomain": true, "local": true, "internal": true,
+	"home": true, "arpa": true, "lan": true, "corp": true,
+}
+
+// isLocalNetworkHost reports whether a host's last label, or the whole host, is a
+// local-network name such as "localhost" or "internal", in any letter case.
+func isLocalNetworkHost(host string) bool {
+	lower := strings.ToLower(host)
+	labels := strings.Split(lower, ".")
+	return localNetworkLabels[lower] || localNetworkLabels[labels[len(labels)-1]]
 }
 
 // isDNSName reports whether host is a dotted DNS name whose last label has a letter, not an
@@ -216,6 +270,9 @@ func isASCIILetter(r rune) bool {
 // query is decoded as a form ("+" is a space).
 func (c *mcpAllowCheck) urlReason(u *url.URL) string {
 	if reason := c.tokensReason(u.Scheme+": "+u.Hostname(), true); reason != "" {
+		return reason
+	}
+	if reason := c.otherNamesReason(u.Host); reason != "" {
 		return reason
 	}
 	var decoded []string

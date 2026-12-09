@@ -55,7 +55,7 @@ func TestMCPAllowEligibility(t *testing.T) {
 		{name: "numeric", value: 17, want: true},
 		{name: "HTTP URL", value: "http://example.invalid/items"},
 		{name: "HTTPS URL", value: url + "/v1/items?status=open", want: true},
-		{name: "escaped URL item", value: url + "/items%2F123", want: true},
+		{name: "escaped URL item", value: url + "/items%2F123"},
 		{name: "URL without path", value: url},
 		{name: "URL with user information", value: "https://account@" + "example.invalid/items"},
 		{name: "encoded URL dot", value: url + "/item%2Ejson"},

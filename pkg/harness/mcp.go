@@ -34,10 +34,18 @@ type MCPCall struct {
 	ArgumentDirs []string
 	// ArgumentStrings holds every key and leaf value as written, with its key context.
 	ArgumentStrings []MCPArgumentString
-	// CommandArguments holds the value of every command-like key (see IsCommandArgKey) at
-	// any depth, Antigravity envelope included: a string the server may run, or a list of
-	// its words.
+	// CommandArguments holds the command material of the arguments, Antigravity envelope
+	// included: below a command-like key (see IsCommandArgKey), at any depth, every string
+	// and object key as a command, and every list of strings as an argument list; and a
+	// command-like key's string or list joined with a sibling "args", "argv" or "arguments"
+	// list as one argument list. Each item is a string or a []interface{} of strings.
 	CommandArguments []interface{}
+	// HasCommandKey means some argument key, at any depth, is command-like, whatever its
+	// value.
+	HasCommandKey bool
+	// PatternArguments holds every string below a file-name pattern key (see
+	// IsPatternArgKey), at any depth.
+	PatternArguments []string
 	// ArgumentsNotObject means the harness envelope's server arguments are missing or are not
 	// an object (Antigravity call_mcp_tool).
 	ArgumentsNotObject bool
