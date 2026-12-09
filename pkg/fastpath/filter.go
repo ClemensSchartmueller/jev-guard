@@ -576,7 +576,7 @@ func isAbsoluteSlashPath(p string) bool {
 //	<gitdir>/worktrees/<name>/config.worktree
 //	<gitdir>/modules/<name...>/config, <gitdir>/modules/<name...>/config.worktree
 func isRepoGitConfigPath(p string) bool {
-	segments := strings.Split(path.Clean(p), "/")
+	segments := strings.Split(path.Clean(boundary.TrimComponentSuffixes(p)), "/")
 	for i, seg := range segments {
 		if !strings.HasSuffix(seg, ".git") {
 			continue

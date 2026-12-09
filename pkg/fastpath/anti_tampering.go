@@ -150,13 +150,7 @@ func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCal
 	if check(call.Command) {
 		return true, ""
 	}
-	// An Antigravity MCP envelope carries the server's arguments one level down.
-	commandArgs := call.RawArgs
-	if call.MCP != nil {
-		commandArgs = call.MCP.Arguments
-	}
-	for _, key := range commandArgKeys {
-		raw := commandArgs[key]
+	for _, raw := range commandArgValues(call) {
 		if value, ok := raw.(string); ok {
 			if check(value) {
 				return true, ""
@@ -721,15 +715,16 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // File-name patterns are checked with patternTargetsJevguard, because a glob need not
 // name the file exactly.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
+	args := toolArguments(call)
 	for _, key := range harness.PathArgKeys {
-		for _, value := range stringArgValues(call.RawArgs[key]) {
+		for _, value := range stringArgValues(args[key]) {
 			if session.IsJevguardPathWithLookups(value, e.Paths) {
 				return true
 			}
 		}
 	}
 	tool := strings.ToLower(strings.TrimSpace(call.ToolName))
-	for key, raw := range call.RawArgs {
+	for key, raw := range args {
 		lowerKey := strings.ToLower(key)
 		isPattern := fileNamePatternArgKeys[lowerKey] || (lowerKey == "pattern" && (tool == "glob" || tool == "find_by_name"))
 		if !isPattern {

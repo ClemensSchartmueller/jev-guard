@@ -50,9 +50,10 @@ func TestMCPAllowEligibility(t *testing.T) {
 		{name: "repository identifier", value: "owner/repo", want: true},
 		{name: "identifier", value: "id-7e13", want: true},
 		{name: "plain text", value: "open items", want: true},
-		{name: "plain punctuation", value: "review (draft)", want: true},
+		{name: "plain punctuation", value: "review, draft #2: ok = done", want: true},
+		{name: "parentheses", value: "review (draft)"},
 		{name: "numeric", value: 17, want: true},
-		{name: "HTTP URL", value: "http://example.invalid/items", want: true},
+		{name: "HTTP URL", value: "http://example.invalid/items"},
 		{name: "HTTPS URL", value: url + "/v1/items?status=open", want: true},
 		{name: "escaped URL item", value: url + "/items%2F123", want: true},
 		{name: "URL without path", value: url},
@@ -120,6 +121,11 @@ func TestMCPGate_IneligibleArgumentWithoutFloorReachesJudge(t *testing.T) {
 		{"note": "caf\u00e9"},
 		{"file_path": "new.txt"},
 		{"note": long},
+		{"command": "ls"},
+		{"note": "it's done."},
+		{"url": "http://example.com/items"},
+		{"urls": []interface{}{}},
+		{"note": "jev-guard"},
 	} {
 		for _, noFast := range []bool{false, true} {
 			g.noFast = noFast

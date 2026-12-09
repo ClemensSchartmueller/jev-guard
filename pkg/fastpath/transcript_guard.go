@@ -33,8 +33,33 @@ const lookupCacheBytes = 512
 // sourceTranscriptGuardLimit is reported when a call is too large to check.
 const sourceTranscriptGuardLimit = "transcript_guard_limit"
 
-// commandArgKeys hold commands, as a string or as an argument list.
+// commandArgKeys hold a built-in tool's commands, as a string or as an argument list.
 var commandArgKeys = []string{"CommandLine", "command", "cmd", "script"}
+
+// toolArguments returns the arguments the tool itself receives: an MCP call's server
+// arguments (an Antigravity envelope carries them one level down), else the raw arguments.
+func toolArguments(call *harness.NormalizedToolCall) map[string]interface{} {
+	if call.MCP != nil {
+		return call.MCP.Arguments
+	}
+	return call.RawArgs
+}
+
+// commandArgValues returns every argument value that may hold a command, as a string or as a
+// list of its words: a built-in tool's commandArgKeys, and an MCP call's command-like keys at
+// any depth and in any letter case (see harness.IsCommandArgKey).
+func commandArgValues(call *harness.NormalizedToolCall) []interface{} {
+	if call.MCP != nil {
+		return call.MCP.CommandArguments
+	}
+	var values []interface{}
+	for _, key := range commandArgKeys {
+		if value, ok := call.RawArgs[key]; ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
 
 // homePrefixes are spellings of the home directory that a tool or shell expands itself.
 var homePrefixes = []string{"~", "$HOME", "${HOME}", "$env:HOME", "$env:USERPROFILE", "%USERPROFILE%", "%HOME%"}
@@ -105,11 +130,12 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall, e *Evaluation)
 
 	dirs := callWorkingDirs(call)
 	targets := append(call.Targets(), dirs...)
+	args := toolArguments(call)
 	for _, key := range harness.PathArgKeys {
-		targets = append(targets, stringValues(call.RawArgs[key])...)
+		targets = append(targets, stringValues(args[key])...)
 	}
-	args := allStrings(call.RawArgs)
-	for _, text := range append(args, call.Command) {
+	strs := allStrings(call.RawArgs)
+	for _, text := range append(strs, call.Command) {
 		targets = append(targets, harness.PatchFileTargets(text)...)
 	}
 	for _, target := range targets {
@@ -129,7 +155,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall, e *Evaluation)
 
 	// Any other argument may be a path under a name we do not know, or just text that
 	// mentions one. It only counts when it is one line and leads somewhere real.
-	for _, value := range args {
+	for _, value := range strs {
 		if len(value) > maxPathLikeBytes || strings.ContainsAny(value, "\r\n") {
 			continue
 		}
@@ -173,8 +199,7 @@ func (g *transcriptGuard) check(call *harness.NormalizedToolCall, e *Evaluation)
 	if !addCommand(call.Command) {
 		return commandReason
 	}
-	for _, key := range commandArgKeys {
-		raw := call.RawArgs[key]
+	for _, raw := range commandArgValues(call) {
 		if value, ok := raw.(string); ok {
 			if !addCommand(value) {
 				return commandReason

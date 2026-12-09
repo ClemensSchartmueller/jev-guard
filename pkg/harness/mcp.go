@@ -34,6 +34,13 @@ type MCPCall struct {
 	ArgumentDirs []string
 	// ArgumentStrings holds every key and leaf value as written, with its key context.
 	ArgumentStrings []MCPArgumentString
+	// CommandArguments holds the value of every command-like key (see IsCommandArgKey) at
+	// any depth, Antigravity envelope included: a string the server may run, or a list of
+	// its words.
+	CommandArguments []interface{}
+	// ArgumentsNotObject means the harness envelope's server arguments are missing or are not
+	// an object (Antigravity call_mcp_tool).
+	ArgumentsNotObject bool
 	// ArgumentLookupsSkipped means a local-name probe was skipped because the name was too
 	// long to exist.
 	ArgumentLookupsSkipped bool
@@ -119,7 +126,7 @@ func normalizeAntigravityMCP(toolName string, args map[string]interface{}) *MCPC
 		if inner, ok := args["Arguments"].(map[string]interface{}); ok {
 			mcp.Arguments = inner
 		} else {
-			mcp.Arguments = map[string]interface{}{}
+			mcp.Arguments, mcp.ArgumentsNotObject = map[string]interface{}{}, true
 		}
 		if serverOK && toolOK && isIdentityName(tool) {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = server, tool, true

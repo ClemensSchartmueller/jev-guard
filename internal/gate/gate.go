@@ -528,7 +528,7 @@ var singleTargetFileTools = map[string]string{
 // that runs code or configures the agent. Matching is case-insensitive and
 // accepts both slash styles.
 func isExecutionSensitivePath(target string) bool {
-	segments := strings.Split(strings.ReplaceAll(target, "\\", "/"), "/")
+	segments := strings.Split(boundary.TrimComponentSuffixes(strings.ReplaceAll(target, "\\", "/")), "/")
 	for i, seg := range segments {
 		seg = strings.ToLower(strings.TrimSpace(seg))
 		if fastpath.ExecutionSensitiveDirs[seg] {

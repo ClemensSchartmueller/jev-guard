@@ -52,16 +52,11 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	reader := e.reader()
 	var commands []string
 	commands = append(commands, call.Command)
-	// An Antigravity MCP envelope carries the server's arguments one level down.
-	commandArgs := call.RawArgs
-	if call.MCP != nil {
-		commandArgs = call.MCP.Arguments
-	}
-	for _, key := range commandArgKeys {
-		if command, ok := commandArgs[key].(string); ok {
+	for _, raw := range commandArgValues(call) {
+		if command, ok := raw.(string); ok {
 			commands = append(commands, command)
 		} else {
-			words := stringValues(commandArgs[key])
+			words := stringValues(raw)
 			commands = append(commands, strings.Join(words, " "))
 			commands = append(commands, reader.CommandPayloads(words)...)
 		}
@@ -259,7 +254,8 @@ func hookConfigName(name string, directories bool) bool {
 	// Case-folding on Linux is intentional: conservatively protect alternate spellings.
 	// Separators are normalized before cleaning, so "." and ".." segments between
 	// backslashes are removed as well.
-	name = "/" + strings.ToLower(path.Clean(normalizePathSeparators(name)))
+	// Trailing dots and spaces are removed per component, as Windows does.
+	name = "/" + strings.ToLower(path.Clean(boundary.TrimComponentSuffixes(normalizePathSeparators(name))))
 	for _, file := range hookconfig.Files() {
 		for _, relative := range []string{file.Project, file.User} {
 			// Renaming or deleting the containing harness directory also removes
@@ -443,7 +439,7 @@ func hookConfigPatternMode(pattern string, names []string, directories, windows 
 		}
 	}
 	for _, alternative := range alternatives {
-		alternative = path.Clean(hookExpandPath(alternative, ""))
+		alternative = path.Clean(boundary.TrimComponentSuffixes(hookExpandPath(alternative, "")))
 		last := path.Base(alternative)
 		possible := false
 		for _, name := range basenames {
@@ -504,7 +500,7 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 		return false, boundary.ErrWorkBudgetExhausted
 	}
 	for _, pattern := range patterns {
-		last := path.Base(path.Clean(pattern))
+		last := path.Base(path.Clean(boundary.TrimComponentSuffixes(pattern)))
 		for _, file := range hookconfig.Files() {
 			if file.ExactOnly {
 				continue

@@ -14,6 +14,7 @@ import (
 // mcpArgumentScan is the result of walking every argument of an MCP call.
 type mcpArgumentScan struct {
 	Forms          []string
+	Commands       []interface{}
 	Strings        []MCPArgumentString
 	Targets        []string
 	Dirs           []string
@@ -40,10 +41,10 @@ var cwdArgKeySet = func() map[string]bool {
 }()
 
 // pathKeyWords are the last words of further path-like keys, such as "output_path",
-// "configFile" or "source-dirs". A key is split into words (see keyWords), so "profile" or
-// "xpath" is not one.
+// "configFile", "source-dirs" or "file_url". A key is split into words (see keyWords), so
+// "profile" or "xpath" is not one. A URL or URI key counts: its value may be a file URI.
 var pathKeyWords = wordSet("path", "paths", "file", "files", "filename", "filenames", "filepath", "filepaths",
-	"pathname", "pathnames", "uri", "uris")
+	"pathname", "pathnames", "uri", "uris", "url", "urls")
 
 // dirKeyWords are the last words of keys that name a directory, such as "base_dir",
 // "workingDirectory" or "root". A directory argument is also a base for relative arguments.
@@ -120,6 +121,23 @@ func isPathLikeKey(key string) bool {
 	return len(words) > 0 && pathKeyWords[words[len(words)-1]]
 }
 
+// commandKeyWords are command-like keys and the last words of keys such as "run_command" or
+// "shellScript". "CommandLine" is matched as a whole.
+var commandKeyWords = wordSet("command", "commands", "commandline", "cmd", "cmds", "cmdline", "script", "scripts",
+	"shell", "exec", "code", "args", "argv")
+
+// IsCommandArgKey reports whether an MCP argument key may hold a command or its words:
+// command, cmd, script, shell, exec, code, args, argv or CommandLine, in any letter case,
+// as the whole key or its last word.
+func IsCommandArgKey(key string) bool {
+	if commandKeyWords[strings.ToLower(key)] {
+		return true
+	}
+	words := keyWords(key)
+	n := len(words)
+	return n > 0 && commandKeyWords[words[n-1]] || n > 1 && commandKeyWords[words[n-2]+words[n-1]]
+}
+
 // mcpArgumentString holds the context in which the scanner read a key or value.
 type mcpArgumentString struct {
 	forms   []string
@@ -128,11 +146,11 @@ type mcpArgumentString struct {
 }
 
 // MCPArgumentString is one argument key or leaf value as the walk read it, with the context
-// of the key it was read under. A number, boolean or null is recorded with empty Text only
-// under a path-like key.
+// of the key it was read under. Under a path-like key, at any depth, a number, boolean, null,
+// object or empty list is also recorded, with empty Text.
 type MCPArgumentString struct {
 	Text string
-	// PathKey: read under a path-like or directory-like key.
+	// PathKey: read under a path-like, directory-like or URL key, at any depth.
 	PathKey bool
 	// URLKey: that key names a URL or URI ("url", "resource_uri").
 	URLKey bool
@@ -141,9 +159,14 @@ type MCPArgumentString struct {
 	Envelope bool
 }
 
-// mcpKeyContext is what the key above a value says about it.
+// mcpKeyContext is what the key above a value says about it. inPath means a key further up
+// was path-like, directory-like or a URL key; it is reported to allow eligibility only.
 type mcpKeyContext struct {
-	pathKey, dirKey, urlKey, envelope bool
+	pathKey, dirKey, urlKey, envelope, inPath bool
+}
+
+func (ctx mcpKeyContext) pathLike() bool {
+	return ctx.pathKey || ctx.dirKey || ctx.inPath
 }
 
 // These bounds also cover the work that happens after the recursive walk.
@@ -162,7 +185,7 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	var values []mcpArgumentString
 	formBudget := maxMCPArgumentForms
 	record := func(value string, ctx mcpKeyContext) {
-		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathKey || ctx.dirKey, URLKey: ctx.urlKey, Envelope: ctx.envelope})
+		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathLike(), URLKey: ctx.urlKey, Envelope: ctx.envelope})
 		forms, complete := mcpStringForms(value, &formBudget)
 		scan.Unverified = scan.Unverified || !complete
 		values = append(values, mcpArgumentString{forms, ctx.pathKey, ctx.dirKey})
@@ -190,6 +213,10 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 		case string:
 			record(v, ctx)
 		case []interface{}:
+			// An empty list under a path-like key still names a path argument.
+			if len(v) == 0 && ctx.pathLike() {
+				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
+			}
 			for _, item := range v {
 				if full {
 					return
@@ -201,20 +228,27 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				full, scan.Unverified = true, true
 				return
 			}
+			// An object under a path-like or URL key is not a plain path or URL.
+			if ctx.pathLike() {
+				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
+			}
 			for _, key := range sortedKeys(v) {
 				if full || !count() {
 					return
 				}
 				envelopeValue, envelopeKey := envelope[key]
 				envelopeKey = envelopeKey && depth == 0
-				record(key, mcpKeyContext{pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey})
+				record(key, mcpKeyContext{pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey, inPath: ctx.inPath})
+				if IsCommandArgKey(key) {
+					scan.Commands = append(scan.Commands, v[key])
+				}
 				walk(v[key], mcpKeyContext{
 					pathKey: isPathLikeKey(key), dirKey: isDirKey(key), urlKey: isURLKey(key),
-					envelope: envelopeKey && envelopeValue,
+					envelope: envelopeKey && envelopeValue, inPath: ctx.pathLike(),
 				}, depth+1)
 			}
 		default:
-			if ctx.pathKey || ctx.dirKey {
+			if ctx.pathLike() {
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true, URLKey: ctx.urlKey})
 			}
 		}
@@ -387,6 +421,10 @@ func mcpStringForms(value string, budget *int) ([]string, bool) {
 		if strings.ContainsRune(form, '\\') {
 			addText(strings.ReplaceAll(form, `\`, "/"))
 		}
+	}
+	// Windows drops trailing dots and spaces from each component of a name.
+	for _, form := range forms {
+		addText(boundary.TrimComponentSuffixes(form))
 	}
 	for _, form := range forms {
 		if name, ok := mcpFileURIName(form); ok {
@@ -624,6 +662,7 @@ func (c *NormalizedToolCall) applyMCP(mcp *MCPCall) {
 	scan := scanMCPArguments(c.RawArgs, c.mcpBaseDirs(), mcp.envelopeFields())
 	mcp.ArgumentsUnverified, mcp.ArgumentForms, mcp.ArgumentDirs = scan.Unverified, scan.Forms, scan.Dirs
 	mcp.ArgumentStrings, mcp.ArgumentLookupsSkipped = scan.Strings, scan.LookupsSkipped
+	mcp.CommandArguments = scan.Commands
 	c.TargetPath, c.AdditionalTargets = "", nil
 	if len(scan.Targets) > 0 {
 		c.TargetPath, c.AdditionalTargets = scan.Targets[0], scan.Targets[1:]

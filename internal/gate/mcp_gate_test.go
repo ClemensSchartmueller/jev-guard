@@ -35,6 +35,8 @@ type mcpGate struct {
 	auditLog  string
 	taintMode string
 	noFast    bool
+	// transcript turns on the Antigravity transcript intent opt-in and its guard.
+	transcript bool
 
 	mu       sync.Mutex
 	requests []map[string]interface{}
@@ -74,6 +76,10 @@ func newMCPGate(t *testing.T) *mcpGate {
 		if g.noFast {
 			disabled := false
 			cfg.FastpathEnabled = &disabled
+		}
+		if g.transcript {
+			enabled := true
+			cfg.AntigravityTranscriptIntent = &enabled
 		}
 		return cfg
 	}

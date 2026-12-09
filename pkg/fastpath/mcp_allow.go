@@ -1,10 +1,15 @@
 package fastpath
 
 import (
+	"errors"
+	"io"
+	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -15,7 +20,7 @@ import (
 
 // MCPAllowEligibility reports whether a normalized call has the argument shape required for
 // a user allow rule. It is an allowlist: every argument key and string value must be plain
-// text or a plain web URL (see mcpAllowCheck), so anything that could name a local file
+// text or a plain https URL (see mcpAllowCheck), so anything that could name a local file
 // beyond a plain word is ineligible. The caller must enforce the deterministic floors
 // separately. An ineligible allow rule leaves the decision to ordinary evaluation.
 func (f *Filter) MCPAllowEligibility(call *harness.NormalizedToolCall) (eligible bool, reason string) {
@@ -24,6 +29,12 @@ func (f *Filter) MCPAllowEligibility(call *harness.NormalizedToolCall) (eligible
 	}
 	if call.MCP.ArgumentsUnverified || call.MCP.ArgumentLookupsSkipped {
 		return false, "MCP argument scan is incomplete"
+	}
+	if call.MCP.ArgumentsNotObject {
+		return false, "MCP arguments are not an object"
+	}
+	if len(call.MCP.CommandArguments) > 0 {
+		return false, "an MCP argument may hold a command"
 	}
 	if reason := f.checkSensitiveMCPStrings(call); reason != "" {
 		return false, reason
@@ -38,10 +49,12 @@ func (f *Filter) MCPAllowEligibility(call *harness.NormalizedToolCall) (eligible
 }
 
 // Bounds of the local-name probes of one eligibility check. A token longer than a file name
-// can be, or a probe beyond the budget, makes the call ineligible.
+// can be, a probe beyond the budget, or a directory with more entries than the check reads
+// makes the call ineligible.
 const (
 	maxMCPAllowProbes    = 8192
 	maxMCPAllowNameBytes = 255
+	maxMCPAllowDirNames  = 8192
 )
 
 // mcpAllowCheck holds the protected names and the directories whose entries an argument
@@ -51,11 +64,25 @@ type mcpAllowCheck struct {
 	dirs      []string
 	entries   map[string]bool
 	probes    int
+
+	// otherNames are the lower-case entry names of dirs that contain a character other than
+	// a letter, digit, ".", "_" or "-": the tokens of plain text cannot spell them, so the
+	// text is searched for them instead. otherErr is set when the entries could not be read.
+	otherNames []string
+	otherRead  bool
+	otherErr   bool
 }
 
 // argument returns why one key or value is not plain, or "". A value under a path-like or
-// directory-like key is never plain, except a web URL under a URL or URI key.
+// directory-like key is never plain, except a web URL under a URL or URI key. A verified
+// envelope field names the server or the tool: it needs only a name's characters.
 func (c *mcpAllowCheck) argument(arg harness.MCPArgumentString) string {
+	if arg.Envelope {
+		if arg.Text == "" || strings.ContainsFunc(arg.Text, func(r rune) bool { return !isNameRune(r) }) {
+			return "an MCP server or tool name is not plain"
+		}
+		return ""
+	}
 	u, isURL := plainWebURL(arg.Text)
 	switch {
 	case arg.PathKey && !(arg.URLKey && isURL):
@@ -65,12 +92,15 @@ func (c *mcpAllowCheck) argument(arg harness.MCPArgumentString) string {
 	case !isPlainText(arg.Text):
 		return "an MCP argument is not plain text"
 	}
-	return c.tokensReason(arg.Text, !arg.Envelope)
+	if reason := c.otherNamesReason(arg.Text); reason != "" {
+		return reason
+	}
+	return c.tokensReason(arg.Text, true)
 }
 
 // plainArgChars are the characters of plain text: letters, digits, space and punctuation that
-// is neither path, glob, variable nor quoting syntax of a shell.
-const plainArgChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.,:;!'\"()+=#@-"
+// is neither path, glob, variable, quoting nor command syntax of a shell.
+const plainArgChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.,:+=#@-"
 
 var (
 	// ownerRepoForm is the one shape of plain text with a slash: "owner/repo".
@@ -82,7 +112,8 @@ var (
 )
 
 // isPlainText reports whether text is plain: only plainArgChars, a slash only in the form
-// "owner/repo", no ".." or "::", no drive or URI scheme prefix, and no word starting with ".".
+// "owner/repo", no ".." or "::", no drive or URI scheme prefix, and no word starting or
+// ending with "." (Windows drops a trailing dot from a file name).
 func isPlainText(text string) bool {
 	for i := 0; i < len(text); i++ {
 		if !strings.ContainsRune(plainArgChars, rune(text[i])) && !(text[i] == '/' && ownerRepoForm.MatchString(text)) {
@@ -93,7 +124,7 @@ func isPlainText(text string) bool {
 		return false
 	}
 	for _, token := range plainTokens(text) {
-		if strings.HasPrefix(token, ".") {
+		if strings.HasPrefix(token, ".") || strings.HasSuffix(strings.TrimSuffix(token, ":"), ".") {
 			return false
 		}
 	}
@@ -123,31 +154,34 @@ func isNameRune(r rune) bool {
 	return r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-')
 }
 
-// plainWebURL parses a plain http or https URL: printable ASCII without spaces or
-// backslashes, a dotted DNS host name, an optional numeric port, no user information, an
-// explicit path, and no encoded dot.
+// plainWebURL parses a plain https URL: printable ASCII without spaces or backslashes, a
+// DNS host name (not an address), an optional port from 1 to 65535, no user information, an
+// explicit path without empty segments, and no encoded dot.
 func plainWebURL(text string) (*url.URL, bool) {
 	lower := strings.ToLower(text)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") ||
-		strings.Contains(lower, "%2e") || strings.ContainsFunc(text, func(r rune) bool { return r <= ' ' || r > '~' || r == '\\' }) {
+	if !strings.HasPrefix(lower, "https://") || strings.Contains(lower, "%2e") ||
+		strings.ContainsFunc(text, func(r rune) bool { return r <= ' ' || r > '~' || r == '\\' }) {
 		return nil, false
 	}
 	u, err := url.Parse(text)
-	if err != nil || u.Opaque != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") || !isDNSName(u.Hostname()) {
+	if err != nil || u.Opaque != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") ||
+		strings.Contains(u.EscapedPath(), "//") || strings.ContainsAny(u.Host, "[]") || !isDNSName(u.Hostname()) {
 		return nil, false
 	}
-	for _, r := range u.Port() {
-		if r < '0' || r > '9' {
+	if u.Host != u.Hostname() {
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 || u.Host != u.Hostname()+":"+u.Port() {
 			return nil, false
 		}
 	}
 	return u, true
 }
 
-// isDNSName reports whether host is a dotted DNS name, not an address, a single label or a drive.
+// isDNSName reports whether host is a dotted DNS name whose last label has a letter, not an
+// address in any notation (dotted, numeric, octal or hex labels), a single label or a drive.
 func isDNSName(host string) bool {
 	labels := strings.Split(host, ".")
-	if len(labels) < 2 {
+	if len(labels) < 2 || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, label := range labels {
@@ -160,26 +194,55 @@ func isDNSName(host string) bool {
 			}
 		}
 	}
-	return true
+	last := labels[len(labels)-1]
+	return strings.ContainsFunc(last, isASCIILetter) && !isNumericLabel(last)
+}
+
+// isNumericLabel reports whether a host label reads as a number: decimal, octal or "0x" hex.
+func isNumericLabel(label string) bool {
+	lower := strings.ToLower(label)
+	if hex, ok := strings.CutPrefix(lower, "0x"); ok {
+		return strings.Trim(hex, "0123456789abcdef") == ""
+	}
+	return strings.Trim(lower, "0123456789") == ""
+}
+
+func isASCIILetter(r rune) bool {
+	return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
 }
 
 // urlReason checks a web URL piece by piece: the scheme and host, and each decoded path
-// segment, query parameter and the fragment, which must be plain text without spaces.
+// segment, query parameter and the fragment, which must be plain text without spaces. A
+// query is decoded as a form ("+" is a space).
 func (c *mcpAllowCheck) urlReason(u *url.URL) string {
 	if reason := c.tokensReason(u.Scheme+": "+u.Hostname(), true); reason != "" {
 		return reason
 	}
-	pieces := strings.Split(u.EscapedPath(), "/")
-	if u.RawQuery != "" {
-		pieces = append(pieces, strings.Split(u.RawQuery, "&")...)
-	}
-	pieces = append(pieces, u.EscapedFragment())
-	for _, piece := range pieces {
-		decoded, err := url.PathUnescape(piece)
-		if err != nil || strings.Contains(decoded, " ") || !isPlainText(decoded) {
+	var decoded []string
+	for _, piece := range append(strings.Split(u.EscapedPath(), "/"), u.EscapedFragment()) {
+		text, err := url.PathUnescape(piece)
+		if err != nil {
 			return "an MCP argument URL is not plain"
 		}
-		if reason := c.tokensReason(decoded, true); reason != "" {
+		decoded = append(decoded, text)
+	}
+	if u.RawQuery != "" {
+		for _, piece := range strings.Split(u.RawQuery, "&") {
+			text, err := url.QueryUnescape(piece)
+			if err != nil {
+				return "an MCP argument URL is not plain"
+			}
+			decoded = append(decoded, text)
+		}
+	}
+	for _, text := range decoded {
+		if strings.Contains(text, " ") || !isPlainText(text) {
+			return "an MCP argument URL is not plain"
+		}
+		if reason := c.otherNamesReason(text); reason != "" {
+			return reason
+		}
+		if reason := c.tokensReason(text, true); reason != "" {
 			return reason
 		}
 	}
@@ -194,7 +257,7 @@ func (c *mcpAllowCheck) tokensReason(text string, local bool) string {
 			return "an MCP argument word is too long to check"
 		}
 		lower := strings.ToLower(token)
-		if strings.Contains(lower, "jevguard") {
+		if strings.Contains(guardNameReplacer.Replace(lower), "jevguard") {
 			return "an MCP argument names protected Jev Guard state"
 		}
 		for _, name := range c.protected {
@@ -216,7 +279,61 @@ func (c *mcpAllowCheck) tokensReason(text string, local bool) string {
 	return ""
 }
 
-// exists reports whether name is an entry of any directory, within the probe budget.
+// guardNameReplacer removes the separators of "jev-guard", "jev_guard" and "jev.guard".
+var guardNameReplacer = strings.NewReplacer("-", "", "_", "", ".", "")
+
+// otherNamesReason returns why text contains, in any letter case, the name of a local entry
+// that has characters plain tokens cannot spell, such as "my notes" or "a+b".
+func (c *mcpAllowCheck) otherNamesReason(text string) string {
+	if !c.otherRead {
+		c.otherRead = true
+		c.readOtherNames()
+	}
+	if c.otherErr {
+		return "MCP argument names could not be checked"
+	}
+	lower := strings.ToLower(text)
+	for _, name := range c.otherNames {
+		if strings.Contains(lower, name) {
+			return "an MCP argument names an existing local entry"
+		}
+	}
+	return ""
+}
+
+// readOtherNames lists each directory once, within maxMCPAllowDirNames names in all.
+func (c *mcpAllowCheck) readOtherNames() {
+	budget := maxMCPAllowDirNames
+	for _, dir := range c.dirs {
+		names, err := readDirNames(dir, budget+1)
+		if err != nil || len(names) > budget {
+			c.otherErr = true
+			return
+		}
+		budget -= len(names)
+		for _, name := range names {
+			if strings.ContainsFunc(name, func(r rune) bool { return !isNameRune(r) }) {
+				c.otherNames = append(c.otherNames, strings.ToLower(name))
+			}
+		}
+	}
+}
+
+func readDirNames(dir string, limit int) ([]string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(limit)
+	if err == io.EOF {
+		err = nil
+	}
+	return names, err
+}
+
+// exists reports whether name is an entry of any directory, within the probe budget. A
+// lookup that fails for any reason other than a missing entry is not ok.
 func (c *mcpAllowCheck) exists(name string) (exists, ok bool) {
 	if exists, seen := c.entries[name]; seen {
 		return exists, true
@@ -226,9 +343,13 @@ func (c *mcpAllowCheck) exists(name string) (exists, ok bool) {
 			return false, false
 		}
 		c.probes++
-		if _, err := os.Lstat(boundary.JoinPath(dir, name)); err == nil {
+		_, err := os.Lstat(boundary.JoinPath(dir, name))
+		if err == nil {
 			c.entries[name] = true
 			return true, true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, false
 		}
 	}
 	c.entries[name] = false
@@ -266,6 +387,8 @@ func (f *Filter) mcpProtectedNames() []string {
 	for _, name := range protectedFileNames {
 		add(name, true)
 	}
+	// Repository Git config files beyond ".git/config" (see isRepoGitConfigPath).
+	add("config.worktree", true)
 	for _, pattern := range f.sensitiveFiles {
 		add(pattern.normalized, !isAbsoluteConfigDir(pattern.normalized))
 	}
