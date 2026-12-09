@@ -743,3 +743,49 @@ func TestExpiredCleanup_KeepsSessionSavedDuringRead(t *testing.T) {
 		})
 	}
 }
+
+// An abort expires with the record it was saved in. A later taint keeps the record alive
+// for the taint, not for the abort: only a fresh abort marker still holds the session.
+func TestLoadSession_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
+	for _, freshMarker := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh abort marker %t", freshMarker), func(t *testing.T) {
+			setupTestJevguardDir(t)
+			taintAt := time.Now().UTC()
+			data, err := json.Marshal(&SessionState{
+				SessionID: "s", Aborted: true, UpdatedAt: time.Now().Add(-2 * SessionTTL()),
+				Tainted: true, TaintSource: &TaintSource{ToolName: "WebFetch", At: taintAt},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(SessionFilePath("s"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if freshMarker {
+				if err := writeMarker(abortMarkerPath("s"), markerRecord{SessionID: "s"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := LoadSession("s")
+			if err != nil || got == nil {
+				t.Fatalf("LoadSession = %+v, %v", got, err)
+			}
+			if got.Aborted != freshMarker {
+				t.Errorf("Aborted = %t, want %t", got.Aborted, freshMarker)
+			}
+			if !got.Tainted || got.TaintSource == nil || !got.TaintSource.At.Equal(taintAt) {
+				t.Errorf("fresh taint lost: %+v", got)
+			}
+			// A taint merge and end-turn read the same record under the lock.
+			if err := MarkTainted("s", "WebSearch", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if aborted, err := EndTurn("s"); err != nil || aborted != freshMarker {
+				t.Errorf("EndTurn = %t, %v, want aborted %t", aborted, err, freshMarker)
+			}
+		})
+	}
+}

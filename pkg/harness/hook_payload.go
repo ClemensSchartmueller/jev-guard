@@ -23,16 +23,63 @@ type hookField struct {
 }
 
 // ParseHookPayload validates the envelope, then decodes only the fields of the
-// selected protocol. When acceptPost is true it can dispatch PostToolUse before
-// any tool arguments are decoded.
+// selected protocol. When acceptPost is true it can dispatch a post-tool event
+// (see postToolUse) before any tool arguments are decoded.
 func ParseHookPayload(raw []byte, acceptPost bool) (*NormalizedToolCall, bool, error) {
 	return parseHookPayload(raw, acceptPost, HarnessUnknown)
 }
 
 // ParseGatePayload uses the gate's explicit protocol when normalizing calls that
-// share an envelope. Auto-detecting gates also accept the PostToolUse envelope.
+// share an envelope. Auto-detecting gates accept the Claude Code and Antigravity
+// post-tool envelopes; a Claude Code or Antigravity gate accepts only its own
+// harness's, and a Codex gate none.
 func ParseGatePayload(raw []byte, expected HarnessType) (*NormalizedToolCall, bool, error) {
-	return parseHookPayload(raw, expected == HarnessUnknown, expected)
+	acceptPost := expected != HarnessCodex
+	return parseHookPayload(raw, acceptPost, expected)
+}
+
+// ParseTruncatedGatePayload reads the top-level fields of an oversized hook.
+// It returns a classified post event or, when the event is unreadable, a
+// visible Antigravity conversation for conservative taint. Only a classified
+// event is eligible for a post-tool reply. A nil call means there is no taint
+// to record.
+func ParseTruncatedGatePayload(prefix []byte, expected HarnessType) (*NormalizedToolCall, bool) {
+	if expected == HarnessCodex {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	var payload hookPayload
+	for dec.More() {
+		tok, err := dec.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok {
+			break
+		}
+		// Record a visible key even if its value extends beyond the cut-off.
+		payload.fields = append(payload.fields, hookField{name: name})
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			break
+		}
+		payload.fields[len(payload.fields)-1].raw = raw
+	}
+	if payload.hasMixedHookMarkers() {
+		return nil, false
+	}
+	if call := payload.postToolUse(expected, true); call != nil {
+		return call, true
+	}
+	if (expected == HarnessUnknown || expected == HarnessAntigravity) &&
+		!payload.hasAnyFold(claudeHookMarkers...) && payload.hasOnlyExact(true, antigravityHookMarkers...) &&
+		payload.hasOnlyExact(false, "conversationId") && payload.stringField("hookEventName") == "" {
+		if id := payload.stringField("conversationId"); strings.TrimSpace(id) != "" {
+			return &NormalizedToolCall{Harness: HarnessAntigravity, SessionID: id}, false
+		}
+	}
+	return nil, false
 }
 
 func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*NormalizedToolCall, bool, error) {
@@ -44,8 +91,11 @@ func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*Norma
 	if err := json.Unmarshal(clean, &payload); err != nil {
 		return nil, false, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
 	}
+	if payload.hasMixedHookMarkers() {
+		return nil, false, fmt.Errorf("hook payload mixes Claude Code and Antigravity protocol markers")
+	}
 	if acceptPost {
-		if call := payload.postToolUse(); call != nil {
+		if call := payload.postToolUse(expected, false); call != nil {
 			return call, true, nil
 		}
 	}
@@ -154,28 +204,104 @@ func (p *hookPayload) field(name string) json.RawMessage {
 	return nil
 }
 
-const hookEventPostToolUse = "PostToolUse"
+func (p *hookPayload) stringField(name string) string {
+	var value string
+	if raw := p.field(name); raw != nil {
+		_ = json.Unmarshal(raw, &value)
+	}
+	return value
+}
+
+// Post-tool hook events. Claude Code sends PostToolUse after a tool returns and
+// PostToolUseFailure after it fails, including an MCP result with isError: true.
+// Antigravity sends PostToolUse for both, with the failure text in "error".
+const (
+	hookEventPostToolUse        = "PostToolUse"
+	hookEventPostToolUseFailure = "PostToolUseFailure"
+)
+
+// Envelope markers of each harness's hook protocol. A post-tool envelope is
+// accepted only when its own markers each appear once, spelled exactly, and no
+// marker of the other protocol appears in any letter case.
+var (
+	claudeHookMarkers      = []string{"hook_event_name", "tool_name", "tool_input"}
+	antigravityHookMarkers = []string{"hookEventName", "toolCall"}
+)
+
+func (p *hookPayload) hasMixedHookMarkers() bool {
+	return p.hasAnyFold(claudeHookMarkers...) && p.hasAnyFold(antigravityHookMarkers...)
+}
 
 // postToolUse returns the lightweight post-tool event, if present. Its fields
 // are independent: malformed arguments or output do not change its protocol.
-func (p *hookPayload) postToolUse() *NormalizedToolCall {
-	field := func(name string) string {
-		var value string
-		if raw := p.field(name); raw != nil {
-			_ = json.Unmarshal(raw, &value)
+// The Claude Code envelope names its event in hook_event_name; the Antigravity
+// envelope in hookEventName, next to a toolCall object. expected limits the
+// envelopes accepted to that harness's (HarnessUnknown accepts both). For a
+// truncated envelope the event marker must be present, but other markers may
+// lie beyond the cut-off.
+func (p *hookPayload) postToolUse(expected HarnessType, truncated bool) *NormalizedToolCall {
+	if (expected == HarnessUnknown || expected == HarnessClaudeCode) &&
+		p.hasOnlyExact(truncated, "hook_event_name", "tool_name") {
+		if event := p.stringField("hook_event_name"); event == hookEventPostToolUse || event == hookEventPostToolUseFailure {
+			return &NormalizedToolCall{
+				Harness:   HarnessClaudeCode,
+				HookEvent: event,
+				ToolName:  p.stringField("tool_name"),
+				SessionID: p.stringField("session_id"),
+				Cwd:       p.stringField("cwd"),
+			}
 		}
-		return value
 	}
-	if field("hook_event_name") != hookEventPostToolUse {
+	if expected != HarnessUnknown && expected != HarnessAntigravity {
 		return nil
 	}
-	return &NormalizedToolCall{
-		Harness:   HarnessClaudeCode,
-		HookEvent: hookEventPostToolUse,
-		ToolName:  field("tool_name"),
-		SessionID: field("session_id"),
-		Cwd:       field("cwd"),
+	if !p.hasOnlyExact(truncated, antigravityHookMarkers...) || p.stringField("hookEventName") != hookEventPostToolUse {
+		return nil
 	}
+	var tool struct {
+		Name string `json:"name"`
+	}
+	if raw := p.field("toolCall"); raw != nil {
+		_ = json.Unmarshal(raw, &tool)
+	}
+	return &NormalizedToolCall{
+		Harness:   HarnessAntigravity,
+		HookEvent: hookEventPostToolUse,
+		ToolName:  tool.Name,
+		SessionID: p.stringField("conversationId"),
+		Cwd:       p.stringField("cwd"),
+	}
+}
+
+// hasOnlyExact reports whether each name appears exactly once among the
+// fields in any letter case, spelled exactly as given. With missingOK a name
+// may also be absent.
+func (p *hookPayload) hasOnlyExact(missingOK bool, names ...string) bool {
+	for _, name := range names {
+		count, exact := 0, false
+		for _, f := range p.fields {
+			if strings.EqualFold(f.name, name) {
+				count++
+				exact = exact || f.name == name
+			}
+		}
+		if (count != 1 || !exact) && !(missingOK && count == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasAnyFold reports whether any field matches one of names in any letter case.
+func (p *hookPayload) hasAnyFold(names ...string) bool {
+	for _, f := range p.fields {
+		for _, name := range names {
+			if strings.EqualFold(f.name, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // normalize decodes only the fields of the detected pre-tool harness.
@@ -198,7 +324,9 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 		if err != nil {
 			return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
 		}
-		return normalizeAntigravityPayload(&payload), nil
+		call := normalizeAntigravityPayload(&payload)
+		call.MCP.setServerProvenance(p.mcpServer())
+		return call, nil
 	}
 	if p.field("tool_name") != nil {
 		var payload ClaudePayload
@@ -213,9 +341,83 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 		if err != nil {
 			return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
 		}
-		return normalizeClaudePayload(&payload, expected), nil
+		return normalizeClaudePayload(&payload, expected, p.mcpServer()), nil
 	}
 	return nil, ErrUnknownPayload
+}
+
+// mcpServer keeps presence distinct from validity. Only the exact wire key
+// supplies provenance. Repeated keys and case variants make it unusable.
+func (p *hookPayload) mcpServer() *claudeMCPServer {
+	const key = "mcp_server"
+	var server *claudeMCPServer
+	ambiguous := false
+	for _, field := range p.fields {
+		switch {
+		case field.name == key:
+			next := decodeMCPServer(field.raw)
+			if server == nil {
+				server = &next
+			} else {
+				ambiguous = true
+				if server.Name != next.Name {
+					server.Name = ""
+				}
+			}
+		case strings.EqualFold(field.name, key):
+			ambiguous = true
+		}
+	}
+	if server == nil {
+		if ambiguous {
+			return &claudeMCPServer{}
+		}
+		return nil
+	}
+	if ambiguous {
+		server.Source, server.BuiltIn = "", false
+	}
+	return server
+}
+
+func decodeMCPServer(raw json.RawMessage) claudeMCPServer {
+	var object hookPayload
+	if json.Unmarshal(raw, &object) != nil {
+		return claudeMCPServer{}
+	}
+	var server claudeMCPServer
+	seen := make(map[string]bool)
+	ambiguous := false
+	for _, field := range object.fields {
+		if seen[field.name] {
+			ambiguous = true
+			if field.name == "name" {
+				var name string
+				_ = json.Unmarshal(field.raw, &name)
+				if server.Name != name {
+					server.Name = ""
+				}
+			}
+			continue
+		}
+		seen[field.name] = true
+		switch field.name {
+		case "name":
+			_ = json.Unmarshal(field.raw, &server.Name)
+		case "source":
+			_ = json.Unmarshal(field.raw, &server.Source)
+		case "built_in":
+			_ = json.Unmarshal(field.raw, &server.BuiltIn)
+		default:
+			if strings.EqualFold(field.name, "name") || strings.EqualFold(field.name, "source") || strings.EqualFold(field.name, "built_in") {
+				ambiguous = true
+			}
+		}
+	}
+	if ambiguous {
+		server.Source, server.BuiltIn = "", false
+	}
+	return server
 }
 
 type hookDestination struct {

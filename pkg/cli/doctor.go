@@ -1,14 +1,19 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -117,17 +122,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	if offline {
 		report(doctorOK, "Network: skipped (--offline)")
 	} else {
-		timeout := time.Duration(effectiveTimeout(cfg.TimeoutMs)) * time.Millisecond
-		if cfg.Timeout > 0 {
-			timeout = cfg.Timeout
-		}
-		client := r.HTTPClient
-		if client == nil {
-			client = defaultDoctorClient()
-		}
-		c := *client
-		c.Timeout = timeout
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c, timeout := r.doctorClient(cfg)
 		start := time.Now()
 		resp, err := c.Get(baseURL)
 		if err != nil {
@@ -139,7 +134,19 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 4. Model and feature flags.
-	report(doctorOK, "Model: %s; fastpath: %t; context awareness: %t", effectiveValue(cfg.Model, "jev-latest"), cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
+	model := effectiveValue(cfg.Model, evaluator.DefaultModel)
+	level, detail := r.probeModel(cfg, model, baseURL, offline)
+	report(level, "Model: %s (%s)%s", model, modelPinning(model), detail)
+	report(doctorOK, "Features: fastpath: %t; context awareness: %t", cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
+
+	switch source := cfg.Sources["mcp"]; {
+	case strings.HasPrefix(source, "safe fallback"):
+		report(doctorWarn, "MCP policy: %s; every MCP call asks until the mcp object is fixed", source)
+	case source == "user config":
+		report(doctorOK, "MCP policy: user config")
+	default:
+		report(doctorOK, "MCP policy: %s; every MCP call is evaluated", effectiveValue(source, "built-in default"))
+	}
 
 	switch source := cfg.Sources["antigravity_transcript_intent"]; {
 	case !cfg.IsAntigravityTranscriptIntentEnabled():
@@ -189,15 +196,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 
 	// 7. Hooks.
 	for _, agent := range doctorAgents {
-		type hookScope struct{ name, path string }
 		scopes := []hookScope{{"project", initSettingsPath(agent, "project", cwd, "")}}
 		if home != "" {
 			if userPath := initSettingsPath(agent, "user", cwd, home); userPath != scopes[0].path {
 				scopes = append(scopes, hookScope{"user", userPath})
 			}
 		}
-		found, registered := false, false
+		found := false
 		var checked []string
+		var gateScopes []hookScope
 		for _, s := range scopes {
 			checked = append(checked, s.path)
 			entries, status := findHookEntries(s.path, agent, "PreToolUse", "gate")
@@ -209,22 +216,22 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				found = true
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
-				found, registered = true, true
+				found = true
+				gateScopes = append(gateScopes, s)
 				level, detail := checkHookLaunch(agent, entries[0], home)
 				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
 				if agent == "codex" && slices.ContainsFunc(entries, codexGateLacksFlag) {
-					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
+					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `%s` and re-approve the hook in /hooks", s.path, CodexHookFlag, initCommand(agent, s.name))
 				}
+				reportStaleMatcher(report, "Hooks", agent, "PreToolUse", s, entries)
 			}
 		}
-		if registered {
-			reportIntentSource(report, cfg, agent, checked, home)
+		if len(gateScopes) > 0 {
+			reportIntentSource(report, cfg, agent, checked, home, gateScopes[0].name)
+			reportTaintHooks(report, cfg, agent, scopes, home, gateScopes[0].name)
 		}
 		if !found {
 			report(doctorWarn, "Hooks (%s): no jev-guard PreToolUse entry in %s; run `jev-guard init --agent %s`", agent, strings.Join(checked, " or "), agent)
-		}
-		if agent == "claude" {
-			reportPostToolUse(report, cfg, checked, home)
 		}
 	}
 
@@ -234,30 +241,129 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	return 0
 }
 
-// reportPostToolUse checks the Claude Code PostToolUse hook that taints a
-// session after untrusted tool output. A missing hook only warns: the gate
-// still works, it just never sees a taint.
-func reportPostToolUse(report func(level, format string, a ...interface{}), cfg *config.Config, paths []string, home string) {
+// taintEvents are the post-tool events whose jev-guard hook taints a session
+// after untrusted tool output, per agent. Codex has none.
+var taintEvents = map[string][]string{
+	"claude":      {"PostToolUse", "PostToolUseFailure"},
+	"antigravity": {"PostToolUse"},
+}
+
+// hookScope is a settings file doctor checks: its scope ("project" or
+// "user") and path.
+type hookScope struct{ name, path string }
+
+// reportTaintHooks checks the hooks that taint a session after untrusted tool
+// output, in every scope. A missing or stale hook only warns: the gate still
+// works, it just misses some taints. gateScope is the scope whose gate hook
+// is registered, where a missing taint hook belongs.
+func reportTaintHooks(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, scopes []hookScope, home, gateScope string) {
+	events := taintEvents[agent]
+	if len(events) == 0 {
+		return
+	}
 	mode := cfg.EffectiveTaintMode()
 	if mode == config.TaintModeOff {
-		report(doctorOK, "Taint (claude): off (taint_mode or context awareness disabled)")
+		report(doctorOK, "Taint (%s): off (taint_mode or context awareness disabled)", agent)
 		return
 	}
-	if path, entry, ok := findManagedHook(paths, "claude", "PostToolUse", "gate"); ok {
-		if level, detail := checkHookLaunch("claude", entry, home); level != doctorOK {
-			report(level, "Taint (claude): PostToolUse registered in %s; %s", path, detail)
-			return
+	var paths []string
+	for _, s := range scopes {
+		paths = append(paths, s.path)
+	}
+	var registered []string
+	problem := false
+	for _, event := range events {
+		present := false
+		for _, s := range scopes {
+			// One read per scope and event: every check below uses these entries.
+			entries, status := findHookEntries(s.path, agent, event, "gate")
+			if status != "found" || len(entries) == 0 {
+				continue
+			}
+			present = true
+			if level, detail := checkHookLaunch(agent, entries[0], home); level != doctorOK {
+				report(level, "Taint (%s): %s registered in %s scope (%s); %s", agent, event, s.name, s.path, detail)
+				problem = true
+			}
+			if reportStaleMatcher(report, "Taint", agent, event, s, entries) {
+				problem = true
+			}
 		}
-		report(doctorOK, "Taint (claude): PostToolUse registered in %s; taint_mode %s", path, mode)
-		return
+		if !present {
+			consequence := "untrusted tool output never taints the session"
+			if event == "PostToolUseFailure" {
+				consequence = "error output from a failed web or MCP call does not taint the session"
+			}
+			report(doctorWarn, "Taint (%s): no jev-guard %s entry in %s, so %s (taint_mode %s); run `%s`", agent, event, strings.Join(paths, " or "), consequence, mode, initCommand(agent, gateScope))
+			problem = true
+			continue
+		}
+		registered = append(registered, event)
 	}
-	report(doctorWarn, "Taint (claude): no jev-guard PostToolUse entry in %s, so untrusted tool output never taints the session (taint_mode %s); run `jev-guard init --agent claude`", strings.Join(paths, " or "), mode)
+	if !problem {
+		report(doctorOK, "Taint (%s): %s registered; taint_mode %s", agent, strings.Join(registered, " and "), mode)
+	}
+}
+
+// initCommand is the init command that installs agent's hooks in scope.
+func initCommand(agent, scope string) string {
+	return fmt.Sprintf("jev-guard init --agent %s --scope %s", agent, scope)
+}
+
+// reportStaleMatcher checks the matchers of the jev-guard hooks for event in
+// one scope, and reports whether it warned. A matcher an earlier version
+// installed is stale until init runs again. A matcher set up by hand, which
+// init leaves alone, warns when it skips tools this version's matcher
+// selects, naming them, and when doctor cannot read it, such as a matcher
+// field that is not a string.
+func reportStaleMatcher(report func(level, format string, a ...interface{}), label, agent, event string, scope hookScope, entries []hookEntry) bool {
+	want := managedMatchers[agent][event]
+	reapprove := ""
+	if agent == "codex" {
+		reapprove = " and re-approve the hook in /hooks"
+	}
+	warned := false
+	for _, entry := range entries {
+		if entry.malformedMatcher != "" {
+			coverage := malformedMatcherCoverage(agent, event)
+			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is not a string (%s), so which tools it selects is unknown and its MCP coverage is unverified; init leaves it unchanged. Replace it with the string %q, which selects %s, or remove it to select every tool%s", label, agent, event, scope.name, scope.path, entry.malformedMatcher, want, strings.Join(coverage.alternatives, ", "), reapprove)
+			warned = true
+			continue
+		}
+		if entry.matcher == want {
+			continue
+		}
+		coverage := matcherCoverage(agent, event, entry.matcher)
+		mcp := ""
+		if coverage.missesMCP(agent) {
+			mcp = ", and it does not cover MCP calls"
+		}
+		switch {
+		case isShippedMatcher(agent, event, entry.matcher):
+			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is from an earlier jev-guard version and differs from the one this version installs%s; run `%s`%s", label, agent, event, scope.name, scope.path, mcp, initCommand(agent, scope.name), reapprove)
+			warned = true
+		case coverage.uncompilable:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; its coverage is unverified because doctor reads matchers with Go regular expressions, which cannot compile this one. Check that it selects %s%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.alternatives, ", "), reapprove)
+			warned = true
+		case len(coverage.missing) > 0:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; it does not select %s, which this version's matcher covers%s. Add them to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.missing, ", "), mcp, reapprove)
+			warned = true
+		case len(coverage.unverified) > 0:
+			kind := "its coverage is unverified"
+			if len(coverage.unverifiedMCP(agent)) > 0 {
+				kind = "its MCP coverage is unverified"
+			}
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; %s: it selects sample names but neither has %s as a top-level alternative nor selects every tool. Add %s to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, kind, strings.Join(coverage.unverified, ", "), strings.Join(coverage.unverified, ", "), reapprove)
+			warned = true
+		}
+	}
+	return warned
 }
 
 // reportIntentSource says where an agent with a registered gate gets prompt intent.
 // Claude Code and Codex need the UserPromptSubmit and Stop hooks, which may live in
 // either scope; a missing hook only warns because the gate still works without intent.
-func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home string) {
+func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home, gateScope string) {
 	if !cfg.IsContextAwarenessEnabled() {
 		return
 	}
@@ -278,7 +384,7 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 		}
 	}
 	if len(missing) > 0 {
-		report(doctorWarn, "Intent (%s): no jev-guard %s hook in %s, so prompt intent is not tracked correctly; run `jev-guard init --agent %s`", agent, strings.Join(missing, " or "), strings.Join(paths, " or "), agent)
+		report(doctorWarn, "Intent (%s): no jev-guard %s hook in %s, so prompt intent is not tracked correctly; run `%s`", agent, strings.Join(missing, " or "), strings.Join(paths, " or "), initCommand(agent, gateScope))
 		return
 	}
 	if !problem {
@@ -430,6 +536,7 @@ func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 				continue
 			}
 			found := hookEntry{execForm: execForm}
+			found.matcher, found.malformedMatcher = readMatcher(item)
 			found.command, _ = obj["command"].(string)
 			if !execForm {
 				found.shell, _ = obj["shell"].(string)
@@ -543,4 +650,171 @@ func resolveExecutable(exe string) (string, bool) {
 // exactly as they are for real evaluations.
 func defaultDoctorClient() *http.Client {
 	return &http.Client{Transport: evaluator.NewTransport()}
+}
+
+// modelPinning says whether a configured model name is a floating alias, which
+// the provider may move to a newer version at any time, or a pinned version.
+func modelPinning(model string) string {
+	switch model {
+	case "jev-latest", "jev-preview":
+		return "floating alias"
+	}
+	return "pinned version"
+}
+
+// doctorClient returns the isolated client doctor uses for its network checks:
+// it never follows redirects and stops after the configured evaluation timeout.
+func (r *Runner) doctorClient(cfg *config.Config) (*http.Client, time.Duration) {
+	timeout := time.Duration(effectiveTimeout(cfg.TimeoutMs)) * time.Millisecond
+	if cfg.Timeout > 0 {
+		timeout = cfg.Timeout
+	}
+	client := r.HTTPClient
+	if client == nil {
+		client = defaultDoctorClient()
+	}
+	c := *client
+	c.Timeout = timeout
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c, timeout
+}
+
+// maxModelsResponseBytes caps how much of a /v1/models response doctor reads.
+const maxModelsResponseBytes = 1 << 20
+
+// maxListedModels bounds how many available model names a failed check prints.
+const maxListedModels = 20
+
+// listedModelPattern bounds the provider-listed model names doctor prints;
+// other names are untrusted text and are counted but not shown.
+var listedModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,64}$`)
+
+// modelsURL derives the models listing URL from a validated evaluation
+// endpoint ending in /v1/systemone. It returns "" when the probe must be skipped.
+func modelsURL(baseURL string) string {
+	if config.ValidateBaseURL(baseURL) != nil {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return ""
+	}
+	// Work on the escaped path so an encoded prefix such as %2F is kept as sent.
+	escaped := u.EscapedPath()
+	if !strings.HasSuffix(escaped, "/v1/systemone") {
+		return ""
+	}
+	escaped = strings.TrimSuffix(escaped, "/systemone") + "/models"
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return ""
+	}
+	u.Path, u.RawPath = path, escaped
+	return u.String()
+}
+
+// probeModel checks that the configured model is offered by the provider. It
+// returns the doctor level and a suffix for the Model line. Error details are
+// limited to status codes: response bodies are never printed.
+func (r *Runner) probeModel(cfg *config.Config, model, baseURL string, offline bool) (string, string) {
+	var target string
+	switch {
+	case offline:
+		return doctorOK, "; availability not checked (--offline)"
+	case cfg.APIKey == "":
+		return doctorOK, "; availability not checked (no API key)"
+	case cfg.BaseURLRejected:
+		return doctorOK, "; availability not checked (user config base_url was rejected)"
+	default:
+		if target = modelsURL(baseURL); target == "" {
+			return doctorOK, "; availability not checked (base_url is not a validated /v1/systemone endpoint)"
+		}
+	}
+	// The request goes straight to the transport, so no redirect is followed
+	// or parsed: a redirect, malformed or not, is reported by its status.
+	client, timeout := r.doctorClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s", target)
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		// Error text can carry server-controlled data, so only a fixed message is printed.
+		failure := "request failed"
+		if ctx.Err() != nil {
+			failure = "timed out"
+		}
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: %s", target, failure)
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return doctorFail, fmt.Sprintf("; %s rejected the API key (HTTP %d)", target, resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s (HTTP %d)", target, resp.StatusCode)
+	case readErr != nil:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response could not be read", target)
+	case len(body) > maxModelsResponseBytes:
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response larger than 1 MiB", target)
+	}
+	listed, ok := parseModelListing(body)
+	if !ok {
+		return doctorWarn, fmt.Sprintf("; could not check availability at %s: response is not a model list", target)
+	}
+	var names []string
+	hidden := 0
+	for _, name := range listed {
+		if name == model {
+			return doctorOK, "; available at " + target
+		}
+		if listedModelPattern.MatchString(name) && !strings.Contains(name, cfg.APIKey) && len(names) < maxListedModels {
+			names = append(names, name)
+		} else {
+			hidden++
+		}
+	}
+	if modelPinning(model) == "pinned version" {
+		// The provider accepts versioned IDs that its listing omits.
+		return doctorWarn, fmt.Sprintf("; not listed by %s; could not verify (the listing may name aliases only)", target)
+	}
+	available := "none"
+	if len(names) > 0 {
+		available = strings.Join(names, ", ")
+	}
+	if hidden > 0 {
+		available += fmt.Sprintf(" (and %d more not shown)", hidden)
+	}
+	return doctorFail, fmt.Sprintf("; not offered by %s; available: %s", target, available)
+}
+
+// parseModelListing reads a {"models":[{"name":"..."}]} listing. It reports
+// false unless the response has a models array whose entries all carry a
+// string name; an explicit empty array is a valid, empty listing.
+func parseModelListing(body []byte) ([]string, bool) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil {
+		return nil, false
+	}
+	var entries []map[string]json.RawMessage
+	if json.Unmarshal(top["models"], &entries) != nil || entries == nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		raw := bytes.TrimSpace(entry["name"])
+		var name string
+		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &name) != nil {
+			return nil, false
+		}
+		names = append(names, name)
+	}
+	return names, true
 }

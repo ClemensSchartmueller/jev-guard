@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"jev-guard/internal/shell"
+	"jev-guard/pkg/boundary"
 )
 
 // Split only unquoted shell control operators; preserve quoted interpreter payloads.
@@ -110,6 +111,22 @@ func hookSegmentsWithScopes(command string) ([]string, map[int]bool) {
 
 func hookCommandTargets(command string, dirs []string, reader *shell.Reader, depth int, inheritedGlob bool) []string {
 	return hookCommandTargetsMode(command, dirs, reader, depth, inheritedGlob, false, false)
+}
+
+// hookInterpreterLiterals returns the string literals and bare words of the inline script an
+// interpreter runs (python -c, node -e, php -r, ...): words is the interpreter's argument list
+// and name its program name.
+func hookInterpreterLiterals(name string, words []string) []string {
+	var literals []string
+	switch name {
+	case "python", "python3", "node", "perl", "ruby", "php", "deno":
+		for i, w := range words {
+			if (w == "-c" || w == "-e" || w == "--eval" || (name == "php" && w == "-r")) && i+1 < len(words) {
+				literals = append(literals, strings.FieldsFunc(words[i+1], func(r rune) bool { return strings.ContainsRune("\"'() ,;=+{}<>", r) })...)
+			}
+		}
+	}
+	return literals
 }
 
 func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader, depth int, inheritedGlob, powerShell, strictPOSIX bool) []string {
@@ -313,7 +330,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 					}
 					dir = ""
 				}
-				target := joinCwd(hookExpandPath(word, dir), dir)
+				target := boundary.JoinPath(dir, hookExpandPath(word, dir))
 				if strings.ContainsAny(target, "*?[{") {
 					target = filepath.Clean(target)
 				}
@@ -384,7 +401,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 						next = []string{hookUnknownDir}
 						break
 					}
-					candidate := filepath.Clean(joinCwd(hookExpandPath(operand, dir), dir))
+					candidate := filepath.Clean(boundary.JoinPath(dir, hookExpandPath(operand, dir)))
 					if !reader.Spend(len(candidate)+len(next)+1, 1) {
 						return targets
 					}
@@ -409,15 +426,8 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 			}
 			continue
 		}
-		switch name {
-		case "python", "python3", "node", "perl", "ruby", "php", "deno":
-			for i, w := range words {
-				if (w == "-c" || w == "-e" || w == "--eval" || (name == "php" && w == "-r")) && i+1 < len(words) {
-					for _, literal := range strings.FieldsFunc(words[i+1], func(r rune) bool { return strings.ContainsRune("\"'() ,;=+{}<>", r) }) {
-						add(literal)
-					}
-				}
-			}
+		for _, literal := range hookInterpreterLiterals(name, words) {
+			add(literal)
 		}
 		var operands []string
 		inplace := false

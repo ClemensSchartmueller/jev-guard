@@ -120,11 +120,21 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
      ✅ ALLOW / ⚠️ ASK / ⛔ DENY  ──▶  translated into each agent's hook format
 ```
 
-Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent, in every mode (exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` in Codex). That is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
+Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent in `enforcing` mode, interactive or autonomous (in `audit` mode it is converted to `ALLOW`; exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` with exit code 0 in Codex; see the [per-agent response table](docs/security-model.md#behavior-per-agent)). In `enforcing` mode that is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` for a built-in tool in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. An `ALLOW` for an MCP call in Claude Code or Codex produces no output (exit code 0), so the agent's own permission rules still decide whether it runs. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
 
 Your stated intent comes from your latest prompt: through hooks in Claude Code and Codex, and in Antigravity only if you opt in to reading the conversation transcript ([details and risk](docs/security-model.md#intent-per-agent)). If it is missing or unusable, `jev-guard` decides without it.
 
-In Claude Code, a `PostToolUse` hook also marks the session as tainted after `WebFetch`, `WebSearch` or an MCP tool returns content, because that content can carry injected instructions. The default `taint_mode: "audit"` only logs the decisions that would be tightened. `"enforce"` turns egress, sensitive-file access, writes to agent configuration and intent-only allows into `ASK` until the reply ends. No tool output is sent anywhere.
+In Claude Code and Antigravity, post-tool hooks also mark the session as tainted after a web fetch, a web search or an MCP tool returns content or an error, because that content can carry injected instructions. The default `taint_mode: "audit"` only logs the decisions that would be tightened. `"enforce"` turns egress, sensitive-file access, writes to agent configuration and intent-only allows into `ASK` until the taint ends: with the reply in Claude Code, and in Antigravity only when it expires (`intent_ttl_minutes`) or you run `jev-guard clear-intent`. No tool output is sent anywhere.
+
+### Multi-agent interception
+
+`jev-guard init` hooks the shell, file and web tools listed in [Supported tools](docs/security-model.md#supported-tools) and the MCP tool calls of each agent: `mcp__*` tools in Claude Code and Codex, and `call_mcp_tool`, `mcp_*`, `list_resources` and `read_resource` in Antigravity. Run it again after upgrading to replace the hook matchers earlier versions installed. Matchers you set yourself are kept. Use `jev-guard doctor` to spot stale or missing hooks. Some paths are outside what hooks see:
+
+- A Claude Code or Codex Code Mode script is not gated as a whole. Each tool call it makes is gated when the installed matcher selects it. Antigravity does not expose a `run_workflow` Python script to hooks.
+- Codex's MCP resource tools and hosted web search are not gated, Codex's computer-use REPL (`cua_repl`) is gated only as the call that submits its code, and Codex runs new or changed hooks only after you approve them in `/hooks`. Codex has no taint hooks.
+- A hook that crashes or times out lets the call run in older Claude Code and Codex releases, and Antigravity documents no blocking guarantee for it.
+
+Details are in [MCP coverage per agent](docs/security-model.md#mcp-coverage-per-agent). An [MCP policy](docs/configuration.md#mcp-policy) in your user config can allow, ask or deny calls per server and tool. Put only MCP servers you trust on `allow`, and keep untrusted ones on `evaluate`.
 
 The full rules, including the list of protected files, tool-output taint, the intent policy matrix, and per-agent behavior, are in [docs/security-model.md](docs/security-model.md).
 

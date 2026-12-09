@@ -135,3 +135,62 @@ func TestIsSubPathBackslashIsNameCharacterOffWindows(t *testing.T) {
 		t.Fatal(`"c:\ws\x" not inside "C:\ws" on windows`)
 	}
 }
+
+// A drive-relative Windows path resolves against the current directory of its drive, not
+// against cwd, so it is never contained. The rule holds on every OS so it stays tested.
+func TestIsPathContained_DriveRelativePathIsNotContained(t *testing.T) {
+	ws := realTempDir(t)
+	resolver, err := NewResolver([]string{ws}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"D:secret.txt", "D:outside/notes.txt", "c:notes.txt", "C:", `C:..\x`} {
+		if contained, err := resolver.IsPathContained(target, ws); contained {
+			t.Errorf("IsPathContained(%q) = true, %v; want false", target, err)
+		}
+	}
+	for _, target := range []string{filepath.Join(ws, "notes.txt"), "notes.txt", "src/a:b"} {
+		if contained, err := resolver.IsPathContained(target, ws); !contained || err != nil {
+			t.Errorf("IsPathContained(%q) = %v, %v; want true", target, contained, err)
+		}
+	}
+}
+
+// On Windows a path with one leading separator and no drive (\x or /x) names the root of the
+// working directory's drive, not of the drive the checking process runs on.
+func TestDriveRootedTargetUsesTheWorkingDirectoryDrive(t *testing.T) {
+	for _, tt := range []struct {
+		target, base, goos string
+		want               string
+		rooted, ok         bool
+	}{
+		{"/workspace/notes.txt", `D:\repo`, "windows", "D:/workspace/notes.txt", true, true},
+		{`\workspace\notes.txt`, `d:/repo`, "windows", `d:\workspace\notes.txt`, true, true},
+		{`\`, `E:\`, "windows", `E:\`, true, true},
+		{"/x", `\\server\share\repo`, "windows", "", true, false},
+		{"/x", `\\?\C:\repo`, "windows", "", true, false},
+		{"/x", "", "windows", "", true, false},
+		{"/x", "repo", "windows", "", true, false},
+		{`\\server\share\x`, `D:\repo`, "windows", "", false, true},
+		{"//server/share/x", `D:\repo`, "windows", "", false, true},
+		{`\\?\C:\x`, `D:\repo`, "windows", "", false, true},
+		{`\??\C:\x`, `D:\repo`, "windows", "", false, true},
+		{"/??/C:/x", `D:\repo`, "windows", "", false, true},
+		{`/??\C:/x`, `D:\repo`, "windows", "", false, true},
+		{`\??/C:\x`, `D:\repo`, "windows", "", false, true},
+		{`/\./C:/x`, `D:\repo`, "windows", "", false, true},
+		{`\/?/C:/x`, `D:\repo`, "windows", "", false, true},
+		{`/\server/share/x`, `D:\repo`, "windows", "", false, true},
+		{`/\x`, `D:\repo`, "windows", "", false, true},
+		{`C:\x`, `D:\repo`, "windows", "", false, true},
+		{"x", `D:\repo`, "windows", "", false, true},
+		{"/workspace/notes.txt", "/repo", "linux", "", false, true},
+		{`\x`, "/repo", "linux", "", false, true},
+	} {
+		got, rooted, ok := driveRootedTargetForOS(tt.target, tt.base, tt.goos)
+		if got != tt.want || rooted != tt.rooted || ok != tt.ok {
+			t.Errorf("driveRootedTargetForOS(%q, %q, %s) = %q, %v, %v; want %q, %v, %v",
+				tt.target, tt.base, tt.goos, got, rooted, ok, tt.want, tt.rooted, tt.ok)
+		}
+	}
+}

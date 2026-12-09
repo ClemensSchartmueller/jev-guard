@@ -75,11 +75,14 @@ type NormalizedToolCall struct {
 	UserIntent     string
 	TranscriptPath string // Antigravity only: path to the conversation transcript (unvalidated)
 	ModelName      string // Antigravity only
-	// HookEvent is the harness hook_event_name ("PreToolUse", "PostToolUse");
-	// empty when the payload does not carry one.
+	// HookEvent is the harness hook event ("PreToolUse", "PostToolUse",
+	// "PostToolUseFailure"); empty when the payload does not carry one.
 	HookEvent string
 	// Taint is copied from the session when untrusted tool output entered it.
 	Taint *session.TaintSource
+	// MCP is set for MCP tool and resource calls in every harness. Its targets replace the
+	// path-argument targets above (see applyMCP), and the call has no shell command.
+	MCP *MCPCall
 }
 
 // Targets returns TargetPath (when set) followed by AdditionalTargets.
@@ -202,4 +205,7 @@ type EvaluationResult struct {
 	// TaintNote is set when a tainted session changed (enforce) or would have
 	// changed (audit) this decision; it is written to the audit log.
 	TaintNote string
+	// MCPPolicyNote records a user MCP policy rule that matched without deciding the call
+	// (an allow rule for a call not eligible to skip the judge); it is written to the audit log.
+	MCPPolicyNote string
 }

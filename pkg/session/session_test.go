@@ -551,6 +551,11 @@ func TestLoadSession_AbsentReturnsNilNil(t *testing.T) {
 // old remove-then-rename fallback was never reached. CI runs windows-latest.
 func TestSaveSession_ConcurrentSaveLoadNeverMissing(t *testing.T) {
 	setupTestJevguardDir(t)
+	// 10 competing writers + 10 readers on a busy Windows runner can take >2s
+	// for a writer to acquire the lock while renames retry against open readers.
+	oldTimeout := lockTimeout
+	lockTimeout = 10 * time.Second
+	t.Cleanup(func() { lockTimeout = oldTimeout })
 	if err := SaveSession(&SessionState{SessionID: "cc", Prompt: "init"}); err != nil {
 		t.Fatal(err)
 	}

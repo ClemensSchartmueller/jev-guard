@@ -19,7 +19,7 @@ import (
 
 // Version information configured at compile-time or defaulted.
 var (
-	Version = "0.6.0"
+	Version = "0.7.0"
 	Commit  = "none"
 	Date    = "unknown"
 )

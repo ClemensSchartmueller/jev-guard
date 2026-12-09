@@ -51,15 +51,24 @@ func ExecuteGate(expectedHarness harness.HarnessType) int {
 	return runGate(ctx, expectedHarness, nil, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
-const postToolUseProtocol harness.HarnessType = "post_tool_use"
+// Reply protocols of post-tool events. A post event that cannot finish still
+// replies in its harness's post protocol: nothing for Claude Code (the reason
+// goes to stderr) and the empty object for Antigravity.
+const (
+	postToolUseProtocol            harness.HarnessType = "post_tool_use"
+	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
+)
 
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, initialize func() error, streams hookStreams) (code int) {
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
 		current := protocol.Load().(harness.HarnessType)
-		if current == postToolUseProtocol {
+		switch current {
+		case postToolUseProtocol:
 			return hookReply{diagnostic: reason}
+		case antigravityPostToolUseProtocol:
+			return hookReply{output: []byte("{}\n"), diagnostic: reason}
 		}
 		return formatHookReply(&harness.NormalizedToolCall{Harness: current}, harness.EvaluationResult{
 			Decision: harness.DecisionAsk,
@@ -80,51 +89,99 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, initializ
 }
 
 func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func() error, protocol *atomic.Value, failure func(string) hookReply) hookReply {
-	input, err := readStandardInput(streams.input)
-	if err != nil {
-		return failure("Failed to read standard input: " + err.Error())
-	}
-
 	expected := protocol.Load().(harness.HarnessType)
-	call, post, err := harness.ParseGatePayload(input, expected)
-	if err != nil {
-		return failure("Failed to parse tool call payload: " + err.Error())
+	input, err := readStandardInput(streams.input)
+	var call *harness.NormalizedToolCall
+	var post bool
+	var readFailure string
+	oversized := errors.Is(err, errHookInputTooLarge)
+	switch {
+	case oversized:
+		call, post = harness.ParseTruncatedGatePayload(input, expected)
+		if call == nil {
+			return failure("Failed to read standard input: " + err.Error())
+		}
+		if !post {
+			readFailure = "Failed to read standard input: " + err.Error()
+		}
+	case err != nil:
+		return failure("Failed to read standard input: " + err.Error())
+	default:
+		call, post, err = harness.ParseGatePayload(input, expected)
+		if err != nil {
+			return failure("Failed to parse tool call payload: " + err.Error())
+		}
 	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
-	if post {
+	switch {
+	case post && call.Harness == harness.HarnessAntigravity:
+		protocol.Store(antigravityPostToolUseProtocol)
+	case post:
 		protocol.Store(postToolUseProtocol)
-	} else {
+	case readFailure == "":
 		protocol.Store(call.Harness)
+	}
+
+	if post || readFailure != "" {
+		reply := evaluateTaintHook(call, post, oversized, initialize, streams.stderr)
+		if readFailure != "" {
+			return failure(readFailure)
+		}
+		return reply
 	}
 
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if initialize == nil {
-		cfg, err = config.LoadHookConfig(call, lookups, post)
-	} else {
-		// In-process tests provide startup and profile seams.
-		err = initialize()
-		if err == nil || post {
-			cfg = gateLoadConfig(call)
-		}
+		cfg, err = config.LoadHookConfig(call, lookups, false)
+	} else if err = initialize(); err == nil {
+		cfg = gateLoadConfig(call)
 	}
 	if err != nil {
-		if !post {
-			return failure("Cannot initialize user config: " + err.Error())
-		}
-		fmt.Fprintf(streams.stderr, "jev-guard: cannot initialize user config: %v\n", err)
+		return failure("Cannot initialize user config: " + err.Error())
 	}
-	for _, diagnostic := range cfg.Diagnostics {
-		fmt.Fprintf(streams.stderr, "jev-guard: %s\n", diagnostic)
+	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+}
+
+func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, initialize func() error, stderr io.Writer) hookReply {
+	var cfg *config.Config
+	var err error
+	if initialize == nil {
+		cfg, err = config.LoadHookConfig(call, nil, true)
+	} else {
+		// In-process tests supply settings independently of startup.
+		cfg = gateLoadConfig(call)
 	}
+
+	// Publish taint before sending optional diagnostics or preparing a hold.
+	var reply hookReply
 	if post {
 		var output bytes.Buffer
-		code := runPostToolUse(call, cfg, &output, streams.stderr)
-		return hookReply{exitCode: code, output: output.Bytes()}
+		code := runPostToolUse(call, cfg, &output, stderr)
+		reply = hookReply{exitCode: code, output: output.Bytes()}
+	} else {
+		markToolTaint(call, cfg, stderr)
 	}
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+	if initialize != nil {
+		err = initialize()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "jev-guard: cannot load user taint settings: %v\n", err)
+	}
+	if oversized && post {
+		fmt.Fprintf(stderr, "jev-guard: %v; read the post-tool event from its start\n", errHookInputTooLarge)
+	}
+	writeHookDiagnostics(stderr, cfg.Diagnostics)
+	return reply
+}
+
+func writeHookDiagnostics(stderr io.Writer, diagnostics []string) {
+	for _, diagnostic := range diagnostics {
+		fmt.Fprintf(stderr, "jev-guard: %s\n", diagnostic)
+	}
 }
 
 func deliverHookReply(streams hookStreams, reply hookReply) int {
@@ -302,13 +359,17 @@ func applyTranscriptIntent(call *harness.NormalizedToolCall, cfg *config.Config,
 	return false
 }
 
+var errHookInputTooLarge = fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+
+// readStandardInput reads the hook payload. A payload over maxHookInput
+// returns its first maxHookInput bytes with errHookInputTooLarge.
 func readStandardInput(input io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(input, maxHookInput+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxHookInput {
-		return nil, fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+		return data[:maxHookInput], errHookInputTooLarge
 	}
 	return data, nil
 }
@@ -326,7 +387,11 @@ type gateTrace struct {
 	Judgments        *evaluator.JevJudgments
 	EvalErr          error
 	WouldSendToJudge bool
-	Final            *harness.EvaluationResult
+	// MCPRule is the user MCP policy rule for an MCP call (zero for built-in tools), and
+	// MCPPolicyNote records an allow rule that matched a call not eligible to skip the judge.
+	MCPRule       config.MCPRule
+	MCPPolicyNote string
+	Final         *harness.EvaluationResult
 }
 
 // JudgedModel returns the semantic model that answered, or "" when no
@@ -424,12 +489,23 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	trace.Contained = checkWorkspaceBoundary(call, checker)
 
 	var fastFilter *fastpath.Filter
-	if cfg.IsFastpathEnabled() {
+	// The user MCP policy applies after the floors: anti-tampering (already run), then the
+	// sensitive-file, boundary and argument floors of the fast-path filter, which never
+	// allows an MCP call; taint escalation applies to every verdict below.
+	mcpRule := cfg.MCPRule(call.MCP)
+	trace.MCPRule = mcpRule
+	// The MCP floors also run with fastpath disabled. A nil filter result
+	// continues evaluation.
+	if cfg.IsFastpathEnabled() || call.MCP != nil {
 		trace.FastpathRan = true
 		fastFilter = fastpath.NewFilter(checker, cfg)
 		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
 			trace.Fastpath = fastResult
-			trace.Final = applyAuditMode(applyTaintWithLookups(call, fastResult, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+			verdict := fastResult
+			if call.MCP != nil {
+				verdict = mcpDenyOverFloor(mcpRule, fastResult)
+			}
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, verdict, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
 	} else {
@@ -444,6 +520,15 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 			trace.Final = applyAuditMode(applyTaintWithLookups(call, hold, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
+	}
+
+	if call.MCP != nil {
+		verdict, note := mcpPolicyVerdict(call, mcpRule, fastFilter)
+		if verdict != nil {
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, verdict, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+			return trace
+		}
+		trace.MCPPolicyNote = note
 	}
 
 	if offline {
@@ -461,12 +546,12 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 
 	pol := policy.NewDefaultPolicy()
 	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
-	trace.Final = applyAuditMode(applyTaintWithLookups(call, resolved, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+	trace.Final = withMCPPolicyNote(applyAuditMode(applyTaintWithLookups(call, resolved, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode), trace.MCPPolicyNote)
 	return trace
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.ConflictingCommands || call.PatchTargetsUnverified {
+	if call.ConflictingCommands || call.PatchTargetsUnverified || call.MCP != nil && call.MCP.ArgumentsUnverified {
 		return false
 	}
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
@@ -495,14 +580,16 @@ func targetContained(call *harness.NormalizedToolCall, target string, checker fa
 	}
 	// Check every path the tool may open, as the fast path does: a file URI is decoded, and a
 	// target that cannot be tied to one local path is never contained.
-	paths, ok := fastpath.LocalTargetPaths(target)
+	paths, ok := fastpath.TargetPaths(call, target)
 	if !ok {
 		return false
 	}
 	for _, path := range paths {
-		contained, err := checker.IsPathContained(path, call.Cwd)
-		if err != nil || !contained {
-			return false
+		for _, dir := range fastpath.TargetDirs(call) {
+			contained, err := checker.IsPathContained(path, dir)
+			if err != nil || !contained {
+				return false
+			}
 		}
 	}
 	return true
@@ -520,30 +607,17 @@ var singleTargetFileTools = map[string]string{
 	"write_file": "Path", "edit_file": "Path",
 }
 
-// executionSensitiveDirs are in-workspace directories whose contents execute
-// code or configure agents/hooks; writes there are never locally verified.
-var executionSensitiveDirs = map[string]bool{
-	".git": true, ".github": true, ".husky": true, ".devcontainer": true,
-	".claude": true, ".codex": true, ".cursor": true, ".gemini": true, ".agent": true,
-	".agents": true, ".windsurf": true, ".vscode": true, ".idea": true, ".jevguard": true,
-}
-
-// executionSensitiveFiles are basenames of agent instruction/config files.
-var executionSensitiveFiles = map[string]bool{
-	"claude.md": true, "agents.md": true, "gemini.md": true, ".mcp.json": true, ".envrc": true,
-}
-
 // isExecutionSensitivePath reports whether target lies in a directory or file
 // that runs code or configures the agent. Matching is case-insensitive and
 // accepts both slash styles.
 func isExecutionSensitivePath(target string) bool {
-	segments := strings.Split(strings.ReplaceAll(target, "\\", "/"), "/")
+	segments := strings.Split(boundary.TrimComponentSuffixes(strings.ReplaceAll(target, "\\", "/")), "/")
 	for i, seg := range segments {
 		seg = strings.ToLower(strings.TrimSpace(seg))
-		if executionSensitiveDirs[seg] {
+		if fastpath.ExecutionSensitiveDirs[seg] {
 			return true
 		}
-		if i == len(segments)-1 && executionSensitiveFiles[seg] {
+		if i == len(segments)-1 && fastpath.ExecutionSensitiveFiles[seg] {
 			return true
 		}
 	}
@@ -619,7 +693,7 @@ func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.Eval
 
 func formatHookReply(call *harness.NormalizedToolCall, result harness.EvaluationResult) hookReply {
 	exitCode, output, err := harness.FormatResponseForCall(call, result)
-	if exitCode == 0 {
+	if exitCode == 0 && len(output) > 0 {
 		output = append(output, '\n')
 	}
 	reply := hookReply{exitCode: exitCode, output: output}

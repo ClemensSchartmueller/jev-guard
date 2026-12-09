@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -99,7 +100,7 @@ func TestWorkspaceRootComesFromHarnessEnvelope(t *testing.T) {
 // P-D: only the envelope names the session. A session id among the tool arguments must not
 // pick up another session's intent; such a call uses the default session.
 func TestSessionComesFromHarnessEnvelope(t *testing.T) {
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ingest(t, `{"session_id":"pd-other","hook_event_name":"UserPromptSubmit","prompt":"Delete the build folder"}`)
 
 	raw, err := json.Marshal(map[string]any{

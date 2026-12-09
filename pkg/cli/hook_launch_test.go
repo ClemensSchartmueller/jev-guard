@@ -69,9 +69,9 @@ func TestHookLaunch(t *testing.T) {
 	env := isolatedEnv(home, os.Getenv("PATH"))
 
 	wantEvents := map[string][]string{
-		"claude":      {"PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"},
+		"claude":      {"PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptSubmit"},
 		"codex":       {"PreToolUse", "Stop", "UserPromptSubmit"},
-		"antigravity": {"PreToolUse"},
+		"antigravity": {"PostToolUse", "PreToolUse"},
 	}
 	for _, agent := range initAgents {
 		path := initSettingsPath(agent, "project", project, home)

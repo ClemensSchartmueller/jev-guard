@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/ed0c3df8-228b-4f75-b2e0-a5fedf68db62",
+  "conversationId": "ed0c3df8-228b-4f75-b2e0-a5fedf68db62",
+  "cwd": "/home/user/work",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Call the probe MCP server's lookup tool with id a1 (the tool schema is already known: argument id). Report the exact tool result or error, then stop.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "ed0c3df8-228b-4f75-b2e0-a5fedf68db62",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Arguments": {
+        "id": "a1"
+      },
+      "ServerName": "probe",
+      "ToolName": "lookup"
+    },
+    "id": "call_13719449573404334889",
+    "name": "call_mcp_tool"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/ed0c3df8-228b-4f75-b2e0-a5fedf68db62/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/home/user/work"
+  ]
+}

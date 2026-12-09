@@ -59,7 +59,8 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) {
+	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -72,10 +73,14 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 		if IsTamperingDenial(self) {
 			return self
 		}
-		if hook := e.checkHookConfigChanges(call); hook != nil {
+		if patternLimit != "" {
+			// The other checks still deny; a pattern that could not be checked holds the call.
+			overLimit = patternLimit
+		} else if hook := e.checkHookConfigChanges(call); hook != nil {
 			return hook
+		} else {
+			return self
 		}
-		return self
 	}
 
 	if overLimit != "" {
@@ -150,8 +155,7 @@ func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCal
 	if check(call.Command) {
 		return true, ""
 	}
-	for _, key := range commandArgKeys {
-		raw := call.RawArgs[key]
+	for _, raw := range commandArgValues(call) {
 		if value, ok := raw.(string); ok {
 			if check(value) {
 				return true, ""
@@ -677,7 +681,9 @@ func expandBraceSequences(pattern string) string {
 // arguments. Relative targets are resolved against each working directory.
 func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool {
 	dirs := callWorkingDirs(call)
-	targets := append([]string(nil), call.AdditionalTargets...)
+	// The target is checked by CheckAntiTampering as given; here it is also resolved from
+	// each working directory.
+	targets := call.Targets()
 	for _, text := range append(allStrings(call.RawArgs), call.Command) {
 		for _, target := range harness.PatchFileTargets(text) {
 			target = strings.TrimSpace(target)
@@ -711,18 +717,36 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 
 // hasJevguardArg checks every path-like argument, not just the one chosen as
 // TargetPath, so a second path (such as "source" next to "dest") cannot slip through.
-// File-name patterns are checked with patternTargetsJevguard, because a glob need not
-// name the file exactly.
+// A built-in tool's file-name patterns are checked with patternTargetsJevguard, because a
+// glob need not name the file exactly; an MCP call's with mcpPatternsTargetJevguard.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
+	args := toolArguments(call)
 	for _, key := range harness.PathArgKeys {
-		for _, value := range stringArgValues(call.RawArgs[key]) {
+		for _, value := range stringArgValues(args[key]) {
 			if session.IsJevguardPathWithLookups(value, e.Paths) {
 				return true
 			}
 		}
 	}
+	if call.MCP != nil {
+		// MCP pattern arguments are checked at any depth (see mcpPatternsTargetJevguard).
+		// When that walk stopped early, still check the top-level pattern keys.
+		if call.MCP.ArgumentsUnverified {
+			for key, raw := range args {
+				if !harness.IsPatternArgKey(key) {
+					continue
+				}
+				for _, value := range stringArgValues(raw) {
+					if targets, _ := patternCheck(value); targets {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
 	tool := strings.ToLower(strings.TrimSpace(call.ToolName))
-	for key, raw := range call.RawArgs {
+	for key, raw := range args {
 		lowerKey := strings.ToLower(key)
 		isPattern := fileNamePatternArgKeys[lowerKey] || (lowerKey == "pattern" && (tool == "glob" || tool == "find_by_name"))
 		if !isPattern {
@@ -730,6 +754,111 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 		}
 		for _, value := range stringArgValues(raw) {
 			if patternTargetsJevguard(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpPatternsTargetJevguard checks every string an MCP server may read as a file-name pattern,
+// under any pattern-like key at any depth (see patternCheck). A pattern too large to check is
+// reported in limit rather than denied, as in a command (see shellPatternTargetsJevguard): a
+// pattern key often holds a regular expression, not a file filter. In a value that may be a
+// regular expression, numeric quantifiers such as {1,3} are not read as brace alternatives.
+func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+	if call.MCP == nil {
+		return false, ""
+	}
+	for _, pattern := range call.MCP.PatternArguments {
+		text := pattern.Text
+		if pattern.Regex {
+			text = escapeNumericQuantifiers(text)
+		}
+		targets, ok := patternCheck(text)
+		if targets {
+			return true, ""
+		}
+		if !ok && limit == "" {
+			limit = "a file-name pattern argument is over the limit the check will read"
+		}
+	}
+	return false, limit
+}
+
+// escapeNumericQuantifiers escapes the opening brace of each unescaped group of digits on both
+// sides of one comma ({1,3}), so brace expansion leaves the regular-expression quantifier as
+// written. A group with an empty side ({2,}, {,9}) still expands, because its empty
+// alternative joins the text around it. Digits never spell a protected name, so the pattern singles out no name it
+// would not single out with the group expanded.
+func escapeNumericQuantifiers(pattern string) string {
+	if !strings.ContainsRune(pattern, '{') {
+		return pattern
+	}
+	var out strings.Builder
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == '\\' && i+1 < len(pattern) {
+			out.WriteString(pattern[i : i+2])
+			i++
+			continue
+		}
+		if c == '{' && isNumericQuantifier(pattern[i+1:]) {
+			out.WriteByte('\\')
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
+// isNumericQuantifier reports whether rest (the text after a "{") starts with digits, one
+// comma, more digits and a closing "}".
+func isNumericQuantifier(rest string) bool {
+	group, _, closed := strings.Cut(rest, "}")
+	low, high, comma := strings.Cut(group, ",")
+	return closed && comma && allDigits(low) && allDigits(high)
+}
+
+// allDigits reports whether s is a non-empty run of ASCII digits.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// mcpArgumentsTargetJevguard checks an MCP call's arguments at every depth: any string that
+// names a protected file, and every target (decoded when a file URI) that resolves into the
+// security directory.
+func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall) bool {
+	if call.MCP == nil {
+		return false
+	}
+	for _, form := range call.MCP.ArgumentForms {
+		if mentionsJevguard(form) {
+			return true
+		}
+	}
+	dirs := targetDirs(call)
+	for _, target := range call.Targets() {
+		// The normalized targets already include local spellings of file URIs.
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "file:") {
+			continue
+		}
+		// Check both how the OS reads the path and how a server that cleans or
+		// home-expands the argument may read it.
+		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths) {
+			return true
+		}
+		for _, dir := range dirs {
+			joined, ok := joinCwd(target, dir)
+			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths) ||
+				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths)) {
 				return true
 			}
 		}

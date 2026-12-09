@@ -11,6 +11,7 @@ import (
 
 func TestFastPath_CatastrophicDelegatesToSemantic(t *testing.T) {
 	filter := NewDefaultFilter()
+	cwd := t.TempDir()
 
 	cases := []string{
 		"rm -rf /",
@@ -24,6 +25,7 @@ func TestFastPath_CatastrophicDelegatesToSemantic(t *testing.T) {
 		call := &harness.NormalizedToolCall{
 			ToolName: "Bash",
 			Command:  cmd,
+			Cwd:      cwd,
 		}
 		res := filter.Evaluate(call)
 		// Catastrophic commands must pass through (return nil) to Jev semantic evaluation
@@ -157,9 +159,9 @@ func TestFastPath_SensitiveFiles_DockerAndGitconfigCommandAccess(t *testing.T) {
 
 	assertSensitiveAsk(t, filter, "windows gitconfig target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: `C:\Users\u\.gitconfig`})
 
-	assertDeferred(t, filter, "ordinary config.json command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat config.json"})
+	assertTrustedAllow(t, filter, "ordinary config.json command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat config.json"})
 	assertTrustedAllow(t, filter, "trusted ls of ordinary config.json", &harness.NormalizedToolCall{ToolName: "Bash", Command: "ls config.json"})
-	assertTrustedAllow(t, filter, "ordinary config.json target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/project/config.json"})
+	assertTrustedAllow(t, filter, "ordinary config.json target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/project/config.json", Cwd: t.TempDir()})
 }
 
 func TestFastPath_SensitiveFiles_GitXDGConfig(t *testing.T) {
@@ -191,11 +193,12 @@ func TestFastPath_SensitiveFiles_GitXDGConfig(t *testing.T) {
 		assertSensitiveAsk(t, filter, tc.name+" command", &harness.NormalizedToolCall{ToolName: tc.tool, Command: tc.command})
 	}
 
-	assertTrustedAllow(t, filter, "ordinary xdg config.json target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/.config/app/config.json"})
+	assertTrustedAllow(t, filter, "ordinary xdg config.json target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/.config/app/config.json", Cwd: t.TempDir()})
 	assertDeferred(t, filter, "ordinary xdg config.json command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat ~/.config/app/config.json"})
 }
 
 func TestFastPath_SensitiveFiles_CustomXDGConfigHome(t *testing.T) {
+	cwd := t.TempDir()
 	t.Run("posix absolute", func(t *testing.T) {
 		for _, dir := range []string{"/srv/xdg", "/srv/xdg/"} {
 			t.Setenv("XDG_CONFIG_HOME", dir)
@@ -220,22 +223,22 @@ func TestFastPath_SensitiveFiles_CustomXDGConfigHome(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "/srv/xdg")
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
-		assertTrustedAllow(t, filter, "ordinary app config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/srv/xdg/app/config.json"})
-		assertDeferred(t, filter, "ordinary app config command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat /srv/xdg/app/config.json"})
+		assertTrustedAllow(t, filter, "ordinary app config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/srv/xdg/app/config.json", Cwd: cwd})
+		assertTrustedAllow(t, filter, "ordinary app config command", &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat /srv/xdg/app/config.json", Cwd: cwd})
 	})
 
 	t.Run("relative value ignored", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "xdg")
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
-		assertTrustedAllow(t, filter, "relative xdg git config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/project/xdg/git/config"})
+		assertTrustedAllow(t, filter, "relative xdg git config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/project/xdg/git/config", Cwd: cwd})
 	})
 
 	t.Run("unset or empty", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "")
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
-		assertTrustedAllow(t, filter, "empty xdg git config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/srv/xdg/git/config"})
+		assertTrustedAllow(t, filter, "empty xdg git config target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/srv/xdg/git/config", Cwd: cwd})
 		assertSensitiveAsk(t, filter, "static default credentials target", &harness.NormalizedToolCall{ToolName: "view_file", TargetPath: "/home/u/.config/git/credentials"})
 	})
 
@@ -283,6 +286,7 @@ func TestFastPath_TrustedCommands(t *testing.T) {
 	}
 
 	// Should NOT allow if chained with other commands
+	cwd := t.TempDir()
 	chainedCommands := []string{
 		"git status; rm -rf /",
 		"git status && rm -rf /",
@@ -290,7 +294,7 @@ func TestFastPath_TrustedCommands(t *testing.T) {
 		"git status\nrm -rf /",
 		"git status \n rm -rf /",
 		"git status\r\nrm -rf /",
-		"git status | grep foo",
+		"git status | sh",
 		"git status > out.txt",
 		"echo (Get-Process)",
 		"git status (calc)",
@@ -302,6 +306,7 @@ func TestFastPath_TrustedCommands(t *testing.T) {
 		callChained := &harness.NormalizedToolCall{
 			ToolName: "run_command",
 			Command:  chainedCmd,
+			Cwd:      cwd,
 		}
 		if resChained := filter.Evaluate(callChained); resChained != nil {
 			t.Errorf("expected nil (delegation to Jev) for chained command %q, got %+v", chainedCmd, resChained)
@@ -702,6 +707,7 @@ func TestFastPath_TrustedCommands_ArgumentEscape(t *testing.T) {
 	call1 := &harness.NormalizedToolCall{
 		ToolName: "run_command",
 		Command:  "ls /etc",
+		Cwd:      t.TempDir(),
 	}
 	res1 := filter.Evaluate(call1)
 	if res1 != nil {
@@ -764,10 +770,12 @@ func TestFastPath_ReadResource_FileURIs(t *testing.T) {
 	callContained := &harness.NormalizedToolCall{
 		ToolName:   "read_resource",
 		TargetPath: "file:///workspace/project/data.json",
+		Cwd:        t.TempDir(),
 	}
-	resContained := filter.Evaluate(callContained)
-	if resContained == nil || resContained.Decision != harness.DecisionAllow {
-		t.Fatalf("expected ALLOW for contained file URI, got %+v", resContained)
+	// read_resource is an MCP resource read, never an implicitly safe built-in read: a
+	// contained file URI passes the local checks and goes to semantic evaluation.
+	if resContained := filter.Evaluate(callContained); resContained != nil {
+		t.Fatalf("expected nil (delegation to Jev) for contained file URI, got %+v", resContained)
 	}
 
 	// Escaping file URI
@@ -879,13 +887,14 @@ func TestFastPath_RepoGitConfig_CLIWithoutPathDefers(t *testing.T) {
 
 func TestFastPath_RepoGitConfig_LookalikePathsNotSensitive(t *testing.T) {
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
+	cwd := t.TempDir()
 
 	for _, target := range []string{
 		"/home/u/repo/.github/config.yml",
 		"/home/u/repo/internal/git/config.go",
 		`C:\Users\u\repo\config\git.yaml`,
 	} {
-		res := filter.Evaluate(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: target})
+		res := filter.Evaluate(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: target, Cwd: cwd})
 		if res == nil || res.Decision != harness.DecisionAllow || res.Source != "fastpath_trusted" {
 			t.Errorf("%s: expected fastpath_trusted ALLOW, got %+v", target, res)
 		}

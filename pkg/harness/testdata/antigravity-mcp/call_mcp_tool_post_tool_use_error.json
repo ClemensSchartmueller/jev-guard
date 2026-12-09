@@ -1,0 +1,27 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/6cd62b7f-4f49-4a90-bf87-6e21c544edc7",
+  "conversationId": "6cd62b7f-4f49-4a90-bf87-6e21c544edc7",
+  "cwd": "/home/user/work",
+  "error": "fail error for {\"id\": \"f1\"}",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "Without running shell commands or reading files: call the probe server's fail tool via call_mcp_tool with Arguments {\"id\":\"f1\"}. Report the result, then stop.",
+  "modelName": "gemini-4-neon-high",
+  "result": "",
+  "rootConversationId": "6cd62b7f-4f49-4a90-bf87-6e21c544edc7",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Arguments": {
+        "id": "f1"
+      },
+      "ServerName": "probe",
+      "ToolName": "fail"
+    },
+    "id": "call_3174486066618458676",
+    "name": "call_mcp_tool"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/6cd62b7f-4f49-4a90-bf87-6e21c544edc7/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/home/user/work"
+  ]
+}

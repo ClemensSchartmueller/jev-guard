@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"jev-guard/internal/shell"
+	"jev-guard/pkg/boundary"
 )
 
 func hookExpandPath(word, dir string) string {
@@ -107,7 +108,7 @@ func hookLiteralTargets(code string, dirs []string) []string {
 				}
 				dir = ""
 			}
-			targets = append(targets, joinCwd(hookExpandPath(literal, dir), dir))
+			targets = append(targets, boundary.JoinPath(dir, hookExpandPath(literal, dir)))
 		}
 	}
 	return targets

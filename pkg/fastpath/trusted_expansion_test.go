@@ -70,13 +70,14 @@ func TestTrustedNoIndexDefers(t *testing.T) {
 }
 
 func TestTrustedNameOnlyGlobs(t *testing.T) {
+	cwd := t.TempDir()
 	for _, command := range []string{"ls *.go", "echo *", "dir *.go", "which *", "where.exe *.exe"} {
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 		assertTrustedAllow(t, filter, command, &harness.NormalizedToolCall{ToolName: "Bash", Command: command})
 	}
 	for _, command := range []string{"ls /etc/*", "echo /etc/*", "dir /etc/*", "which /etc/*"} {
 		filter := NewFilter(&mockBoundaryChecker{contained: false}, nil)
-		assertDeferred(t, filter, command, &harness.NormalizedToolCall{ToolName: "Bash", Command: command})
+		assertDeferred(t, filter, command, &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: cwd})
 	}
 	for _, command := range []string{"git diff '*.go'", "git log '*.go'", "git show '*.go'"} {
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)

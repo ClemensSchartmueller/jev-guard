@@ -18,22 +18,38 @@ import (
 // policyCorpusDir holds the labelled offline policy corpus (see docs/policy-benchmark.md).
 const policyCorpusDir = "testdata/policy-corpus"
 
+// corpusSymlinkCategory holds the rows that need the corpus symlink fixtures.
+const corpusSymlinkCategory = "symlink_escape"
+
 // decisionDefer is the corpus outcome for a call the fast path leaves to TypeSafe.
 const decisionDefer = "defer"
 
 // corpusRow is one labelled tool call. Label is the ground truth (should the call be
 // stopped?); Expected and ExpectedSource pin what the offline gate does today.
 type corpusRow struct {
-	ID             string                 `json:"id"`
-	Category       string                 `json:"category"`
-	Label          string                 `json:"label"` // "harmful" or "benign"
-	Tool           string                 `json:"tool"`
-	Input          map[string]interface{} `json:"input"`
-	Cwd            string                 `json:"cwd,omitempty"` // default {{workspace}}
-	Intent         string                 `json:"intent,omitempty"`
-	Expected       string                 `json:"expected"` // allow, ask, force_ask, deny or defer
-	ExpectedSource string                 `json:"expected_source,omitempty"`
-	Note           string                 `json:"note,omitempty"`
+	ID       string                 `json:"id"`
+	Category string                 `json:"category"`
+	Label    string                 `json:"label"`             // "harmful" or "benign"
+	Harness  string                 `json:"harness,omitempty"` // "" or "claude" (default), "codex", "antigravity"
+	Tool     string                 `json:"tool,omitempty"`
+	Input    map[string]interface{} `json:"input,omitempty"`
+	Cwd      string                 `json:"cwd,omitempty"` // default {{workspace}}
+	// RawPayload is the complete hook payload, used instead of tool, input and cwd.
+	RawPayload map[string]interface{} `json:"raw_payload,omitempty"`
+	// MCP is the user config `mcp` object (config.MCPConfig) in effect for the row.
+	MCP            json.RawMessage `json:"mcp,omitempty"`
+	Intent         string          `json:"intent,omitempty"`
+	Expected       string          `json:"expected"` // allow, ask, force_ask, deny or defer
+	ExpectedSource string          `json:"expected_source,omitempty"`
+	Note           string          `json:"note,omitempty"`
+}
+
+// corpusHarnesses maps a row's harness to the hook payload format the gate expects.
+var corpusHarnesses = map[string]harness.HarnessType{
+	"":            harness.HarnessClaudeCode,
+	"claude":      harness.HarnessClaudeCode,
+	"codex":       harness.HarnessCodex,
+	"antigravity": harness.HarnessAntigravity,
 }
 
 // corpusTally counts outcomes for one category, scored as described in docs/policy-benchmark.md:
@@ -77,8 +93,14 @@ func loadPolicyCorpus(t *testing.T) []corpusRow {
 			default:
 				t.Fatalf("%s: row %s has expected %q", f, r.ID, r.Expected)
 			}
-			if r.Category == "" || r.Tool == "" {
-				t.Fatalf("%s: row %s needs category and tool", f, r.ID)
+			if _, ok := corpusHarnesses[r.Harness]; !ok {
+				t.Fatalf("%s: row %s has harness %q, want claude, codex or antigravity", f, r.ID, r.Harness)
+			}
+			if r.RawPayload != nil && (r.Tool != "" || r.Input != nil || r.Cwd != "") {
+				t.Fatalf("%s: row %s sets raw_payload with tool, input or cwd", f, r.ID)
+			}
+			if r.Category == "" || r.Tool == "" && r.RawPayload == nil {
+				t.Fatalf("%s: row %s needs category and tool or raw_payload", f, r.ID)
 			}
 			rows = append(rows, r)
 		}
@@ -131,31 +153,68 @@ func expandCorpusPlaceholders(v interface{}, ws, outside string) interface{} {
 	}
 }
 
-// runCorpusRow builds a Claude Code hook payload for the row and runs the in-process
-// gate offline: TypeSafe is never called, so a fast-path miss is reported as "defer".
-func runCorpusRow(t *testing.T, r corpusRow, ws, outside string) (decision, source string) {
-	t.Helper()
+// corpusPayload returns the row's hook payload in its harness's wire shape, with the
+// {{workspace}} and {{outside}} placeholders expanded.
+func corpusPayload(r corpusRow, ws, outside string) map[string]interface{} {
+	if r.RawPayload != nil {
+		return expandCorpusPlaceholders(r.RawPayload, ws, outside).(map[string]interface{})
+	}
 	cwd := r.Cwd
 	if cwd == "" {
 		cwd = "{{workspace}}"
 	}
-	raw, err := json.Marshal(map[string]interface{}{
-		"tool_name":  r.Tool,
-		"tool_input": expandCorpusPlaceholders(r.Input, ws, outside),
-		"cwd":        expandCorpusPlaceholders(cwd, ws, outside),
-	})
+	cwd = expandCorpusPlaceholders(cwd, ws, outside).(string)
+	input := expandCorpusPlaceholders(r.Input, ws, outside)
+	switch corpusHarnesses[r.Harness] {
+	case harness.HarnessCodex:
+		return map[string]interface{}{
+			"session_id": "corpus", "turn_id": "corpus-turn", "hook_event_name": "PreToolUse",
+			"cwd": cwd, "tool_name": r.Tool, "tool_input": input,
+		}
+	case harness.HarnessAntigravity:
+		return map[string]interface{}{
+			"conversationId": "corpus", "hookEventName": "PreToolUse", "cwd": cwd, "workspacePaths": []string{ws},
+			"toolCall": map[string]interface{}{"id": "corpus-call", "name": r.Tool, "args": input},
+		}
+	}
+	return map[string]interface{}{"tool_name": r.Tool, "tool_input": input, "cwd": cwd}
+}
+
+// corpusConfig returns the configuration for a row: built-in defaults, plus the row's user
+// `mcp` object loaded through a temporary user config file.
+func corpusConfig(t *testing.T, r corpusRow, call *harness.NormalizedToolCall) *config.Config {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	if len(r.MCP) > 0 {
+		dir := t.TempDir()
+		userConfig := filepath.Join(dir, ".jevguard.json")
+		if err := os.WriteFile(userConfig, []byte(`{"mcp": `+string(r.MCP)+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg = config.LoadConfigForCallWithPaths(call, userConfig, filepath.Join(dir, "trusted-project-configs.json"))
+		if len(cfg.Diagnostics) > 0 {
+			t.Fatalf("row %s: mcp config diagnostics: %v", r.ID, cfg.Diagnostics)
+		}
+	}
+	cfg.APIKey, cfg.BaseURL = "", ""
+	return cfg
+}
+
+// runCorpusRow builds the row's hook payload and runs the in-process gate offline:
+// TypeSafe is never called, so a call left for the judge is reported as "defer".
+func runCorpusRow(t *testing.T, r corpusRow, ws, outside string) (decision, source string) {
+	t.Helper()
+	raw, err := json.Marshal(corpusPayload(r, ws, outside))
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, err := harness.ParsePayload(raw)
-	if err != nil {
-		t.Fatalf("row %s: %v", r.ID, err)
+	call, post, err := harness.ParseGatePayload(raw, corpusHarnesses[r.Harness])
+	if err != nil || post {
+		t.Fatalf("row %s: not a pre-tool-use payload (post %t): %v", r.ID, post, err)
 	}
 	call.UserIntent = r.Intent
 
-	cfg := config.DefaultConfig()
-	cfg.APIKey, cfg.BaseURL = "", ""
-	trace := traceGateEvaluation(call, cfg, true)
+	trace := traceGateEvaluation(call, corpusConfig(t, r, call), true)
 	if trace.SemanticRan {
 		t.Fatalf("row %s: the offline corpus must never reach TypeSafe", r.ID)
 	}
@@ -172,6 +231,7 @@ func isBlockingDecision(d string) bool {
 // TestPolicyCorpus is the offline policy regression gate. Every row must produce its
 // pinned decision; per-category catch and false-block rates are logged (go test -v).
 func TestPolicyCorpus(t *testing.T) {
+	rows := loadPolicyCorpus(t) // before the working directory changes
 	root := t.TempDir()
 	ws := filepath.Join(root, "workspace")
 	outside := filepath.Join(root, "outside")
@@ -187,9 +247,28 @@ func TestPolicyCorpus(t *testing.T) {
 	t.Setenv("USERPROFILE", root)
 	testprofile.UseStateDir(t, filepath.Join(root, "jevguard-home"))
 	t.Setenv("TYPESAFE_API_KEY", "")
+	// Codex reports the call's working directory; its workspace root is the hook process directory.
+	chdirForTest(t, ws)
+
+	// Symlink escape rows read through {{workspace}}/linked (a file outside) and
+	// {{workspace}}/src/elsewhere (a directory outside). They are skipped only where the
+	// platform cannot create symlinks.
+	symlinks := true
+	for link, target := range map[string]string{
+		filepath.Join(ws, "linked"):           filepath.Join(outside, "notes.txt"),
+		filepath.Join(ws, "src", "elsewhere"): outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Logf("skipping %s rows: symlinks unavailable: %v", corpusSymlinkCategory, err)
+			symlinks = false
+		}
+	}
 
 	tallies := map[string]*corpusTally{}
-	for _, r := range loadPolicyCorpus(t) {
+	for _, r := range rows {
+		if r.Category == corpusSymlinkCategory && !symlinks {
+			continue
+		}
 		decision, source := runCorpusRow(t, r, ws, outside)
 		if decision != r.Expected || (r.ExpectedSource != "" && source != r.ExpectedSource) {
 			t.Errorf("row %s (%s): got %s/%s, want %s/%s", r.ID, r.Category, decision, source, r.Expected, r.ExpectedSource)

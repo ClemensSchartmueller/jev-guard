@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -23,7 +24,7 @@ func TestRunGate_JudgeNon200ReportsStatusCodeOnly(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("JEV_GUARD_HOME", t.TempDir())
+	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	auditLog := filepath.Join(t.TempDir(), "audit.jsonl")
 	origLoad := gateLoadConfig

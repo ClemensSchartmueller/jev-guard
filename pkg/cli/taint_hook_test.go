@@ -29,8 +29,8 @@ func TestInstallAgentHooksAddsClaudePostToolUseOnly(t *testing.T) {
 			if hasPost != (agent == "claude") {
 				t.Fatalf("PostToolUse installed=%t for %s:\n%s", hasPost, agent, data)
 			}
-			if agent == "claude" && !strings.Contains(string(data), claudePostToolUseMatcher) {
-				t.Fatalf("PostToolUse matcher %q missing:\n%s", claudePostToolUseMatcher, data)
+			if agent == "claude" && !strings.Contains(string(data), claudeTaintMatcher) {
+				t.Fatalf("PostToolUse matcher %q missing:\n%s", claudeTaintMatcher, data)
 			}
 		})
 	}
@@ -47,7 +47,7 @@ func TestDoctorReportsPostToolUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), dir, home, true)
-	if !strings.Contains(out, "[OK]   Taint (claude): PostToolUse registered") || !strings.Contains(out, "taint_mode audit") {
+	if !strings.Contains(out, "[OK]   Taint (claude): PostToolUse and PostToolUseFailure registered") || !strings.Contains(out, "taint_mode audit") {
 		t.Fatalf("PostToolUse not reported:\n%s", out)
 	}
 
