@@ -3,6 +3,7 @@ package gate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -104,6 +105,50 @@ func TestRunGate_InspectionCommandsFastPath(t *testing.T) {
 		"python -v", "git -C . --version",
 	} {
 		g.requireJudged("inspection", command)
+	}
+}
+
+// The gate only decides; it runs neither program. libwww-perl installs the HTTP client HEAD
+// beside the file reader head, so a case variant of a built-in command goes to the judge.
+func TestRunGate_InspectionCommandCaseVariantsDefer(t *testing.T) {
+	g := newInspectionGate(t)
+	g.requireLocalAllow("inspection-case", "head notes.txt")
+	for _, command := range []string{"HEAD notes.txt", "Head -n 5 notes.txt", "CAT notes.txt", "GIT status", "HEAD notes.txt|wc -l"} {
+		g.requireJudged("inspection-case", command)
+	}
+}
+
+// An abort expires with the session record it was saved in, even when a later taint keeps
+// that record alive. Only a fresh abort marker still holds an ordinary local read.
+func TestRunGate_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
+	for _, freshMarker := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh abort marker %t", freshMarker), func(t *testing.T) {
+			g := newInspectionGate(t)
+			id := fmt.Sprintf("expired-abort-%t", freshMarker)
+			data, err := json.Marshal(&session.SessionState{
+				SessionID: id, Aborted: true, UpdatedAt: time.Now().Add(-2 * session.SessionTTL()),
+				Tainted: true, TaintSource: &session.TaintSource{ToolName: "WebFetch", At: time.Now().UTC()},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(session.GetSessionsDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(session.SessionFilePath(id), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if freshMarker {
+				if err := os.WriteFile(session.SessionFilePath(id)+".abort.test", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out, judged := g.run(id, "cat notes.txt")
+			held := code != 0 && strings.Contains(out, "abort/stop signal")
+			if judged || held != freshMarker || !freshMarker && code != 0 {
+				t.Errorf("want abort hold %t, got exit %d, judged %t: %s", freshMarker, code, judged, out)
+			}
+		})
 	}
 }
 

@@ -946,14 +946,15 @@ func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedT
 		}
 		prefix, builtIn := builtInPrefix(trusted)
 		spelled := rawCmd[:len(trusted)]
-		// A POSIX shell may resolve a differently cased program to another executable.
-		if builtInOnly && (!builtIn || spelled != prefix) {
+		// A built-in policy describes one program spelled exactly as its key. A case-sensitive
+		// file system can hold a differently cased program, such as the HTTP client HEAD
+		// beside head, so a standalone command and a pipeline producer both need the exact
+		// spelling.
+		if builtIn && spelled != prefix || builtInOnly && !builtIn {
 			continue
 		}
 		if !builtIn {
 			prefix = trusted
-		} else if !prefixFlagsMatch(spelled, prefix) {
-			continue
 		}
 		args := strings.TrimSpace(suffix)
 		e.RememberSuffix(rawCmd, spelled, args)

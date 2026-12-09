@@ -180,9 +180,77 @@ func isRegexPatternKey(key string) bool {
 	return last == "pattern" || last == "patterns"
 }
 
-// maxMCPCommandCombinations bounds the argument lists joined from a command-like key and a
-// sibling argument list (see commandWithArgs). A call over it is marked ArgumentsUnverified.
-const maxMCPCommandCombinations = 256
+// These bound the derived commands the walk builds: argument lists converted under a
+// command-like key and commands joined with a sibling argument list (see commandWithArgs).
+// maxMCPCommandCombinations bounds the joined commands, and maxMCPCommandWords and
+// maxMCPCommandBytes the words and bytes all derived commands copy together. A call over any
+// of them is marked ArgumentsUnverified.
+const (
+	maxMCPCommandCombinations = 256
+	maxMCPCommandWords        = 4 * maxMCPArgumentNodes
+	maxMCPCommandBytes        = 1 << 20
+)
+
+// mcpCommandBudget is what is left of the derived-command bounds for one scan. Work is
+// charged before it allocates. Once a charge does not fit, the budget stays spent.
+type mcpCommandBudget struct {
+	combinations, words, bytes int
+	spent                      bool
+}
+
+func newMCPCommandBudget() *mcpCommandBudget {
+	return &mcpCommandBudget{combinations: maxMCPCommandCombinations, words: maxMCPCommandWords, bytes: maxMCPCommandBytes}
+}
+
+// charge takes the joined commands, words and bytes from the budget and reports whether they fit.
+func (b *mcpCommandBudget) charge(combinations, words, bytes int) bool {
+	if b.spent || combinations > b.combinations || words > b.words || bytes > b.bytes {
+		b.spent = true
+		return false
+	}
+	b.combinations -= combinations
+	b.words -= words
+	b.bytes -= bytes
+	return true
+}
+
+// listSize returns the number and total length of the words stringList would return for
+// value, without keeping them. ok is false when stringList would.
+func listSize(value interface{}) (words, bytes int, ok bool) {
+	list, ok := value.([]interface{})
+	if !ok || len(list) == 0 {
+		return 0, 0, false
+	}
+	var scratch [32]byte
+	for _, item := range list {
+		switch v := item.(type) {
+		case string:
+			bytes += len(v)
+		case float64:
+			bytes += len(strconv.AppendFloat(scratch[:0], v, 'f', -1, 64))
+		case json.Number:
+			bytes += len(v)
+		case bool:
+			bytes += len(strconv.AppendBool(scratch[:0], v))
+		default:
+			return 0, 0, false
+		}
+	}
+	return len(list), bytes, true
+}
+
+// fieldCount returns len(strings.Fields(s)) without allocating.
+func fieldCount(s string) int {
+	n, inField := 0, false
+	for _, r := range s {
+		space := unicode.IsSpace(r)
+		if !space && !inField {
+			n++
+		}
+		inField = !space
+	}
+	return n
+}
 
 // stringList returns the words of a non-empty list of strings. A number or boolean in the list
 // is the word a server passes for it ("1", "true"); any other item makes it not a list of words.
@@ -263,7 +331,7 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	var scan mcpArgumentScan
 	var values []mcpArgumentString
 	formBudget := maxMCPArgumentForms
-	combinations := 0
+	commands := newMCPCommandBudget()
 	record := func(value string, ctx mcpKeyContext) {
 		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathLike(), URLKey: ctx.urlKey, Envelope: ctx.envelope})
 		if ctx.inCommand {
@@ -303,8 +371,18 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 			if len(v) == 0 && ctx.pathLike() {
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
-			if words, ok := stringList(v); ok && ctx.inCommand {
+			// Each item is a node, so a list longer than the nodes left is not read at all.
+			if len(v) > maxMCPArgumentNodes-nodes {
+				full, scan.Unverified = true, true
+				return
+			}
+			if wordCount, wordBytes, ok := listSize(v); ok && ctx.inCommand {
+				if !commands.charge(0, wordCount, wordBytes) {
+					full, scan.Unverified = true, true
+					return
+				}
 				// Record the words with numbers and booleans as text, so each keeps its place.
+				words, _ := stringList(v)
 				argv := make([]interface{}, len(words))
 				for i, word := range words {
 					argv[i] = word
@@ -327,10 +405,12 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
 			keys := sortedKeys(v)
-			joined, complete := commandWithArgs(v, keys, maxMCPCommandCombinations-combinations)
-			combinations += len(joined)
+			joined := commandWithArgs(v, keys, commands)
 			scan.Commands = append(scan.Commands, joined...)
-			scan.Unverified = scan.Unverified || !complete
+			if commands.spent {
+				full, scan.Unverified = true, true
+				return
+			}
 			commandSibling := hasCommandKey(keys)
 			for _, key := range keys {
 				if full || !count() {
@@ -376,53 +456,90 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 // commandWithArgs joins each command-like key of an object that holds a string or a list of
 // words with each sibling argument value ("args", "argv", "arguments"): a server may run them
 // as one command. A string of arguments joins the command as one command string; a list of
-// arguments joins it as one argument list, a command string split into its words. It builds
-// at most budget joined commands and reports complete false when there are more.
-func commandWithArgs(object map[string]interface{}, keys []string, budget int) (joined []interface{}, complete bool) {
+// arguments joins it as one argument list, a command string split into its words. Each
+// conversion and join is charged to budget before it allocates; when one does not fit, the
+// budget is spent and the commands joined so far are returned.
+func commandWithArgs(object map[string]interface{}, keys []string, budget *mcpCommandBudget) (joined []interface{}) {
 	for _, commandKey := range keys {
 		if !IsCommandArgKey(commandKey) || isArgsKey(commandKey) {
 			continue
 		}
-		text, isText := object[commandKey].(string)
-		words, isList := stringList(object[commandKey])
+		command := object[commandKey]
+		text, isText := command.(string)
+		commandWords, commandBytes, isList := listSize(command)
 		if !isText && !isList {
 			continue
 		}
-		// A command string is read both as its words and, when that differs, as one
-		// program path that may contain spaces.
-		readings := [][]string{words}
 		if isText {
-			readings = [][]string{strings.Fields(text)}
-			if len(readings[0]) != 1 || readings[0][0] != text {
-				readings = append(readings, []string{text})
-			}
-		} else {
-			text = QuoteArgv(words)
+			commandWords, commandBytes = fieldCount(text), len(text)
 		}
+		// Built once, on first use: the command as one quoted string and as its readings.
+		quoted, haveQuoted := text, isText
+		var readings [][]string
 		for _, argsKey := range keys {
 			if !isArgsKey(argsKey) {
 				continue
 			}
-			if argsText, ok := object[argsKey].(string); ok {
-				if len(joined) >= budget {
-					return joined, false
-				}
-				joined = append(joined, text+" "+argsText)
-			} else if args, ok := stringList(object[argsKey]); ok {
-				for _, words := range readings {
-					argv := make([]interface{}, 0, len(words)+len(args))
-					for _, word := range append(append([]string{}, words...), args...) {
-						argv = append(argv, word)
+			args := object[argsKey]
+			if argsText, ok := args.(string); ok {
+				if !haveQuoted {
+					// Quoting wraps each word in quotes and spells each quote in five bytes.
+					if !budget.charge(0, commandWords, 5*commandBytes+3*commandWords) {
+						return joined
 					}
-					if len(joined) >= budget {
-						return joined, false
-					}
-					joined = append(joined, argv)
+					words, _ := stringList(command)
+					quoted, haveQuoted = QuoteArgv(words), true
 				}
+				if !budget.charge(1, 1, len(quoted)+1+len(argsText)) {
+					return joined
+				}
+				joined = append(joined, quoted+" "+argsText)
+				continue
+			}
+			argsWords, argsBytes, ok := listSize(args)
+			if !ok {
+				continue
+			}
+			if readings == nil {
+				// A command string is read both as its words and, when that differs, as one
+				// program path that may contain spaces.
+				if !budget.charge(0, commandWords, commandBytes) {
+					return joined
+				}
+				if isText {
+					readings = [][]string{strings.Fields(text)}
+					if len(readings[0]) != 1 || readings[0][0] != text {
+						readings = append(readings, []string{text})
+					}
+				} else {
+					words, _ := stringList(command)
+					readings = [][]string{words}
+				}
+			}
+			if !budget.charge(0, argsWords, argsBytes) {
+				return joined
+			}
+			argList, _ := stringList(args)
+			for _, words := range readings {
+				wordBytes := 0
+				for _, word := range words {
+					wordBytes += len(word)
+				}
+				if !budget.charge(1, len(words)+len(argList), wordBytes+argsBytes) {
+					return joined
+				}
+				argv := make([]interface{}, 0, len(words)+len(argList))
+				for _, word := range words {
+					argv = append(argv, word)
+				}
+				for _, word := range argList {
+					argv = append(argv, word)
+				}
+				joined = append(joined, argv)
 			}
 		}
 	}
-	return joined, true
+	return joined
 }
 
 // hasCommandKey reports whether an object has a command-like key other than an argument list.

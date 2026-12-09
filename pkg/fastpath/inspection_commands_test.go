@@ -73,6 +73,21 @@ func requireTrustedCommands(t *testing.T, ws string, allow, deferred []string) {
 	}
 }
 
+// A case-sensitive file system can hold a program whose name differs from a built-in
+// command only in case, such as libwww-perl's HTTP client HEAD beside head. A standalone
+// command needs the built-in spelling exactly, as a pipeline producer does.
+func TestBuiltInCommandsRequireExactProgramSpelling(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	requireTrustedCommands(t, ws,
+		[]string{"head notes.txt", "cat notes.txt", "git status", "git log --oneline -5", "ls src"},
+		[]string{
+			"HEAD notes.txt", "Head -n 5 notes.txt", "CAT notes.txt", "Tail notes.txt", "WC -l notes.txt",
+			"STAT notes.txt", "File notes.txt", "LS src", "Dir src", "PWD", "Echo ok", "WHOAMI", "Which git",
+			"GIT status", "git STATUS", "Git Log --oneline", "NODE -v", "Npm --version", "Python3 -V",
+			"Where.exe git",
+		})
+}
+
 func TestHeadAndTailTakeTypedCounts(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
 	for _, program := range []string{"head", "tail"} {
@@ -148,8 +163,8 @@ func TestEnvironmentAndVersionChecksTakeNoOperands(t *testing.T) {
 		deferred = append(deferred, command+" notes.txt", command+" -q", command+" --")
 	}
 	requireTrustedCommands(t, ws, append([]string{
-		"uname", "uname -a", "uname --all", "uname -s -n -r -v -m -p -i -o", "uname -snrvmpio", "PYTHON -V", "Git --version",
-	}, versions...), deferred)
+		"uname", "uname -a", "uname --all", "uname -s -n -r -v -m -p -i -o", "uname -snrvmpio",
+	}, versions...), append(deferred, "PYTHON -V", "Git --version", "UNAME -a"))
 }
 
 func TestTypedOptionValuesRejectShellSyntax(t *testing.T) {

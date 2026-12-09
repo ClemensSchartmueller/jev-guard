@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -285,5 +286,78 @@ func TestMCPPathLikeKeys(t *testing.T) {
 		if !isDirKey(key) {
 			t.Errorf("%q is not a directory key", key)
 		}
+	}
+}
+
+// Converting argument lists and joining commands with their sibling arguments is charged to
+// one word and byte budget before it allocates. Once that budget is spent the walk builds no
+// more derived commands and marks the arguments unverified, so the call is held.
+func TestMCPDerivedCommandsStayWithinBudget(t *testing.T) {
+	word := strings.Repeat("w", 300)
+	longText := strings.Repeat("x", 200<<10)
+	for name, object := range map[string]map[string]interface{}{
+		"argument lists": func() map[string]interface{} {
+			object := map[string]interface{}{}
+			for i := 0; i < 16; i++ {
+				list := make([]interface{}, 200)
+				for j := range list {
+					list[j] = word
+				}
+				object[fmt.Sprintf("k%02d_command", i)] = "git"
+				object[fmt.Sprintf("k%02d_args", i)] = list
+			}
+			return object
+		}(),
+		"argument strings": func() map[string]interface{} {
+			object := map[string]interface{}{"args": longText}
+			for i := 0; i < 16; i++ {
+				object[fmt.Sprintf("k%02d_command", i)] = []interface{}{"git", "log"}
+			}
+			return object
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			scan := scanMCPArguments(map[string]interface{}{"a": object}, []string{t.TempDir()}, nil)
+			if !scan.Unverified {
+				t.Fatal("arguments over the derived-command budget not marked unverified")
+			}
+			words, bytes := 0, 0
+			for _, command := range scan.Commands {
+				switch c := command.(type) {
+				case []interface{}:
+					words += len(c)
+					for _, w := range c {
+						bytes += len(w.(string))
+					}
+				case string:
+					// Strings read from the input are not copies; joined strings are longer.
+					if len(c) > len(longText) {
+						words++
+						bytes += len(c)
+					}
+				}
+			}
+			if words > maxMCPCommandWords || bytes > maxMCPCommandBytes {
+				t.Fatalf("derived commands hold %d words and %d bytes, over the budget of %d words and %d bytes",
+					words, bytes, maxMCPCommandWords, maxMCPCommandBytes)
+			}
+		})
+	}
+}
+
+// Outside a command-like key a list is not converted into words, and a list longer than the
+// nodes left is not read.
+func TestMCPArgumentListsOutsideCommandsAreNotConverted(t *testing.T) {
+	scan := scanMCPArguments(map[string]interface{}{"items": []interface{}{"git", "status"}}, []string{t.TempDir()}, nil)
+	if len(scan.Commands) != 0 || scan.Unverified {
+		t.Fatalf("plain list read as a command: %v, unverified %t", scan.Commands, scan.Unverified)
+	}
+	wide := make([]interface{}, maxMCPArgumentNodes)
+	for i := range wide {
+		wide[i] = "v"
+	}
+	scan = scanMCPArguments(map[string]interface{}{"command": wide}, []string{t.TempDir()}, nil)
+	if !scan.Unverified || len(scan.Commands) != 0 {
+		t.Fatalf("list longer than the nodes left was read: %d commands, unverified %t", len(scan.Commands), scan.Unverified)
 	}
 }

@@ -254,26 +254,11 @@ var trustedSpecKeys = func() map[string]string {
 }()
 
 // builtInPrefix returns the built-in key that a configured trusted prefix names, matching
-// case-insensitively like the prefix match itself. ok is false for user-only prefixes.
+// case-insensitively like the configured prefix match itself; the command must still spell
+// the key exactly. ok is false for user-only prefixes.
 func builtInPrefix(trusted string) (key string, ok bool) {
 	key, ok = trustedSpecKeys[strings.ToLower(trusted)]
 	return key, ok
-}
-
-// prefixFlagsMatch reports whether the option words of a matched command prefix are spelled
-// exactly as in the built-in key. Program and subcommand names match in any case, but
-// options are case-sensitive: "python -v" is not "python -V".
-func prefixFlagsMatch(spelled, key string) bool {
-	got, want := strings.Fields(spelled), strings.Fields(key)
-	if len(got) != len(want) {
-		return false
-	}
-	for i := range want {
-		if strings.HasPrefix(want[i], "-") && got[i] != want[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // trustedOperands checks a built-in command's arguments under every shell reading and

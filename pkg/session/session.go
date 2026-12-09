@@ -363,9 +363,11 @@ func readSessionFile(path string) (*SessionState, bool, error) {
 		if !state.Tainted || state.TaintSource == nil || state.TaintSource.At.IsZero() || isStale(state.TaintSource.At) {
 			return nil, true, nil
 		}
-		// A later taint keeps the session alive; the prompt and turn
-		// recorded at UpdatedAt have expired.
+		// A later taint keeps the session alive; the prompt, turn and abort
+		// recorded at UpdatedAt have expired. A fresh abort marker still
+		// applies on load.
 		state.Prompt, state.TurnID, state.TurnKey, state.TurnUnusable = "", 0, "", false
+		state.Aborted = false
 	}
 	return state, false, nil
 }
