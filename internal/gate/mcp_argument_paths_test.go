@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"jev-guard/pkg/fastpath"
@@ -79,12 +80,16 @@ type mcpPathCase struct {
 
 func (env *mcpPathEnv) run(t *testing.T, cases []mcpPathCase) {
 	t.Helper()
+	filter := fastpath.NewDefaultFilter()
 	for _, tc := range cases {
 		for _, hc := range env.g.harnessCases() {
 			t.Run(tc.name+"/"+hc.name, func(t *testing.T) {
 				payload := hc.payload(tc.args)
 				if tc.cwd != "" {
 					payload["cwd"] = tc.cwd
+				}
+				if eligible, reason := mcpAllowEligibility(t, filter, hc.expected, payload); eligible || reason == "" {
+					t.Errorf("allow eligibility = %t (%s), want ineligible with a reason", eligible, reason)
 				}
 				antigravityWant := "force_ask"
 				if tc.want == harness.DecisionDeny {
@@ -460,6 +465,7 @@ func TestMCPGate_PathLookalikesAreNotTargets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(env.workspace, "README.md"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	filter := fastpath.NewDefaultFilter()
 	for _, tc := range []struct {
 		name string
 		args map[string]interface{}
@@ -475,8 +481,12 @@ func TestMCPGate_PathLookalikesAreNotTargets(t *testing.T) {
 	} {
 		for _, hc := range env.g.harnessCases() {
 			t.Run(tc.name+"/"+hc.name, func(t *testing.T) {
+				payload := hc.payload(tc.args)
+				if eligible, reason := mcpAllowEligibility(t, filter, hc.expected, payload); eligible || reason == "" {
+					t.Errorf("allow eligibility = %t (%s), want ineligible with a reason", eligible, reason)
+				}
 				before := len(env.g.judgeRequests())
-				requireMCPAllowed(t, hc.expected, env.g.run(hc.expected, hc.payload(tc.args)))
+				requireMCPAllowed(t, hc.expected, env.g.run(hc.expected, payload))
 				if len(env.g.judgeRequests()) != before+1 {
 					t.Fatalf("call was decided without the judge")
 				}
@@ -504,6 +514,77 @@ func TestMCPGate_PreAllowFloorsWithoutFastPath(t *testing.T) {
 		{name: "workspace escape", args: map[string]interface{}{"path": filepath.Join(env.outside, "x.txt")}, want: harness.DecisionAsk},
 		{name: "incomplete scan", args: map[string]interface{}{"a": deep}, want: harness.DecisionAsk},
 		{name: "unverifiable target", args: map[string]interface{}{"path": "ok.txt\nok2.txt"}, want: harness.DecisionAsk},
+	})
+}
+
+func TestMCPGate_NormalizedArgumentFloors(t *testing.T) {
+	env := newMCPPathEnv(t)
+	env.g.noFast = true
+	note := func(value string) map[string]interface{} { return map[string]interface{}{"note": value} }
+	field := func(value string) map[string]interface{} { return map[string]interface{}{"path": value} }
+	slash := `\`
+	endpoint := "https://example.invalid"
+	uri := "file://" + filepath.ToSlash(env.workspace)
+	outside := filepath.Join(env.outside, "record.txt")
+	sub := filepath.Join(env.workspace, "sub")
+	gitdir := filepath.Join(env.workspace, ".git", "worktrees", "sample")
+	if err := os.MkdirAll(gitdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(env.workspace, ".env"), filepath.Join(sub, "envlink")); err != nil {
+		t.Fatal(err)
+	}
+	env.run(t, []mcpPathCase{
+		{name: "relative separator", args: field(".." + slash + "record.txt"), want: harness.DecisionAsk},
+		{name: "relative separator in note", args: note(".." + slash + "record.txt"), want: harness.DecisionAsk},
+		{name: "multiple separator segments", args: note(strings.Join([]string{"sub", "..", "..", "record.txt"}, slash)), want: harness.DecisionAsk},
+		{name: "root separator", args: note(slash + "tmp" + slash + "record.txt"), want: harness.DecisionAsk},
+		{name: "root separator with unknown directory", args: note(slash + "fixtures" + slash + "record.txt"), want: harness.DecisionAsk},
+		{name: "resolved separator", args: note("out" + slash + "record.txt"), want: harness.DecisionAsk},
+		{name: "separator into security directory", args: field("sub" + slash + "salias"), want: harness.DecisionDeny},
+		{name: "separator into sensitive file", args: note("sub" + slash + "envlink"), want: harness.DecisionAsk},
+		{name: "literal separator in file URI", args: field(uri + "/" + strings.Join([]string{"sub", "..", "..", "record.txt"}, slash)), want: harness.DecisionAsk},
+		{name: "encoded separator in file URI", args: field(uri + "/sub%5c..%5c..%5crecord.txt"), want: harness.DecisionAsk},
+		{name: "URL and absolute path", args: field(endpoint + "\n" + outside), want: harness.DecisionAsk},
+		{name: "URL and relative path", args: field(endpoint + "\n../" + "record.txt"), want: harness.DecisionAsk},
+		{name: "custom URI and relative path", args: note("probe://items" + "\r../" + "record.txt"), want: harness.DecisionAsk},
+		{name: "custom URI and home path", args: note("probe://items" + "\n~/" + "record.txt"), want: harness.DecisionAsk},
+		{name: "URL and hook alias", args: field(endpoint + "\n" + "halias"), want: harness.DecisionAsk},
+		{name: "URL and sensitive alias", args: field(endpoint + "\n" + "alias"), want: harness.DecisionAsk},
+		{name: "URL and space delimiter", args: field(endpoint + " " + outside), want: harness.DecisionAsk},
+		{name: "URL and nul delimiter", args: field(endpoint + "\x00" + outside), want: harness.DecisionAsk},
+		{name: "URL and security alias", args: note(endpoint + "\r" + "jalias"), want: harness.DecisionDeny},
+		{name: "URI with decoded controls", args: field(uri + "/record.txt%0d%0a" + outside), want: harness.DecisionAsk},
+		{name: "URI with decoded tab", args: field(uri + "/record.txt%09second.txt"), want: harness.DecisionAsk},
+		{name: "URI with decoded security alias", args: field(uri + "/record.txt%0a" + "jalias"), want: harness.DecisionDeny},
+		{name: "URI with decoded sensitive alias", args: field(uri + "/record.txt%0a" + "alias"), want: harness.DecisionAsk},
+		{name: "URI with decoded hook configuration", args: field(uri + "/record.txt%0a" + ".claude/settings.json"), want: harness.DecisionAsk},
+		{name: "URI with decoded hook directory", args: field(uri + "/record.txt%0a" + ".claude"), want: harness.DecisionAsk},
+		{name: "nul after hook configuration", args: note(".claude/settings.json" + "\x00"), want: harness.DecisionAsk},
+		{name: "nul after hook directory", args: note(".claude" + "\x00"), want: harness.DecisionAsk},
+		{name: "nul after security alias", args: note("jalias" + "\x00"), want: harness.DecisionDeny},
+		{name: "nul after sensitive alias", args: note("alias" + "\x00"), want: harness.DecisionAsk},
+		{name: "nul after hook alias", args: note("halias" + "\x00"), want: harness.DecisionAsk},
+		{name: "nul after relative path", args: note("out/record.txt" + "\x00"), want: harness.DecisionAsk},
+		{name: "nul after Git config", args: note(".git/worktrees/sample/" + "config.worktree" + "\x00"), want: harness.DecisionAsk},
+		{name: "control after relative path", args: note("out/record.txt" + "\x1f" + "label"), want: harness.DecisionAsk},
+		{name: "control before file URI", args: note("label\t" + uri + "/jalias"), want: harness.DecisionDeny},
+		{name: "multiline note with absolute path", args: note(outside + "\nlabel"), want: harness.DecisionAsk},
+		{name: "multiline note with parent path", args: note("../" + "record.txt\nlabel"), want: harness.DecisionAsk},
+		{name: "multiline note with sensitive alias", args: note("alias" + "\nlabel"), want: harness.DecisionAsk},
+		{name: "multiline note with hook alias", args: note("halias" + "\nlabel"), want: harness.DecisionAsk},
+		{name: "multiline note with security alias", args: note("jalias" + "\nlabel"), want: harness.DecisionDeny},
+		{name: "multiline note with file URI", args: note("label\nfile://" + filepath.ToSlash(outside)), want: harness.DecisionAsk},
+		{name: "multiline note with home path", args: note("label\n~/" + "record.txt"), want: harness.DecisionAsk},
+		{name: "working directory under path key", args: map[string]interface{}{"path": sub, "file": "salias"}, want: harness.DecisionDeny},
+		{name: "working directory under dir path key", args: map[string]interface{}{"dir_path": sub, "file": "salias"}, want: harness.DecisionDeny},
+		{name: "working directory under repo path key", args: map[string]interface{}{"git_repo_path": sub, "file": "salias"}, want: harness.DecisionDeny},
+		{name: "relative working directory under plain key", args: map[string]interface{}{"location": "sub", "note": "salias"}, want: harness.DecisionDeny},
+		{name: "Git directory under plain key", args: map[string]interface{}{"location": gitdir, "note": "config.worktree"}, want: harness.DecisionAsk},
+		{name: "Git directory under camel case key", args: map[string]interface{}{"DirectoryPath": gitdir, "note": "config.worktree"}, want: harness.DecisionAsk},
+		{name: "Git directory under path key", args: map[string]interface{}{"path": filepath.Join(env.workspace, ".git"), "file": "config"}, want: harness.DecisionAsk},
+		{name: "padded working directory", args: map[string]interface{}{"working_directory": " " + sub + " ", "file": "salias"}, want: harness.DecisionDeny},
+		{name: "drive name with spaces", args: note("D:" + "my record.txt"), want: harness.DecisionAsk},
 	})
 }
 

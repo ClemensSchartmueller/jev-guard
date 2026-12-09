@@ -123,8 +123,8 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	}
 	var protectedPaths []string
 	protectedRead := false
-	for _, target := range targets {
-		target, directoryOps, _ := hookTargetMode(target)
+	for _, raw := range targets {
+		target, directoryOps, _ := hookTargetMode(raw)
 		directoryOps = directoryOps || call.MCP != nil
 		// A pattern was matched above. An MCP argument is not expanded by a shell, so it is
 		// also the literal name of a file, which may be an alias.
@@ -135,7 +135,13 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		if call.MCP == nil && isURL(target) {
 			continue
 		}
-		for _, variant := range pathVariants(target) {
+		variants := []string{raw}
+		if call.MCP == nil {
+			variants = pathVariants(target)
+		} else if home := expandHome(raw); home != raw {
+			variants = append(variants, home)
+		}
+		for _, variant := range variants {
 			if len(variant) > maxPathLikeBytes {
 				continue
 			}
@@ -223,15 +229,10 @@ func mcpArgumentsNameHookConfig(call *harness.NormalizedToolCall) bool {
 	if call.MCP == nil {
 		return false
 	}
-	for _, value := range call.MCP.ArgumentStrings {
-		for _, form := range mcpStringForms(value) {
-			if len(form) > maxPathLikeBytes || strings.ContainsAny(form, "\r\n\x00") {
-				continue
-			}
-			// A harness directory counts too: moving or removing it changes the hooks.
-			if hookConfigName(form, true) {
-				return true
-			}
+	for _, form := range call.MCP.ArgumentForms {
+		// A harness directory counts too: moving or removing it changes the hooks.
+		if hookConfigName(form, true) {
+			return true
 		}
 	}
 	return false

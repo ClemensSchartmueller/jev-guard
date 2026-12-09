@@ -20,7 +20,7 @@ func CheckUnverifiedArguments(call *harness.NormalizedToolCall) *harness.Evaluat
 	} else if call.PatchTargetsUnverified {
 		reason = "Patch targets cannot be verified at the working directory"
 	} else if call.MCP != nil && call.MCP.ArgumentsUnverified {
-		reason = "MCP arguments cannot be verified: they are nested deeper or hold more values than the checks read"
+		reason = "MCP arguments cannot be verified: the argument scan reached a work limit"
 	} else if call.NoWorkspaceRoot {
 		if contained, local := rootlessBoundary(call); local || !contained && hasLocalPathArgument(call.RawArgs, false) {
 			reason = "Workspace boundaries cannot be resolved: the harness reported no workspace root"
@@ -159,14 +159,22 @@ func LocalTargetPaths(target string) ([]string, bool) {
 // the server: no control characters, no URL (a web or custom URI kept as a target may also
 // name a local path), and no UNC, device or NT namespace prefix.
 func TargetPaths(call *harness.NormalizedToolCall, target string) ([]string, bool) {
-	if call != nil && call.MCP != nil && !mcpTargetVerifiable(target) {
-		return nil, false
+	paths, ok := LocalTargetPaths(target)
+	if ok && call != nil && call.MCP != nil {
+		if !mcpTargetVerifiable(target) {
+			return nil, false
+		}
+		for _, path := range paths {
+			if !mcpTargetVerifiable(path) {
+				return nil, false
+			}
+		}
 	}
-	return LocalTargetPaths(target)
+	return paths, ok
 }
 
 func mcpTargetVerifiable(target string) bool {
-	if strings.ContainsFunc(target, unicode.IsControl) || isURL(target) {
+	if strings.ContainsFunc(target, unicode.IsControl) || isURL(target) || strings.HasPrefix(target, `\`) {
 		return false
 	}
 	slashed := normalizePathSeparators(target)

@@ -85,7 +85,7 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 	if hold := CheckUnverifiedArguments(call); hold != nil {
 		return hold
 	}
-	if hasUnverifiableTarget(call) {
+	if call.MCP == nil && hasUnverifiableTarget(call) {
 		return &harness.EvaluationResult{
 			Decision:   harness.DecisionAsk,
 			Reason:     unverifiableTargetReason,
@@ -111,8 +111,6 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		if strings.TrimSpace(call.UserIntent) != "" && call.MCP == nil {
 			// Defer to TypeSafe AI for semantic intent verification.
 			// Never fall through to trusted read operations for sensitive files.
-			// An MCP call is asked about whatever the intent: it hands its arguments to a
-			// server, and a nil verdict for MCP must mean every pre-allow check passed.
 			return nil
 		}
 		return &harness.EvaluationResult{
@@ -154,8 +152,8 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		return nil
 	}
 	if call.MCP != nil {
-		// The pre-allow checks above passed. No MCP call is a trusted local operation: the
-		// server, not a local shell, acts on its arguments.
+		// The deterministic floors found no reason to stop here. A user allow
+		// rule separately requires MCPAllowEligibility.
 		return nil
 	}
 
@@ -229,6 +227,11 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 	for _, target := range targets {
 		paths, ok := TargetPaths(call, target)
 		if !ok {
+			if call.MCP != nil {
+				// Check the other candidate spellings before the boundary check asks
+				// about this one.
+				continue
+			}
 			return unverifiableTargetReason, nil
 		}
 		for _, targetRaw := range paths {
@@ -249,28 +252,13 @@ func targetDirs(call *harness.NormalizedToolCall) []string {
 	if call.MCP == nil {
 		return []string{call.Cwd}
 	}
-	dirs := []string{call.Cwd}
-	for _, dir := range append(call.MCPBaseDirs(), call.MCP.ArgumentDirs...) {
-		if !containsDir(dirs, dir) {
-			dirs = append(dirs, dir)
-		}
-	}
-	return dirs
+	return append(call.MCPBaseDirs(), call.MCP.ArgumentDirs...)
 }
 
 // TargetDirs returns the directories a call's relative targets are resolved from (see
 // targetDirs). A target is contained only when it is contained from each of them.
 func TargetDirs(call *harness.NormalizedToolCall) []string {
 	return targetDirs(call)
-}
-
-func containsDir(dirs []string, dir string) bool {
-	for _, existing := range dirs {
-		if existing == dir {
-			return true
-		}
-	}
-	return false
 }
 
 // checkSensitiveTarget applies the sensitive patterns to one local spelling of the target
@@ -332,49 +320,18 @@ func (f *Filter) checkSensitiveMCPStrings(call *harness.NormalizedToolCall) stri
 	if call.MCP == nil {
 		return ""
 	}
-	for _, value := range call.MCP.ArgumentStrings {
-		for _, form := range mcpStringForms(value) {
-			if reason := f.lexicalSensitiveReason(form); reason != "" {
-				return reason
-			}
-			for _, dir := range targetDirs(call) {
-				if isRepoGitConfigCandidate(form, dir) {
-					return repoGitConfigReason
-				}
+	dirs := targetDirs(call)
+	for _, form := range call.MCP.ArgumentForms {
+		if reason := f.lexicalSensitiveReason(form); reason != "" {
+			return reason
+		}
+		for _, dir := range dirs {
+			if isRepoGitConfigCandidate(form, dir) {
+				return repoGitConfigReason
 			}
 		}
 	}
 	return ""
-}
-
-// mcpStringForms returns the spellings of an MCP argument string that the lexical checks
-// match: the value as given, trimmed of surrounding whitespace, each of its lines trimmed,
-// and for each form that is a file URI ("file:" with or without "//") its decoded path.
-func mcpStringForms(value string) []string {
-	forms := []string{value}
-	add := func(form string) {
-		if form == "" {
-			return
-		}
-		for _, existing := range forms {
-			if existing == form {
-				return
-			}
-		}
-		forms = append(forms, form)
-	}
-	add(strings.TrimSpace(value))
-	if strings.ContainsAny(value, "\r\n") {
-		for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\r' || r == '\n' }) {
-			add(strings.TrimSpace(line))
-		}
-	}
-	for _, form := range append([]string(nil), forms...) {
-		if strings.HasPrefix(strings.ToLower(form), "file:") {
-			add(extractFilePathFromURI(form))
-		}
-	}
-	return forms
 }
 
 // lexicalSensitiveReason matches one string against the sensitive patterns as written.

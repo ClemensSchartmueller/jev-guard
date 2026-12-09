@@ -746,37 +746,27 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 	if call.MCP == nil {
 		return false
 	}
-	for _, value := range call.MCP.ArgumentStrings {
-		for _, form := range mcpStringForms(value) {
-			if mentionsJevguard(form) {
-				return true
-			}
+	for _, form := range call.MCP.ArgumentForms {
+		if mentionsJevguard(form) {
+			return true
 		}
 	}
+	dirs := targetDirs(call)
 	for _, target := range call.Targets() {
-		paths, ok := TargetPaths(call, target)
-		if !ok {
-			// The target cannot be verified (the call is asked about), but it is denied when
-			// any reading of it reaches the security directory: each line, a decoded file URI,
-			// and a home-relative name under the home directory.
-			paths = nil
-			for _, form := range mcpStringForms(target) {
-				paths = append(paths, form)
-				if home := expandHome(form); home != form {
-					paths = append(paths, home)
-				}
-			}
+		// The normalized targets already include local spellings of file URIs.
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "file:") {
+			continue
 		}
-		for _, path := range paths {
-			// A relative target is resolved from every directory the server may use, never
-			// from the hook process directory, both as the OS does and lexically cleaned, as
-			// a server that normalizes the name would.
-			for _, dir := range targetDirs(call) {
-				joined := joinCwd(path, dir)
-				if session.IsJevguardPathWithLookups(joined, e.Paths) ||
-					session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths) {
-					return true
-				}
+		// Check both how the OS reads the path and how a server that cleans or
+		// home-expands the argument may read it.
+		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths) {
+			return true
+		}
+		for _, dir := range dirs {
+			joined := joinCwd(target, dir)
+			if session.IsJevguardPathWithLookups(joined, e.Paths) ||
+				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths) {
+				return true
 			}
 		}
 	}

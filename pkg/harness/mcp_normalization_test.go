@@ -32,7 +32,10 @@ func requireMCP(t *testing.T, call *NormalizedToolCall, want MCPCall) {
 		t.Fatalf("%s: no MCP block", call.ToolName)
 	}
 	got := *call.MCP
-	got.ArgumentStrings = nil
+	got.ArgumentForms = nil
+	got.ArgumentDirs = nil
+	got.argumentAllowBlocker = ""
+	got.argumentsScanned = false
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: MCP = %+v, want %+v", call.ToolName, got, want)
 	}
@@ -258,8 +261,8 @@ func TestMCPArgumentWalkStopsAtNodeLimit(t *testing.T) {
 			if !scan.Unverified {
 				t.Fatal("arguments over the node limit not marked unverified")
 			}
-			if len(scan.Strings) > maxMCPArgumentNodes {
-				t.Fatalf("read %d strings past the node limit", len(scan.Strings))
+			if len(scan.Forms) > maxMCPArgumentNodes {
+				t.Fatalf("read %d strings past the node limit", len(scan.Forms))
 			}
 		})
 	}

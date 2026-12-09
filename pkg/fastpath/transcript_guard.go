@@ -251,6 +251,9 @@ func parentExists(form string) bool {
 // Exact values come first; a value that differs when trimmed is also listed trimmed.
 // A name made only of whitespace is a valid directory; only an empty value is skipped.
 func callWorkingDirs(call *harness.NormalizedToolCall) []string {
+	if call.MCP != nil {
+		return targetDirs(call)
+	}
 	var dirs []string
 	add := func(dir string) {
 		if dir == "" {
@@ -280,13 +283,6 @@ func callWorkingDirs(call *harness.NormalizedToolCall) []string {
 					add(base + string(filepath.Separator) + form)
 				}
 			}
-		}
-	}
-	if call.MCP != nil {
-		// The workspace roots and working directories nested anywhere in an MCP call's
-		// arguments.
-		for _, dir := range append(call.MCPBaseDirs(), call.MCP.ArgumentDirs...) {
-			add(dir)
 		}
 	}
 	return dirs
