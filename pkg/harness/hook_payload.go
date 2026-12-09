@@ -38,19 +38,18 @@ func ParseGatePayload(raw []byte, expected HarnessType) (*NormalizedToolCall, bo
 	return parseHookPayload(raw, acceptPost, expected)
 }
 
-// ParseTruncatedPostEnvelope reads the start of a hook payload too large to
-// read whole and returns the post-tool event it begins, or nil. Only top-level
-// fields that end before the cut-off are read. The event marker must be among
-// them; the tool name may be missing, which counts as an untrusted tool. A
-// marker of a pending call or of the other harness's protocol in the read part
-// rejects the envelope, as for a complete payload.
-func ParseTruncatedPostEnvelope(prefix []byte, expected HarnessType) *NormalizedToolCall {
+// ParseTruncatedGatePayload reads the top-level fields of an oversized hook.
+// It returns a classified post event or, when the event is unreadable, a
+// visible Antigravity conversation for conservative taint. Only a classified
+// event is eligible for a post-tool reply. A nil call means there is no taint
+// to record.
+func ParseTruncatedGatePayload(prefix []byte, expected HarnessType) (*NormalizedToolCall, bool) {
 	if expected == HarnessCodex {
-		return nil
+		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil
+		return nil, false
 	}
 	var payload hookPayload
 	for dec.More() {
@@ -59,13 +58,28 @@ func ParseTruncatedPostEnvelope(prefix []byte, expected HarnessType) *Normalized
 		if err != nil || !ok {
 			break
 		}
+		// Record a visible key even if its value extends beyond the cut-off.
+		payload.fields = append(payload.fields, hookField{name: name})
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
 			break
 		}
-		payload.fields = append(payload.fields, hookField{name, raw})
+		payload.fields[len(payload.fields)-1].raw = raw
 	}
-	return payload.postToolUse(expected, true)
+	if payload.hasMixedHookMarkers() {
+		return nil, false
+	}
+	if call := payload.postToolUse(expected, true); call != nil {
+		return call, true
+	}
+	if (expected == HarnessUnknown || expected == HarnessAntigravity) &&
+		!payload.hasAnyFold(claudeHookMarkers...) && payload.hasOnlyExact(true, antigravityHookMarkers...) &&
+		payload.hasOnlyExact(false, "conversationId") && payload.stringField("hookEventName") == "" {
+		if id := payload.stringField("conversationId"); strings.TrimSpace(id) != "" {
+			return &NormalizedToolCall{Harness: HarnessAntigravity, SessionID: id}, false
+		}
+	}
+	return nil, false
 }
 
 func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*NormalizedToolCall, bool, error) {
@@ -76,6 +90,9 @@ func parseHookPayload(raw []byte, acceptPost bool, expected HarnessType) (*Norma
 	var payload hookPayload
 	if err := json.Unmarshal(clean, &payload); err != nil {
 		return nil, false, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
+	}
+	if payload.hasMixedHookMarkers() {
+		return nil, false, fmt.Errorf("hook payload mixes Claude Code and Antigravity protocol markers")
 	}
 	if acceptPost {
 		if call := payload.postToolUse(expected, false); call != nil {
@@ -187,6 +204,14 @@ func (p *hookPayload) field(name string) json.RawMessage {
 	return nil
 }
 
+func (p *hookPayload) stringField(name string) string {
+	var value string
+	if raw := p.field(name); raw != nil {
+		_ = json.Unmarshal(raw, &value)
+	}
+	return value
+}
+
 // Post-tool hook events. Claude Code sends PostToolUse after a tool returns and
 // PostToolUseFailure after it fails, including an MCP result with isError: true.
 // Antigravity sends PostToolUse for both, with the failure text in "error".
@@ -197,12 +222,15 @@ const (
 
 // Envelope markers of each harness's hook protocol. A post-tool envelope is
 // accepted only when its own markers each appear once, spelled exactly, and no
-// marker of the other protocol appears in any letter case. Any other mix is
-// left to normalize, so the gate evaluates it as a pending call.
+// marker of the other protocol appears in any letter case.
 var (
 	claudeHookMarkers      = []string{"hook_event_name", "tool_name", "tool_input"}
 	antigravityHookMarkers = []string{"hookEventName", "toolCall"}
 )
+
+func (p *hookPayload) hasMixedHookMarkers() bool {
+	return p.hasAnyFold(claudeHookMarkers...) && p.hasAnyFold(antigravityHookMarkers...)
+}
 
 // postToolUse returns the lightweight post-tool event, if present. Its fields
 // are independent: malformed arguments or output do not change its protocol.
@@ -212,29 +240,22 @@ var (
 // truncated envelope the event marker must be present, but other markers may
 // lie beyond the cut-off.
 func (p *hookPayload) postToolUse(expected HarnessType, truncated bool) *NormalizedToolCall {
-	field := func(name string) string {
-		var value string
-		if raw := p.field(name); raw != nil {
-			_ = json.Unmarshal(raw, &value)
-		}
-		return value
-	}
 	if (expected == HarnessUnknown || expected == HarnessClaudeCode) &&
-		p.hasOnlyExact(truncated, "hook_event_name", "tool_name") && !p.hasAnyFold(antigravityHookMarkers...) {
-		if event := field("hook_event_name"); event == hookEventPostToolUse || event == hookEventPostToolUseFailure {
+		p.hasOnlyExact(truncated, "hook_event_name", "tool_name") {
+		if event := p.stringField("hook_event_name"); event == hookEventPostToolUse || event == hookEventPostToolUseFailure {
 			return &NormalizedToolCall{
 				Harness:   HarnessClaudeCode,
 				HookEvent: event,
-				ToolName:  field("tool_name"),
-				SessionID: field("session_id"),
-				Cwd:       field("cwd"),
+				ToolName:  p.stringField("tool_name"),
+				SessionID: p.stringField("session_id"),
+				Cwd:       p.stringField("cwd"),
 			}
 		}
 	}
 	if expected != HarnessUnknown && expected != HarnessAntigravity {
 		return nil
 	}
-	if !p.hasOnlyExact(truncated, antigravityHookMarkers...) || p.hasAnyFold(claudeHookMarkers...) || field("hookEventName") != hookEventPostToolUse {
+	if !p.hasOnlyExact(truncated, antigravityHookMarkers...) || p.stringField("hookEventName") != hookEventPostToolUse {
 		return nil
 	}
 	var tool struct {
@@ -247,8 +268,8 @@ func (p *hookPayload) postToolUse(expected HarnessType, truncated bool) *Normali
 		Harness:   HarnessAntigravity,
 		HookEvent: hookEventPostToolUse,
 		ToolName:  tool.Name,
-		SessionID: field("conversationId"),
-		Cwd:       field("cwd"),
+		SessionID: p.stringField("conversationId"),
+		Cwd:       p.stringField("cwd"),
 	}
 }
 

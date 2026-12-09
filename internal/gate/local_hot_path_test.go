@@ -90,7 +90,7 @@ func TestHookPostToolUseRecordsTaintAfterConfigStartupFailure(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := runGate(context.Background(), harness.HarnessUnknown, nil,
 				hookStreams{strings.NewReader(payload), &stdout, &stderr})
-			if code != 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), "cannot initialize user config") != tc.wantFailure {
+			if code != 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), "cannot load user taint settings") != tc.wantFailure {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 			}
 			state, err := session.LoadSession("config-failure")

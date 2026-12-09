@@ -93,14 +93,17 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	input, err := readStandardInput(streams.input)
 	var call *harness.NormalizedToolCall
 	var post bool
+	var readFailure string
+	oversized := errors.Is(err, errHookInputTooLarge)
 	switch {
-	case errors.Is(err, errHookInputTooLarge):
-		// A post event with a large tool result still taints the session.
-		if call = harness.ParseTruncatedPostEnvelope(input, expected); call == nil {
+	case oversized:
+		call, post = harness.ParseTruncatedGatePayload(input, expected)
+		if call == nil {
 			return failure("Failed to read standard input: " + err.Error())
 		}
-		post = true
-		fmt.Fprintf(streams.stderr, "jev-guard: %v; read the post-tool event from its start\n", err)
+		if !post {
+			readFailure = "Failed to read standard input: " + err.Error()
+		}
 	case err != nil:
 		return failure("Failed to read standard input: " + err.Error())
 	default:
@@ -117,36 +120,68 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 		protocol.Store(antigravityPostToolUseProtocol)
 	case post:
 		protocol.Store(postToolUseProtocol)
-	default:
+	case readFailure == "":
 		protocol.Store(call.Harness)
+	}
+
+	if post || readFailure != "" {
+		reply := evaluateTaintHook(call, post, oversized, initialize, streams.stderr)
+		if readFailure != "" {
+			return failure(readFailure)
+		}
+		return reply
 	}
 
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if initialize == nil {
-		cfg, err = config.LoadHookConfig(call, lookups, post)
-	} else {
-		// In-process tests provide startup and profile seams.
-		err = initialize()
-		if err == nil || post {
-			cfg = gateLoadConfig(call)
-		}
+		cfg, err = config.LoadHookConfig(call, lookups, false)
+	} else if err = initialize(); err == nil {
+		cfg = gateLoadConfig(call)
 	}
 	if err != nil {
-		if !post {
-			return failure("Cannot initialize user config: " + err.Error())
-		}
-		fmt.Fprintf(streams.stderr, "jev-guard: cannot initialize user config: %v\n", err)
+		return failure("Cannot initialize user config: " + err.Error())
 	}
-	for _, diagnostic := range cfg.Diagnostics {
-		fmt.Fprintf(streams.stderr, "jev-guard: %s\n", diagnostic)
+	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+}
+
+func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, initialize func() error, stderr io.Writer) hookReply {
+	var cfg *config.Config
+	var err error
+	if initialize == nil {
+		cfg, err = config.LoadHookConfig(call, nil, true)
+	} else {
+		// In-process tests supply settings independently of startup.
+		cfg = gateLoadConfig(call)
 	}
+
+	// Publish taint before sending optional diagnostics or preparing a hold.
+	var reply hookReply
 	if post {
 		var output bytes.Buffer
-		code := runPostToolUse(call, cfg, &output, streams.stderr)
-		return hookReply{exitCode: code, output: output.Bytes()}
+		code := runPostToolUse(call, cfg, &output, stderr)
+		reply = hookReply{exitCode: code, output: output.Bytes()}
+	} else {
+		markToolTaint(call, cfg, stderr)
 	}
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+	if initialize != nil {
+		err = initialize()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "jev-guard: cannot load user taint settings: %v\n", err)
+	}
+	if oversized && post {
+		fmt.Fprintf(stderr, "jev-guard: %v; read the post-tool event from its start\n", errHookInputTooLarge)
+	}
+	writeHookDiagnostics(stderr, cfg.Diagnostics)
+	return reply
+}
+
+func writeHookDiagnostics(stderr io.Writer, diagnostics []string) {
+	for _, diagnostic := range diagnostics {
+		fmt.Fprintf(stderr, "jev-guard: %s\n", diagnostic)
+	}
 }
 
 func deliverHookReply(streams hookStreams, reply hookReply) int {
