@@ -16,7 +16,7 @@ const (
 )
 
 // mcpAllowSkipsJudge runs after the deterministic floors. It checks identity,
-// server provenance and argument eligibility.
+// server provenance, local configuration and argument eligibility.
 // A matched allow rule that fails this check continues to the judge as under evaluate.
 func mcpAllowSkipsJudge(call *harness.NormalizedToolCall, filter *fastpath.Filter) (bool, string) {
 	if call.MCP == nil || !call.MCP.IdentityVerified {
@@ -25,8 +25,13 @@ func mcpAllowSkipsJudge(call *harness.NormalizedToolCall, filter *fastpath.Filte
 	if (call.MCP.Client == harness.HarnessClaudeCode || call.MCP.ServerProvenancePresent) && call.MCP.ServerSource != "user" {
 		return false, "MCP server provenance does not identify a user-scoped server"
 	}
-	if call.MCP.Client == harness.HarnessCodex {
+	switch call.MCP.Client {
+	case harness.HarnessCodex:
 		if reason := config.CodexProjectMCPConcern(call.Cwd, call.RootBase()); reason != "" {
+			return false, reason
+		}
+	case harness.HarnessAntigravity:
+		if reason := config.AntigravityWorkspaceMCPConcern(call); reason != "" {
 			return false, reason
 		}
 	}

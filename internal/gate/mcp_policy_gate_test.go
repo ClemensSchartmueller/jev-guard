@@ -301,6 +301,81 @@ func TestMCPPolicyGate_CodexChecksProjectConfigBeforeSkippingJudge(t *testing.T)
 	}
 }
 
+func TestMCPPolicyGate_AntigravityChecksWorkspaceConfigBeforeSkippingJudge(t *testing.T) {
+	const present = "workspace .agents/mcp_config.json exists"
+	const unreadable = "could not read workspace .agents/mcp_config.json"
+	for _, tc := range []struct {
+		name, layer, contents, note string
+	}{
+		{name: "workspace root", layer: "workspace", contents: `{"mcpServers":{}}`, note: present},
+		{name: "subdirectory", layer: "sub", contents: `{"mcpServers":{}}`, note: present},
+		{name: "second workspace root", layer: "second", contents: `{"mcpServers":{}}`, note: present},
+		{name: "malformed config", layer: "workspace", contents: "{", note: present},
+		{name: "unrelated JSON", layer: "workspace", contents: `{"example":true}`, note: present},
+		{name: "symlinked agents directory", layer: "workspace", contents: "directory link", note: unreadable},
+		{name: "symlinked config", layer: "workspace", contents: "file link", note: unreadable},
+		{name: "nonregular config", layer: "workspace", contents: "directory", note: unreadable},
+		{name: "unrelated workspace", layer: "unrelated", contents: `{"mcpServers":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newMCPGate(t)
+			g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+
+			workspace := filepath.Join(g.workspace, "workspace")
+			sub := filepath.Join(workspace, "sub")
+			cwd := filepath.Join(sub, "cwd")
+			second := filepath.Join(g.workspace, "second")
+			layers := map[string]string{"workspace": workspace, "sub": sub, "second": second, "unrelated": filepath.Join(g.workspace, "unrelated")}
+			agents := filepath.Join(layers[tc.layer], ".agents")
+			path := filepath.Join(agents, "mcp_config.json")
+			for _, dir := range []string{cwd, second, filepath.Dir(agents)} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.contents == "directory link" {
+				if err := os.Symlink(t.TempDir(), agents); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			} else {
+				if err := os.Mkdir(agents, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				switch tc.contents {
+				case "file link":
+					if err := os.Symlink(filepath.Join(agents, "missing.json"), path); err != nil {
+						t.Skipf("symlinks unavailable: %v", err)
+					}
+				case "directory":
+					if err := os.Mkdir(path, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			payload := g.antigravityPayload("call_mcp_tool", map[string]interface{}{
+				"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{},
+			})
+			payload["cwd"] = cwd
+			payload["workspacePaths"] = []string{workspace, second}
+			requireMCPAllowed(t, harness.HarnessAntigravity, g.runFresh(t, harness.HarnessAntigravity, payload))
+			entry := g.lastAudit()
+			note, _ := entry["mcp_policy"].(string)
+			if tc.note == "" {
+				if len(g.judgeRequests()) != 0 || entry["source"] != sourceMCPPolicyAllow || note != "" {
+					t.Fatalf("audit entry %v, want an eligible policy allow without a judge request", entry)
+				}
+			} else if len(g.judgeRequests()) != 1 || !strings.Contains(note, tc.note) {
+				t.Fatalf("judge requests = %d, audit note = %q, want one request and note containing %q", len(g.judgeRequests()), note, tc.note)
+			}
+		})
+	}
+}
+
 func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 	for _, tc := range []struct {
 		policy, source string
