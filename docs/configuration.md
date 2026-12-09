@@ -91,8 +91,9 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. Relative paths are anchored to `~/.jevguard` |
 | **Sensitive files** | `sensitive_files` | — | *(built-in defaults)* | User config adds patterns; a trusted project config can only add more |
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
+| **MCP policy** | `mcp` | — | *(every MCP call is evaluated)* | Per-server and per-tool rules for MCP calls (see [MCP policy](#mcp-policy)). User config only |
 
-**Invalid values.** If the user config is not valid JSON, it is ignored entirely and the enforcing built-in defaults apply. An invalid `mode` or `base_url` is ignored and also forces `mode` to `enforcing` as a safe fallback. An out-of-range `intent_ttl_minutes` (must be 1–1440) is ignored and the default `30` is used. An `antigravity_transcript_intent` that is not `true` or `false` means off. Problems are printed to stderr as `jev-guard: ...` diagnostics and reported by `jev-guard doctor`.
+**Invalid values.** If the user config is not valid JSON, it is ignored entirely and the enforcing built-in defaults apply. An invalid `mode` or `base_url` is ignored and also forces `mode` to `enforcing` as a safe fallback. An out-of-range `intent_ttl_minutes` (must be 1–1440) is ignored and the default `30` is used. An `antigravity_transcript_intent` that is not `true` or `false` means off. An invalid `mcp` value never loosens MCP policy (see [MCP policy](#mcp-policy)). Problems are printed to stderr as `jev-guard: ...` diagnostics and reported by `jev-guard doctor`.
 
 ### Model pinning
 
@@ -107,6 +108,62 @@ The default `model` is `jev-latest`, a floating alias: TypeSafe moves it to newe
 A pinned version tells you which model version was asked to evaluate each call (provenance). TypeSafe retires old versions after a deprecation window. Once a pinned version is retired, every call the fast path cannot decide fails safe to confirmation until you change `model`. Run `jev-guard doctor` after pinning and from time to time: it labels the model as floating or pinned and checks it against TypeSafe's model listing. That listing currently names aliases only, so a pinned version it does not list is reported as `[WARN]` (not verified) rather than `[FAIL]` (see [Setup and diagnostics](cli.md#setup-and-diagnostics)).
 
 `model` can be set only in the user config. No environment variable sets it, and project configs, trusted or not, cannot change it.
+
+### MCP policy
+
+The `mcp` object sets what happens to MCP tool and resource calls from Claude Code, Codex and Antigravity:
+
+```json
+{
+  "mcp": {
+    "default": "evaluate",
+    "servers": {
+      "github": {
+        "default": "ask",
+        "tools": {
+          "list_issues": "allow",
+          "get_issue": "allow",
+          "delete_repository": "deny"
+        }
+      },
+      "docs": {
+        "tools": { "list_resources": "allow", "read_resource": "evaluate" }
+      }
+    },
+    "raw_tools": {
+      "mcp_github_delete_repository": "deny"
+    }
+  }
+}
+```
+
+| Key | Accepted values | Meaning |
+| :--- | :--- | :--- |
+| `mcp.default` | `evaluate` (default), `ask`, `deny` | Any MCP call no other rule covers. `allow` is rejected. |
+| `mcp.servers.<server>.default` | `evaluate`, `allow`, `ask`, `deny` | Calls to that server without a matching tool or resource rule. If omitted, `mcp.default` applies. |
+| `mcp.servers.<server>.tools.<tool>` | `evaluate`, `allow`, `ask`, `deny` | One callable tool or Antigravity resource operation of that server. `list_resources` and `read_resource` select resource operations. On a callable tool with either name, the rule applies only if it tightens the server or global fallback. |
+| `mcp.raw_tools.<raw_tool_name>` | `ask`, `deny` | A tool name exactly as the harness sends it, such as `mcp__github__delete_repository` or Antigravity's `mcp_github_delete_repository`. `allow` is rejected. |
+
+- `evaluate` sends the call through the usual checks and the judge. `ask` requires your confirmation, and `deny` blocks the call. Both are decided without the judge. `allow` lets the call proceed without the judge, with the limits described below.
+- Server, tool and raw tool names match case-insensitively and exactly. Globs and prefixes are not supported, so `list_issues` does not cover `list_issues_all`.
+- The matching tool or resource rule takes precedence over the server's `default`, followed by `mcp.default`.
+- A call matches `mcp.servers` only when the harness verified which server and tool it is (see [MCP calls](security-model.md#mcp-calls)). A call whose identity is not verified gets `mcp.default` and any matching `mcp.raw_tools` rule, never a server or tool rule, so it is never allowed by a rule.
+- An `mcp.raw_tools` rule applies to every MCP call with that raw name. It can only make the result stricter: it replaces the server rule when it is stricter.
+- Repeated keys and names that differ only in letter case are merged with a diagnostic. When the same rule is specified more than once, the strictest action applies in the order `deny`, `ask`, `evaluate`, `allow`.
+
+**What `allow` does.** `allow` is for MCP servers you trust. Do not put untrusted or arbitrary servers on `allow`; leave them on `evaluate` so the judge sees each call. An `allow` rule never overrides jev-guard's own checks. Anti-tampering, sensitive files, workspace boundary and argument-limit checks run first, and an `allow` rule cannot weaken their `ASK` or `DENY`. A `deny` rule still overrides their `ASK`. After those checks pass, `allow` skips the judge only if the call's arguments pass a strict check for plain text and plain `https` URLs (see [MCP calls](security-model.md#mcp-calls)). That check is a best-effort syntactic guard, not a proof that the call is safe. Other calls under an `allow` rule go to the judge, as under `evaluate`. In `taint_mode: enforce`, a call allowed by a rule still asks while the session is tainted, because every MCP call counts as network egress. For Claude Code and Codex, an allowed MCP call gets no output from jev-guard, so the harness's own permission rules still apply.
+
+Eligibility also depends on the harness.
+
+- **Claude Code.** The hook must report an exact `mcp_server.source` of `"user"` for the verified server. Claude Code v2.1.274 and later reports this field. `claude mcp add` defaults to local scope, so add trusted servers with `claude mcp add --scope user` for a matching `allow` rule to skip the judge. Calls from other scopes, including the default local scope, go to the judge when they match an `allow` rule and pass the floor checks. [Claude Code PreToolUse input](https://code.claude.com/docs/en/hooks#pretooluse-input), [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp#local-scope)
+- **Codex.** MCP hooks identify the server by name and provide no configuration provenance. Trusted projects can define servers in `.codex/config.toml`. To skip the judge, Jev Guard checks those files from the call's working directory to the enclosing Git root, or to the session workspace outside Git. A definition of `mcp_servers`, an unreadable file or TOML outside the supported simple subset sends the call to the judge. Use `allow` only when you trust the server registered under that name and the configuration that selects it. [Codex hooks](https://learn.chatgpt.com/docs/hooks#pretooluse), [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#configure-with-configtoml), [Codex project configuration](https://learn.chatgpt.com/docs/config-file/config-advanced#project-config-files-codexconfigtoml)
+- **Antigravity CLI.** Its MCP hooks identify the server by name and provide no configuration provenance. Servers can come from `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json` or enabled plugins. Jev Guard checks each workspace root and the directories between the call's working directory and its workspace roots. Any `.agents/mcp_config.json` in that range sends the call to the judge, regardless of its contents. The same applies if Jev Guard cannot confirm the file is absent, including when `.agents` is a symlink. Use `allow` only when you trust the server registered under that name and the configuration that selects it. [Antigravity MCP configuration](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs)
+
+Claude Code and Codex calls with absent or null `tool_input` go to the judge under an `allow` rule. An empty object is valid for tools that take no arguments. Run `jev-guard eval --explain` with the hook payload or check the `mcp_policy` field in the audit log to see why a matching `allow` rule did not skip the judge.
+
+**Invalid values.** An explicit empty string, `null`, or unsupported action is treated as `ask`. Omit a default field to inherit the next applicable default. An unreadable policy, including `mcp: null`, an unknown key, or a value with the wrong JSON type, sets the MCP policy to `ask` for all calls. Each problem is printed as a `jev-guard: ...` diagnostic. The rest of the user config still applies.
+
+`mcp` can be set only in the user config. Project configs, trusted or not, cannot set or change it.
 
 ## Operating modes
 
@@ -131,7 +188,7 @@ Set `mode` to `audit` only when you intend blocking results to become `ALLOW`.
 
 ## Project configs and trust
 
-Repository files named `.jevguard.json` or `jevguard.json` are ignored until you explicitly trust their exact contents. Even then, only additive `sensitive_files` entries are applied. Project values for `mode`, `base_url`, API keys, `fastpath_enabled`, `context_awareness_enabled`, `taint_mode`, and `trusted_commands` are ignored. See [`.jevguard.json.example`](../.jevguard.json.example).
+Repository files named `.jevguard.json` or `jevguard.json` are ignored until you explicitly trust their exact contents. Even then, only additive `sensitive_files` entries are applied. Project values for `mode`, `base_url`, API keys, `model`, `fastpath_enabled`, `context_awareness_enabled`, `taint_mode`, `trusted_commands`, and `mcp` are ignored. See [`.jevguard.json.example`](../.jevguard.json.example).
 
 **Discovery.** Discovery checks the tool call's working directory and walks up to the nearest declared workspace root, inclusive. It also checks declared workspace roots directly. If no workspace root contains the working directory, discovery is bounded by the nearest `.git` directory or file; without one, it checks only the candidate directory. When a hook payload has neither a working directory nor workspace roots, the process working directory is the fallback and uses the same bounds. Target file directories are never used for config discovery.
 
@@ -208,7 +265,7 @@ While a session is tainted by untrusted tool output, entries for decisions that 
 
 The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` opens the log the same way (without creating it) and reports such a target as `[FAIL]`.
 
-Entries for MCP calls whose server and tool identity is verified also have `"mcp_server"` and `"mcp_tool"` (see [MCP calls](security-model.md#mcp-calls)); unverified MCP calls are recorded by `tool_name` only.
+Entries for MCP calls whose server and tool identity is verified also have `"mcp_server"` and `"mcp_tool"` (see [MCP calls](security-model.md#mcp-calls)); unverified MCP calls are recorded by `tool_name` only. A call decided by an [MCP policy](#mcp-policy) rule has the source `mcp_policy_allow`, `mcp_policy_ask` or `mcp_policy_deny`, and its reason names the rule. When an `allow` rule matched but the call went to the judge, the entry has an `mcp_policy` field with the rule and the reason, for example `"mcp_policy": "allow rule mcp.servers.github.default matched; not eligible to skip the judge: ..."`.
 
 When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents this as the versioned id that answered, for example a specific Jev version behind `jev-latest`, so comparing entries shows when the version behind a floating alias changed. jev-guard records the reported value as is and does not verify it; pin a version (see [Model pinning](#model-pinning)) to fix which version is requested. Fast-path and fail-safe entries have no `model`.
 

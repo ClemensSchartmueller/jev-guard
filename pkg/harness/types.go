@@ -111,9 +111,6 @@ type ClaudePayload struct {
 	SessionID string                 `json:"session_id,omitempty"`
 	TurnID    TurnValue              `json:"turn_id,omitempty"`
 	HookEvent string                 `json:"hook_event_name,omitempty"`
-	// MCPServer is Claude Code's mcp_server field. A value of another shape is kept as
-	// unverified rather than failing the payload.
-	MCPServer json.RawMessage `json:"mcp_server,omitempty"`
 }
 
 // AntigravityPayload represents the payload sent by Antigravity pre-tool hooks.
@@ -208,4 +205,7 @@ type EvaluationResult struct {
 	// TaintNote is set when a tainted session changed (enforce) or would have
 	// changed (audit) this decision; it is written to the audit log.
 	TaintNote string
+	// MCPPolicyNote records a user MCP policy rule that matched without deciding the call
+	// (an allow rule for a call not eligible to skip the judge); it is written to the audit log.
+	MCPPolicyNote string
 }

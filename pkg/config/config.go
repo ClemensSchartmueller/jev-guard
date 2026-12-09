@@ -41,16 +41,22 @@ type Config struct {
 	TaintMode                   string        `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
 	AntigravityTranscriptIntent *bool         `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
 	// AntigravityTranscriptIntentRaw keeps a wrong JSON type from invalidating the whole file, which is what a *bool would do.
-	AntigravityTranscriptIntentRaw json.RawMessage    `json:"antigravity_transcript_intent,omitempty"`
-	SensitiveFiles                 []string           `json:"sensitive_files,omitempty"`
-	TrustedCommands                []string           `json:"trusted_commands,omitempty"`
-	Sources                        map[string]string  `json:"-"`
-	Diagnostics                    []string           `json:"-"`
-	ProjectConfig                  *ProjectConfigInfo `json:"-"`
-	UserConfigPath                 string             `json:"-"`
+	AntigravityTranscriptIntentRaw json.RawMessage `json:"antigravity_transcript_intent,omitempty"`
+	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
+	// MCPRaw is the user config `mcp` object, validated by applyMCPConfig. A wrong JSON type
+	// inside it must not invalidate the whole file, so it is decoded separately.
+	MCPRaw          json.RawMessage `json:"mcp,omitempty"`
+	mcpEntries      mcpConfigEntries
+	TrustedCommands []string           `json:"trusted_commands,omitempty"`
+	Sources         map[string]string  `json:"-"`
+	Diagnostics     []string           `json:"-"`
+	ProjectConfig   *ProjectConfigInfo `json:"-"`
+	UserConfigPath  string             `json:"-"`
 	// BaseURLRejected records that the user config named a base_url that failed
 	// validation, so the endpoint in use is not the one the user chose.
 	BaseURLRejected bool `json:"-"`
+	// mcp is the validated user MCP policy; nil means the built-in default (evaluate).
+	mcp *mcpPolicy
 }
 
 // ConfigFileNames specifies the recognized jevguard configuration filenames in order of precedence.
@@ -92,6 +98,7 @@ func DefaultConfig() *Config {
 			"fastpath_enabled": "built-in default", "context_awareness_enabled": "built-in default",
 			"intent_ttl_minutes": "built-in default", "taint_mode": "built-in default", "antigravity_transcript_intent": "built-in default",
 			"sensitive_files": "built-in defaults", "trusted_commands": "built-in defaults",
+			"mcp": "built-in default",
 		},
 	}
 }
@@ -429,7 +436,7 @@ func decodeUserConfig(data []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("user config must be a JSON object: %s", path)
 	}
 	var parsed Config
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := unmarshalUserConfig(data, &parsed); err != nil {
 		var syntax *json.SyntaxError
 		if errors.As(err, &syntax) {
 			return nil, fmt.Errorf("user config must be a JSON object: %s", path)
@@ -437,6 +444,23 @@ func decodeUserConfig(data []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid user config: %w", err)
 	}
 	return &parsed, nil
+}
+
+// unmarshalUserConfig uses the same JSON field matching as Config while collecting
+// all mcp members, including repeats, before validating the MCP policy.
+func unmarshalUserConfig(data []byte, parsed *Config) error {
+	wire := struct {
+		*Config
+		MCP mcpConfigEntries `json:"mcp"`
+	}{Config: parsed}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	parsed.mcpEntries = wire.MCP
+	if len(wire.MCP) > 0 {
+		parsed.MCPRaw = wire.MCP[len(wire.MCP)-1]
+	}
+	return nil
 }
 
 // TrustRegistryPath returns the user-owned registry that approves exact project config contents.
@@ -1068,7 +1092,7 @@ func applyUserConfig(cfg *Config, filePath string) {
 	}
 
 	var fileCfg Config
-	if err := json.Unmarshal(data, &fileCfg); err == nil {
+	if err := unmarshalUserConfig(data, &fileCfg); err == nil {
 		applyUserFileConfig(cfg, &fileCfg, filepath.Dir(filePath))
 	} else {
 		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config ignored because it is invalid JSON: %v", err))
@@ -1142,6 +1166,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.TrustedCommands = mergeUniqueStrings(DefaultTrustedCommands(), fileCfg.TrustedCommands)
 		cfg.Sources["trusted_commands"] = "user config and built-in defaults"
 	}
+	applyMCPConfig(cfg, fileCfg.mcpEntries)
 	if invalid {
 		cfg.Mode = "enforcing"
 		cfg.Sources["mode"] = "safe fallback after invalid user config"
@@ -1385,6 +1410,9 @@ type AuditEntry struct {
 	// recorded by tool_name only.
 	MCPServer string `json:"mcp_server,omitempty"`
 	MCPTool   string `json:"mcp_tool,omitempty"`
+	// MCPPolicy records an MCP policy rule that matched but did not decide the call, such as
+	// an allow rule for a call that was not eligible to skip the judge.
+	MCPPolicy string `json:"mcp_policy,omitempty"`
 }
 
 // LogAudit writes evaluation results to the configured audit file when active.
@@ -1420,6 +1448,7 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		entry.Source = res.Source
 		entry.Confidence = res.Confidence
 		entry.Taint = res.TaintNote
+		entry.MCPPolicy = res.MCPPolicyNote
 	}
 
 	data, err := json.Marshal(entry)

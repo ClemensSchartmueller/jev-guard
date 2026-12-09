@@ -387,7 +387,11 @@ type gateTrace struct {
 	Judgments        *evaluator.JevJudgments
 	EvalErr          error
 	WouldSendToJudge bool
-	Final            *harness.EvaluationResult
+	// MCPRule is the user MCP policy rule for an MCP call (zero for built-in tools), and
+	// MCPPolicyNote records an allow rule that matched a call not eligible to skip the judge.
+	MCPRule       config.MCPRule
+	MCPPolicyNote string
+	Final         *harness.EvaluationResult
 }
 
 // JudgedModel returns the semantic model that answered, or "" when no
@@ -485,14 +489,23 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	trace.Contained = checkWorkspaceBoundary(call, checker)
 
 	var fastFilter *fastpath.Filter
+	// The user MCP policy applies after the floors: anti-tampering (already run), then the
+	// sensitive-file, boundary and argument floors of the fast-path filter, which never
+	// allows an MCP call; taint escalation applies to every verdict below.
+	mcpRule := cfg.MCPRule(call.MCP)
+	trace.MCPRule = mcpRule
 	// The MCP floors also run with fastpath disabled. A nil filter result
-	// continues evaluation. MCP policy (#165) checks allow eligibility separately.
+	// continues evaluation.
 	if cfg.IsFastpathEnabled() || call.MCP != nil {
 		trace.FastpathRan = true
 		fastFilter = fastpath.NewFilter(checker, cfg)
 		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
 			trace.Fastpath = fastResult
-			trace.Final = applyAuditMode(applyTaintWithLookups(call, fastResult, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+			verdict := fastResult
+			if call.MCP != nil {
+				verdict = mcpDenyOverFloor(mcpRule, fastResult)
+			}
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, verdict, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
 	} else {
@@ -507,6 +520,15 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 			trace.Final = applyAuditMode(applyTaintWithLookups(call, hold, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
+	}
+
+	if call.MCP != nil {
+		verdict, note := mcpPolicyVerdict(call, mcpRule, fastFilter)
+		if verdict != nil {
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, verdict, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+			return trace
+		}
+		trace.MCPPolicyNote = note
 	}
 
 	if offline {
@@ -524,7 +546,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 
 	pol := policy.NewDefaultPolicy()
 	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
-	trace.Final = applyAuditMode(applyTaintWithLookups(call, resolved, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+	trace.Final = withMCPPolicyNote(applyAuditMode(applyTaintWithLookups(call, resolved, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode), trace.MCPPolicyNote)
 	return trace
 }
 

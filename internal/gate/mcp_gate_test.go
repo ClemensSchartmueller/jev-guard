@@ -37,6 +37,9 @@ type mcpGate struct {
 	noFast    bool
 	// transcript turns on the Antigravity transcript intent opt-in and its guard.
 	transcript bool
+	// mcpPolicy is the user config `mcp` object, loaded through the user config file.
+	mcpPolicy string
+	mode      string
 
 	mu       sync.Mutex
 	requests []map[string]interface{}
@@ -70,6 +73,20 @@ func newMCPGate(t *testing.T) *mcpGate {
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
+		if g.mcpPolicy != "" {
+			dir := t.TempDir()
+			userConfig := filepath.Join(dir, ".jevguard.json")
+			if err := os.WriteFile(userConfig, []byte(`{"mcp": `+g.mcpPolicy+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg = config.LoadConfigWithPaths(nil, userConfig, filepath.Join(dir, "trusted-project-configs.json"))
+			if len(cfg.Diagnostics) > 0 {
+				t.Fatalf("test MCP policy diagnostics: %v", cfg.Diagnostics)
+			}
+		}
+		if g.mode != "" {
+			cfg.Mode = g.mode
+		}
 		cfg.APIKey, cfg.BaseURL = "test-key", g.judgeURL
 		cfg.AuditLogPath = g.auditLog
 		cfg.TaintMode = g.taintMode
@@ -93,6 +110,11 @@ func (g *mcpGate) run(expected harness.HarnessType, payload map[string]interface
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	return g.runRaw(expected, raw)
+}
+
+func (g *mcpGate) runRaw(expected harness.HarnessType, raw []byte) mcpGateResult {
+	g.t.Helper()
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
@@ -131,7 +153,7 @@ func (g *mcpGate) claudePayload(tool, server string, args map[string]interface{}
 		"tool_name": tool, "tool_input": args,
 	}
 	if server != "" {
-		payload["mcp_server"] = map[string]interface{}{"name": server, "source": "dynamic"}
+		payload["mcp_server"] = map[string]interface{}{"name": server, "source": "user"}
 	}
 	return payload
 }
@@ -159,15 +181,19 @@ type harnessCase struct {
 }
 
 func (g *mcpGate) harnessCases() []harnessCase {
+	return g.harnessCasesForTool("lookup")
+}
+
+func (g *mcpGate) harnessCasesForTool(tool string) []harnessCase {
 	return []harnessCase{
 		{"claude", harness.HarnessClaudeCode, func(args map[string]interface{}) map[string]interface{} {
-			return g.claudePayload("mcp__probe__lookup", "probe", args)
+			return g.claudePayload("mcp__probe__"+tool, "probe", args)
 		}},
 		{"codex", harness.HarnessCodex, func(args map[string]interface{}) map[string]interface{} {
-			return g.codexPayload("mcp__probe__lookup", args)
+			return g.codexPayload("mcp__probe__"+tool, args)
 		}},
 		{"antigravity", harness.HarnessAntigravity, func(args map[string]interface{}) map[string]interface{} {
-			return g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": args})
+			return g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": tool, "Arguments": args})
 		}},
 	}
 }
@@ -272,6 +298,9 @@ func TestMCPGate_TypeSafeStateAndAudit(t *testing.T) {
 			want := map[string]interface{}{"client": string(tc.expected), "kind": tc.kind, "identity_verified": tc.verified}
 			if tc.server != "" {
 				want["server"], want["tool"] = tc.server, tc.tool
+			}
+			if tc.expected == harness.HarnessClaudeCode && tc.verified {
+				want["server_source"] = "user"
 			}
 			if fmt.Sprint(mcp) != fmt.Sprint(want) {
 				t.Fatalf("state.mcp = %v, want %v", mcp, want)
