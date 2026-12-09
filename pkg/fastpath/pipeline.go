@@ -223,7 +223,12 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 	if runtime.GOOS == "windows" && name == "sort" && args != "" {
 		return false, nil
 	}
+	if readMayExpand(e.read(args)) || optionHoldsQuote(args) {
+		return false, nil
+	}
 	usesRGConfig := name == "rg" && os.Getenv("RIPGREP_CONFIG_PATH") != ""
+	seen := make(map[string]bool)
+	var arguments []string
 	for _, modes := range pipelineLexModes {
 		words := e.Lex(stage, modes[1]).Words
 		if len(words) == 0 || words[0] != name {
@@ -237,24 +242,25 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 		if usesRGConfig && !slices.Contains(argv, "--no-config") {
 			return false, nil
 		}
-	}
-	if args == "" {
-		return true, nil
-	}
-	read := e.read(args)
-	if readMayExpand(read) || optionHoldsQuote(args) {
-		return false, nil
-	}
-	for _, word := range read.words {
-		// PowerShell may pass an option with a "." or ":" in it to a program as two
-		// arguments (-ex.txt as -ex .txt), or bind it as -Name:value.
-		if strings.HasPrefix(word, "-") && strings.ContainsAny(word, ".: ") {
-			return false, nil
+		for _, word := range argv {
+			// PowerShell may split a parameter at punctuation or bind it with a colon.
+			if strings.HasPrefix(word, "-") && strings.ContainsAny(word, ".: ") {
+				return false, nil
+			}
+			// A validated string made of spaces is filter data. Keep every other word
+			// as each shell passes it, including spaces within a quoted word.
+			if !seen[word] && strings.Trim(word, " ") != "" {
+				seen[word] = true
+				arguments = append(arguments, word)
+			}
 		}
 	}
-	// No filter reads a file it is given, but each word is checked as one anyway: a program
-	// that does not know an option, such as Windows sort.exe, may read it as a file name.
-	return f.areOperandsContained(read.words, call)
+	if len(arguments) == 0 {
+		return true, nil
+	}
+	// Check actual argument spellings for paths or provider qualifiers that have
+	// different meanings across platforms.
+	return f.areOperandsContained(arguments, call)
 }
 
 // optionHoldsQuote reports whether a field of the raw text that starts like an option holds
