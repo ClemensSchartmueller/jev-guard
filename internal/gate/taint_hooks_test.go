@@ -152,6 +152,56 @@ func TestTaintHooks_PostEventsEscalateLaterEgress(t *testing.T) {
 	}
 }
 
+func TestTaintHooks_PostEventsEscalateMCPPolicyAllow(t *testing.T) {
+	g := newMCPGate(t)
+	g.taintMode = config.TaintModeEnforce
+	g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+
+	args := map[string]interface{}{"id": "a1"}
+	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": args}
+	for _, tc := range []struct {
+		name       string
+		harness    harness.HarnessType
+		sessionKey string
+		pre        map[string]interface{}
+		post       func(string) map[string]interface{}
+	}{
+		{"claude failure mcp", harness.HarnessClaudeCode, "session_id", g.claudePayload("mcp__probe__lookup", "probe", args), func(id string) map[string]interface{} {
+			return g.claudePostToolUseFailure(id, "mcp__probe__lookup")
+		}},
+		{"antigravity mcp result", harness.HarnessAntigravity, "conversationId", g.antigravityPayload("call_mcp_tool", mcpCall), func(id string) map[string]interface{} {
+			return g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "probe result", "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "taint-policy-" + strings.ReplaceAll(tc.name, " ", "-")
+			tc.pre[tc.sessionKey] = id
+			before := len(g.judgeRequests())
+
+			requireMCPAllowed(t, tc.harness, g.run(tc.harness, tc.pre))
+			if entry := g.lastAudit(); entry["source"] != sourceMCPPolicyAllow {
+				t.Fatalf("baseline audit entry %v, want source %s", entry, sourceMCPPolicyAllow)
+			}
+
+			post := g.run(tc.harness, tc.post(id))
+			if post.code != 0 {
+				t.Fatalf("post event exit = %d, want 0 (stdout %q, stderr %q)", post.code, post.stdout, post.stderr)
+			}
+			requirePostReply(t, tc.harness, post, true)
+
+			requireMCPBlocked(t, tc.harness, g.run(tc.harness, tc.pre), "force_ask")
+			entry := g.lastAudit()
+			note, _ := entry["taint"].(string)
+			if entry["decision"] != string(harness.DecisionAsk) || entry["source"] != sourceSessionTainted || !strings.Contains(note, sourceMCPPolicyAllow) {
+				t.Fatalf("audit entry %v, want an ask from %s overriding %s", entry, sourceSessionTainted, sourceMCPPolicyAllow)
+			}
+			if requests := len(g.judgeRequests()) - before; requests != 0 {
+				t.Fatalf("sent %d judge requests, want 0", requests)
+			}
+		})
+	}
+}
+
 // requirePostReply checks a post event's stdout. In enforce mode Claude Code gets
 // additionalContext for the event that fired; Antigravity always gets the empty
 // object its PostToolUse protocol documents.

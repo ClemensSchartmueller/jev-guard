@@ -78,7 +78,7 @@ func resolveAntigravityCwd(payload *AntigravityPayload) string {
 	return ""
 }
 
-func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *NormalizedToolCall {
+func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType, server *claudeMCPServer) *NormalizedToolCall {
 	cmd, target, conflict := extractCommandAndTarget(payload.ToolInput)
 	cwd := resolveClaudeCwd(payload)
 
@@ -121,23 +121,9 @@ func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *Norma
 		SessionID:              payload.SessionID,
 		HookEvent:              payload.HookEvent,
 	}
-	call.applyMCP(normalizeClaudeMCP(harnessType, payload.ToolName, payload.ToolInput, decodeClaudeMCPServer(payload.MCPServer)))
+	call.applyMCP(normalizeClaudeMCP(harnessType, payload.ToolName, payload.ToolInput, server))
+	call.MCP.setServerProvenance(server)
 	return call
-}
-
-// decodeClaudeMCPServer reads mcp_server.name. Any other shape names no server.
-func decodeClaudeMCPServer(raw json.RawMessage) *claudeMCPServer {
-	var server struct {
-		Name interface{} `json:"name"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &server) != nil {
-		return nil
-	}
-	name, ok := server.Name.(string)
-	if !ok {
-		return nil
-	}
-	return &claudeMCPServer{Name: name}
 }
 
 // ParseIngestPayload parses prompt-bearing hook payloads or explicit ingest JSON.
