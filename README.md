@@ -128,10 +128,10 @@ In Claude Code and Antigravity, post-tool hooks also mark the session as tainted
 
 ### Multi-agent interception
 
-`jev-guard init` hooks the built-in shell, file and web tools and all MCP calls of each agent: `mcp__*` tools in Claude Code and Codex, and `call_mcp_tool`, `mcp_*`, `list_resources` and `read_resource` in Antigravity. Run it again after upgrading to update older hook matchers in place, and use `jev-guard doctor` to spot stale or missing hooks. Some paths are outside what hooks see:
+`jev-guard init` hooks the shell, file and web tools listed in [Supported tools](docs/security-model.md#supported-tools) and the MCP tool calls of each agent: `mcp__*` tools in Claude Code and Codex, and `call_mcp_tool`, `mcp_*`, `list_resources` and `read_resource` in Antigravity. Run it again after upgrading to replace the hook matchers earlier versions installed. Matchers you set yourself are kept. Use `jev-guard doctor` to spot stale or missing hooks. Some paths are outside what hooks see:
 
-- A Claude Code or Codex Code Mode script is not gated as a whole; each tool call it makes is. Antigravity does not expose a `run_workflow` Python script to hooks.
-- Codex's MCP resource tools are not gated, Codex's computer-use REPL (`cua_repl`) is gated only as the call that submits its code, and Codex runs new or changed hooks only after you approve them in `/hooks`. Codex has no taint hooks.
+- A Claude Code or Codex Code Mode script is not gated as a whole. Each tool call it makes is gated when the installed matcher selects it. Antigravity does not expose a `run_workflow` Python script to hooks.
+- Codex's MCP resource tools and hosted web search are not gated, Codex's computer-use REPL (`cua_repl`) is gated only as the call that submits its code, and Codex runs new or changed hooks only after you approve them in `/hooks`. Codex has no taint hooks.
 - A hook that crashes or times out lets the call run in older Claude Code and Codex releases, and Antigravity documents no blocking guarantee for it.
 
 Details are in [MCP coverage per agent](docs/security-model.md#mcp-coverage-per-agent). An [MCP policy](docs/configuration.md#mcp-policy) in your user config can allow, ask or deny calls per server and tool. Put only MCP servers you trust on `allow`, and keep untrusted ones on `evaluate`.

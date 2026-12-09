@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -126,9 +128,9 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 				continue
 			}
 		}
-		changed, err := installAgentHooks(path, name, exe)
+		changed, kept, err := installAgentHooksReporting(path, name, exe)
 		if err != nil {
-			fmt.Fprintf(r.Stderr, "Error: %s: %v\n", name, err)
+			fmt.Fprintf(r.Stderr, "Error: %s: %s: %v\n", name, path, err)
 			failed = true
 			continue
 		}
@@ -138,6 +140,9 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 			codexChanged = codexChanged || name == "codex"
 		}
 		fmt.Fprintf(r.Stdout, "%s: %s (%s)\n", name, status, path)
+		for _, k := range kept {
+			fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged; the matcher this version installs also selects %s. Add them to the matcher to have jev-guard check those tools.\n", name, k.event, k.matcher, path, strings.Join(k.missing, ", "))
+		}
 	}
 	if codexChanged {
 		// Codex runs a new or changed hook only after the user trusts it again.
@@ -280,14 +285,22 @@ func quoteHookExecutableForOS(agent, exe, goos string, short func(string) string
 // installAgentHooks registers jev-guard (at exe) in an agent's settings file,
 // in exec form or as a shell string per hookExecForm.
 func installAgentHooks(path, agent, exe string) (bool, error) {
+	changed, _, err := installAgentHooksReporting(path, agent, exe)
+	return changed, err
+}
+
+// installAgentHooksReporting is installAgentHooks that also returns the
+// jev-guard hooks whose hand-set matcher it left unchanged although they skip
+// tools this version's matcher selects. On error the file is left as it was.
+func installAgentHooksReporting(path, agent, exe string) (bool, []keptMatcher, error) {
 	hook := managedHook{agent: agent, exe: exe}
 	if strings.ContainsAny(exe, "\r\n\x00") {
-		return false, fmt.Errorf("unsafe jev-guard executable path: path contains a control character")
+		return false, nil, fmt.Errorf("unsafe jev-guard executable path: path contains a control character")
 	}
 	if !hookExecForm[agent] {
 		quoted, err := quoteHookExecutable(agent, exe)
 		if err != nil {
-			return false, fmt.Errorf("unsafe jev-guard executable path: %v", err)
+			return false, nil, fmt.Errorf("unsafe jev-guard executable path: %v", err)
 		}
 		hook.quoted = quoted
 	}
@@ -296,20 +309,20 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return false, fmt.Errorf("refusing non-regular settings file %s", path)
+			return false, nil, fmt.Errorf("refusing non-regular settings file %s", path)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
-		if err := json.Unmarshal(data, &root); err != nil || root == nil {
-			return false, fmt.Errorf("invalid JSON object at %s: %v", path, err)
+		if root, err = decodeSettingsObject(data); err != nil {
+			return false, nil, fmt.Errorf("invalid JSON object at %s: %v", path, err)
 		}
 		// Keep the owner's read/write and at most read for others: a rewritten
 		// file is never group- or world-writable.
 		mode = info.Mode().Perm()&0644 | 0600
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return false, nil, err
 	}
 	var section map[string]interface{}
 	if agent == "antigravity" {
@@ -318,14 +331,15 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		section, err = childObject(root, "hooks")
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	changed := false
+	var kept []keptMatcher
 	if agent == "antigravity" {
 		if enabled, present := section["enabled"]; present {
 			value, ok := enabled.(bool)
 			if !ok {
-				return false, fmt.Errorf("jev-guard.enabled must be a JSON boolean")
+				return false, nil, fmt.Errorf("jev-guard.enabled must be a JSON boolean")
 			}
 			if !value {
 				section["enabled"] = true
@@ -334,41 +348,45 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		}
 	}
 	if agent == "claude" || agent == "codex" {
-		c, err := ensureHook(section, "UserPromptSubmit", ".*", hook.with("ingest"), nil)
+		c, k, err := ensureHook(section, "UserPromptSubmit", ".*", hook.with("ingest"), nil)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		changed = changed || c
-		c, err = ensureHook(section, "Stop", "", hook.with("end-turn"), nil)
+		kept = append(kept, k...)
+		c, k, err = ensureHook(section, "Stop", "", hook.with("end-turn"), nil)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		changed = changed || c
+		kept = append(kept, k...)
 	}
 	switch agent {
 	case "claude":
 		for _, event := range taintEvents[agent] {
-			c, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(), nil)
+			c, k, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(), nil)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			changed = changed || c
+			kept = append(kept, k...)
 		}
 	case "antigravity":
 		// The flag keeps any failure reply in Antigravity's protocol.
 		for _, event := range taintEvents[agent] {
-			c, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(AntigravityHookFlag), nil)
+			c, k, err := ensureHook(section, event, managedMatchers[agent][event], hook.with(AntigravityHookFlag), nil)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			changed = changed || c
+			kept = append(kept, k...)
 		}
 		// Antigravity's documented PreInvocation payload does not expose prompt text.
 		// Remove the older managed ingest hook instead of installing a hook that
 		// always fails validation, while preserving any unrelated user hooks.
 		c, err := removeManagedDirectHook(section, "PreInvocation", agent, "ingest")
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		changed = changed || c
 	}
@@ -380,7 +398,7 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		"codex":       {onFailure: "block", args: []string{CodexHookFlag}},
 		"antigravity": {args: []string{AntigravityHookFlag}},
 	}[agent]
-	c, err := ensureHook(section, "PreToolUse", managedMatchers[agent]["PreToolUse"], hook.with(preToolUse.args...), func(hook map[string]interface{}) bool {
+	c, k, err := ensureHook(section, "PreToolUse", managedMatchers[agent]["PreToolUse"], hook.with(preToolUse.args...), func(hook map[string]interface{}) bool {
 		changed := setPreToolUseTimeout(hook)
 		if preToolUse.onFailure != "" && hook["onFailure"] != preToolUse.onFailure {
 			hook["onFailure"] = preToolUse.onFailure
@@ -389,44 +407,45 @@ func installAgentHooks(path, agent, exe string) (bool, error) {
 		return changed
 	})
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	changed = changed || c
+	kept = append(kept, k...)
 	if !changed {
-		return false, nil
+		return false, kept, nil
 	}
 	output, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	output = append(output, '\n')
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".jev-guard-hooks-*")
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer os.Remove(temp.Name())
 	if err := temp.Chmod(mode); err != nil {
 		temp.Close()
-		return false, err
+		return false, nil, err
 	}
 	if _, err := temp.Write(output); err != nil {
 		temp.Close()
-		return false, err
+		return false, nil, err
 	}
 	if err := temp.Sync(); err != nil {
 		temp.Close()
-		return false, err
+		return false, nil, err
 	}
 	if err := temp.Close(); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := os.Rename(temp.Name(), path); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return true, nil
+	return true, kept, nil
 }
 
 func childObject(root map[string]interface{}, key string) (map[string]interface{}, error) {
@@ -442,66 +461,123 @@ func childObject(root map[string]interface{}, key string) (map[string]interface{
 	return child, nil
 }
 
+// keptMatcher is a jev-guard hook whose matcher init left alone because no
+// jev-guard version installed it, with the tools the matcher init installs
+// would add.
+type keptMatcher struct {
+	event, matcher string
+	missing        []string
+}
+
 // ensureHook makes event run hook. It upgrades every jev-guard handler with
 // the same role in place, whatever form an older init wrote it in, and adds
-// one when there is none.
-func ensureHook(section map[string]interface{}, event, matcher string, hook managedHook, configure func(map[string]interface{}) bool) (bool, error) {
+// one when there is none. A handler's matcher is replaced only when it is one
+// an earlier version installed (see shippedMatchers); a matcher set up by
+// hand is kept and returned when it skips tools matcher selects. Of several
+// handlers under earlier versions' matchers, one is upgraded and the others
+// are removed, so the hook does not run twice for one call.
+func ensureHook(section map[string]interface{}, event, matcher string, hook managedHook, configure func(map[string]interface{}) bool) (bool, []keptMatcher, error) {
 	var entries []interface{}
 	if value, ok := section[event]; ok {
 		var ok bool
 		entries, ok = value.([]interface{})
 		if !ok {
-			return false, fmt.Errorf("%s must be a JSON array", event)
+			return false, nil, fmt.Errorf("%s must be a JSON array", event)
 		}
 	}
 	role := hookRole(hook.args)
-	changed, found := false, false
-	var split []interface{}
-	for _, entry := range entries {
-		item, ok := entry.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		hooks, ok := item["hooks"].([]interface{})
-		if !ok {
-			continue
-		}
-		for index := 0; index < len(hooks); index++ {
-			obj, ok := hooks[index].(map[string]interface{})
+	// handlers visits every jev-guard handler with role, in order.
+	handlers := func(visit func(at handlerAt, item, obj map[string]interface{}) error) error {
+		for e, entry := range entries {
+			item, ok := entry.(map[string]interface{})
 			if !ok {
 				continue
 			}
-			if args, _, ok := readManagedHook(obj, hook.agent); !ok || hookRole(args) != role {
-				continue
+			hooks, _ := item["hooks"].([]interface{})
+			for i, h := range hooks {
+				obj, ok := h.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if args, _, ok := readManagedHook(obj, hook.agent); ok && hookRole(args) == role {
+					if err := visit(handlerAt{e, i}, item, obj); err != nil {
+						return err
+					}
+				}
 			}
-			found = true
-			if configure != nil && configure(obj) {
-				changed = true
-			}
-			if hook.writeTo(obj) {
-				changed = true
-			}
-			if currentMatcher, _ := item["matcher"].(string); currentMatcher == matcher {
-				continue
-			}
+		}
+		return nil
+	}
+	current := false
+	err := handlers(func(_ handlerAt, item, obj map[string]interface{}) error {
+		if field, mixed := foreignCommandField(obj, hook.agent); mixed && field == "command" {
+			return mixedHandlerError(event, field)
+		}
+		if m, _ := item["matcher"].(string); m == matcher {
+			current = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	changed, found := false, false
+	var kept []keptMatcher
+	var split []interface{}
+	stale := map[handlerAt]bool{}
+	err = handlers(func(at handlerAt, item, obj map[string]interface{}) error {
+		found = true
+		if configure != nil && configure(obj) {
 			changed = true
-			if len(hooks) == 1 {
+		}
+		if hook.writeTo(obj) {
+			changed = true
+		}
+		currentMatcher, isString := item["matcher"].(string)
+		_, present := item["matcher"]
+		switch {
+		case currentMatcher == matcher && (isString || !present):
+			return nil
+		case !isString && present, !isShippedMatcher(hook.agent, event, currentMatcher):
+			if missing := missingFromMatcher(hook.agent, event, currentMatcher); isString && len(missing) > 0 {
+				kept = append(kept, keptMatcher{event: event, matcher: currentMatcher, missing: missing})
+			}
+			return nil
+		}
+		// The handler moves to a new matcher or goes away: another program
+		// in it would move or go with it.
+		if field, mixed := foreignCommandField(obj, hook.agent); mixed {
+			return mixedHandlerError(event, field)
+		}
+		switch {
+		case current:
+			stale[at] = true
+		default:
+			current = true
+			changed = true
+			if hooks := item["hooks"].([]interface{}); len(hooks) == 1 {
 				setMatcher(item, matcher)
-				continue
+				return nil
 			}
 			// Keep the shared matcher's behavior for unrelated handlers.
-			hooks = append(hooks[:index:index], hooks[index+1:]...)
-			item["hooks"] = hooks
-			index--
+			stale[at] = true
 			split = append(split, newHookEntry(matcher, obj))
 		}
+		return nil
+	})
+	if err != nil {
+		return false, nil, err
 	}
-	if len(split) > 0 {
+	if len(stale) > 0 {
+		changed = true
+		entries = removeHandlers(entries, stale)
+	}
+	if len(split) > 0 || len(stale) > 0 {
 		entries = append(entries, split...)
 		section[event] = entries
 	}
 	if found {
-		return changed, nil
+		return changed, kept, nil
 	}
 	obj := map[string]interface{}{"type": "command"}
 	hook.writeTo(obj)
@@ -509,7 +585,52 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 		configure(obj)
 	}
 	section[event] = append(entries, newHookEntry(matcher, obj))
-	return true, nil
+	return true, nil, nil
+}
+
+// mixedHandlerError explains why init refuses a Codex handler that also runs
+// another program through field.
+func mixedHandlerError(event, field string) error {
+	return fmt.Errorf("a %s handler runs jev-guard on one platform and another program through %q on the other; init cannot update it without changing that program, so the file was left unchanged. Move the other program into a handler of its own and run init again", event, field)
+}
+
+// handlerAt is the position of a hook handler: its group's index in the
+// event's array and its index in the group's "hooks".
+type handlerAt struct{ entry, hook int }
+
+// removeHandlers drops the handlers at the positions in remove from entries,
+// and a group left with no handlers.
+func removeHandlers(entries []interface{}, remove map[handlerAt]bool) []interface{} {
+	kept := make([]interface{}, 0, len(entries))
+	for e, entry := range entries {
+		item, ok := entry.(map[string]interface{})
+		if !ok {
+			kept = append(kept, entry)
+			continue
+		}
+		hooks, ok := item["hooks"].([]interface{})
+		if !ok {
+			kept = append(kept, entry)
+			continue
+		}
+		left := make([]interface{}, 0, len(hooks))
+		for i, h := range hooks {
+			if remove[handlerAt{e, i}] {
+				continue
+			}
+			left = append(left, h)
+		}
+		if len(left) == len(hooks) {
+			kept = append(kept, entry)
+			continue
+		}
+		if len(left) == 0 {
+			continue
+		}
+		item["hooks"] = left
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 // newHookEntry builds a command hook group; an empty matcher is omitted (events such as Stop take none).
@@ -520,11 +641,95 @@ func newHookEntry(matcher string, hook map[string]interface{}) map[string]interf
 }
 
 func setPreToolUseTimeout(hook map[string]interface{}) bool {
-	if seconds, ok := hook["timeout"].(float64); ok && seconds >= preToolUseTimeoutSeconds && math.Trunc(seconds) == seconds {
+	if seconds, ok := hookNumber(hook["timeout"]); ok && seconds >= preToolUseTimeoutSeconds && math.Trunc(seconds) == seconds {
 		return false
 	}
 	hook["timeout"] = preToolUseTimeoutSeconds
 	return true
+}
+
+// hookNumber reads a JSON number decoded by decodeSettingsObject.
+func hookNumber(value interface{}) (float64, bool) {
+	switch v := value.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	}
+	return 0, false
+}
+
+// decodeSettingsObject decodes a hook settings file into a JSON object whose
+// numbers stay json.Number, so a rewrite writes every number init does not
+// edit exactly as it was. A file with a duplicated object key is refused:
+// clients may read either value, and a rewrite would keep only one.
+func decodeSettingsObject(data []byte) (map[string]interface{}, error) {
+	if err := checkDuplicateKeys(data); err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var root map[string]interface{}
+	if err := decoder.Decode(&root); err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return nil, errors.New("the top-level value is not an object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("unexpected data after the top-level object")
+	}
+	return root, nil
+}
+
+// checkDuplicateKeys returns an error naming the first object key that
+// appears twice in the same object. Syntax errors are left to the decoder.
+func checkDuplicateKeys(data []byte) error {
+	type container struct {
+		keys      map[string]bool // nil for an array
+		expectKey bool
+	}
+	var stack []*container
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].keys != nil {
+			stack[n-1].expectKey = true
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		switch t := token.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				stack = append(stack, &container{keys: map[string]bool{}, expectKey: true})
+			case '[':
+				stack = append(stack, &container{})
+			default:
+				stack = stack[:len(stack)-1]
+				valueDone()
+			}
+		case string:
+			if n := len(stack); n > 0 && stack[n-1].keys != nil && stack[n-1].expectKey {
+				if stack[n-1].keys[t] {
+					return fmt.Errorf("duplicate key %q in one object, which clients may read either way; remove one of them and run init again", t)
+				}
+				stack[n-1].keys[t] = true
+				stack[n-1].expectKey = false
+				continue
+			}
+			valueDone()
+		default:
+			valueDone()
+		}
+	}
 }
 
 func setMatcher(item map[string]interface{}, matcher string) {

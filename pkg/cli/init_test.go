@@ -122,7 +122,7 @@ func TestInstallAgentHooksMigratesLegacyCommandWithoutDuplicate(t *testing.T) {
 func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	command := "/new path/jev-guard"
-	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
+	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash|exec_command|apply_patch|view_file|read_file|list_dir","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
 func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	command := "/new path/jev-guard"
-	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-guard"},{"type":"command","command":"other-hook"}]}]}}`
+	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash|exec_command|apply_patch|view_file|read_file|list_dir","hooks":[{"type":"command","command":"jev-guard"},{"type":"command","command":"other-hook"}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 		t.Fatalf("got %d hook entries, want two", len(entries))
 	}
 	shared := entries[0].(map[string]interface{})
-	if shared["matcher"] != "Bash" {
+	if shared["matcher"] != "Bash|exec_command|apply_patch|view_file|read_file|list_dir" {
 		t.Fatal("shared matcher changed")
 	}
 	remaining := shared["hooks"].([]interface{})
@@ -597,10 +597,10 @@ func TestInstallAgentHooksMigratesLegacyCodexGate(t *testing.T) {
 			}
 			section := root["hooks"]
 			hook := managedHook{agent: "codex", exe: tc.exe, quoted: tc.legacy}
-			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || !changed {
+			if changed, _, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || !changed {
 				t.Fatalf("migration: changed=%v err=%v", changed, err)
 			}
-			if changed, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || changed {
+			if changed, _, err := ensureHook(section, "PreToolUse", "Bash", hook.with(CodexHookFlag), nil); err != nil || changed {
 				t.Fatalf("second init: changed=%v err=%v, want the migrated hook recognised", changed, err)
 			}
 			entries := section["PreToolUse"].([]interface{})

@@ -261,7 +261,7 @@ func TestDoctorWarnsOnStaleOrMissingMCPAndTaintHooks(t *testing.T) {
 			settings: `{"hooks":{"PreToolUse":[{"matcher":"Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS","hooks":[{"type":"command","command":"EXE","args":[],"timeout":20,"onFailure":"block"}]}],"PostToolUse":[{"matcher":"WebFetch|WebSearch|mcp__.*","hooks":[{"type":"command","command":"EXE","args":[]}]}]}}`,
 			want: []string{
 				"[WARN] Hooks (claude): PreToolUse matcher in ",
-				"does not cover MCP calls; run `jev-guard init --agent claude`",
+				"does not cover MCP calls; run `jev-guard init --agent claude --scope project`",
 				"[WARN] Taint (claude): PostToolUse matcher in ",
 				"[WARN] Taint (claude): no jev-guard PostToolUseFailure entry in ",
 			},
@@ -271,7 +271,7 @@ func TestDoctorWarnsOnStaleOrMissingMCPAndTaintHooks(t *testing.T) {
 			settings: `{"hooks":{"PreToolUse":[{"matcher":"Bash|exec_command|apply_patch|view_file|read_file|list_dir","hooks":[{"type":"command","command":"EXE --codex-hook","timeout":20,"onFailure":"block"}]}]}}`,
 			want: []string{
 				"[WARN] Hooks (codex): PreToolUse matcher in ",
-				"does not cover MCP calls; run `jev-guard init --agent codex`",
+				"does not cover MCP calls; run `jev-guard init --agent codex --scope project`",
 			},
 		},
 		{
@@ -279,15 +279,16 @@ func TestDoctorWarnsOnStaleOrMissingMCPAndTaintHooks(t *testing.T) {
 			settings: `{"jev-guard":{"PreToolUse":[{"matcher":"run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file","hooks":[{"type":"command","command":"EXE --antigravity-hook","timeout":20}]}]}}`,
 			want: []string{
 				"[WARN] Hooks (antigravity): PreToolUse matcher in ",
-				"does not cover MCP calls; run `jev-guard init --agent antigravity`",
+				"does not cover MCP calls; run `jev-guard init --agent antigravity --scope project`",
 				"[WARN] Taint (antigravity): no jev-guard PostToolUse entry in ",
 			},
 		},
 		{
-			// MCP-covering but not what init writes: still stale, no MCP claim.
+			// Set up by hand and MCP-covering: init keeps it, doctor names
+			// the tools it skips and makes no MCP claim.
 			agent:    "codex",
 			settings: `{"hooks":{"PreToolUse":[{"matcher":"Bash|mcp__.*","hooks":[{"type":"command","command":"EXE --codex-hook","timeout":20,"onFailure":"block"}]}]}}`,
-			want:     []string{"[WARN] Hooks (codex): PreToolUse matcher in ", "differs from the one this version installs"},
+			want:     []string{"[WARN] Hooks (codex): PreToolUse matcher \"Bash|mcp__.*\" in project scope", "init leaves it unchanged; it does not select exec_command, apply_patch, view_file, read_file, list_dir, which this version's matcher covers. Add them to the matcher and re-approve the hook in /hooks"},
 		},
 	}
 	for _, tc := range cases {
