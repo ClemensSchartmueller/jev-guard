@@ -208,6 +208,8 @@ While a session is tainted by untrusted tool output, entries for decisions that 
 
 The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` opens the log the same way (without creating it) and reports such a target as `[FAIL]`.
 
+Entries for MCP calls whose server and tool identity is verified also have `"mcp_server"` and `"mcp_tool"` (see [MCP calls](security-model.md#mcp-calls)); unverified MCP calls are recorded by `tool_name` only.
+
 When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents this as the versioned id that answered, for example a specific Jev version behind `jev-latest`, so comparing entries shows when the version behind a floating alias changed. jev-guard records the reported value as is and does not verify it; pin a version (see [Model pinning](#model-pinning)) to fix which version is requested. Fast-path and fail-safe entries have no `model`.
 
 ## Recommended `.gitignore` entries

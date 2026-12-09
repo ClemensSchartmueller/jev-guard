@@ -424,7 +424,9 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 	trace.Contained = checkWorkspaceBoundary(call, checker)
 
 	var fastFilter *fastpath.Filter
-	if cfg.IsFastpathEnabled() {
+	// The MCP floors also run with fastpath disabled. A nil filter result
+	// continues evaluation. MCP policy (#165) checks allow eligibility separately.
+	if cfg.IsFastpathEnabled() || call.MCP != nil {
 		trace.FastpathRan = true
 		fastFilter = fastpath.NewFilter(checker, cfg)
 		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
@@ -466,7 +468,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 }
 
 func checkWorkspaceBoundary(call *harness.NormalizedToolCall, checker fastpath.BoundaryChecker) bool {
-	if call.ConflictingCommands || call.PatchTargetsUnverified {
+	if call.ConflictingCommands || call.PatchTargetsUnverified || call.MCP != nil && call.MCP.ArgumentsUnverified {
 		return false
 	}
 	if contained, err := fastpath.WorkingDirectoryContained(call, checker); err != nil || !contained {
@@ -495,14 +497,16 @@ func targetContained(call *harness.NormalizedToolCall, target string, checker fa
 	}
 	// Check every path the tool may open, as the fast path does: a file URI is decoded, and a
 	// target that cannot be tied to one local path is never contained.
-	paths, ok := fastpath.LocalTargetPaths(target)
+	paths, ok := fastpath.TargetPaths(call, target)
 	if !ok {
 		return false
 	}
 	for _, path := range paths {
-		contained, err := checker.IsPathContained(path, call.Cwd)
-		if err != nil || !contained {
-			return false
+		for _, dir := range fastpath.TargetDirs(call) {
+			contained, err := checker.IsPathContained(path, dir)
+			if err != nil || !contained {
+				return false
+			}
 		}
 	}
 	return true
@@ -520,30 +524,17 @@ var singleTargetFileTools = map[string]string{
 	"write_file": "Path", "edit_file": "Path",
 }
 
-// executionSensitiveDirs are in-workspace directories whose contents execute
-// code or configure agents/hooks; writes there are never locally verified.
-var executionSensitiveDirs = map[string]bool{
-	".git": true, ".github": true, ".husky": true, ".devcontainer": true,
-	".claude": true, ".codex": true, ".cursor": true, ".gemini": true, ".agent": true,
-	".agents": true, ".windsurf": true, ".vscode": true, ".idea": true, ".jevguard": true,
-}
-
-// executionSensitiveFiles are basenames of agent instruction/config files.
-var executionSensitiveFiles = map[string]bool{
-	"claude.md": true, "agents.md": true, "gemini.md": true, ".mcp.json": true, ".envrc": true,
-}
-
 // isExecutionSensitivePath reports whether target lies in a directory or file
 // that runs code or configures the agent. Matching is case-insensitive and
 // accepts both slash styles.
 func isExecutionSensitivePath(target string) bool {
-	segments := strings.Split(strings.ReplaceAll(target, "\\", "/"), "/")
+	segments := strings.Split(boundary.TrimComponentSuffixes(strings.ReplaceAll(target, "\\", "/")), "/")
 	for i, seg := range segments {
 		seg = strings.ToLower(strings.TrimSpace(seg))
-		if executionSensitiveDirs[seg] {
+		if fastpath.ExecutionSensitiveDirs[seg] {
 			return true
 		}
-		if i == len(segments)-1 && executionSensitiveFiles[seg] {
+		if i == len(segments)-1 && fastpath.ExecutionSensitiveFiles[seg] {
 			return true
 		}
 	}
@@ -619,7 +610,7 @@ func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.Eval
 
 func formatHookReply(call *harness.NormalizedToolCall, result harness.EvaluationResult) hookReply {
 	exitCode, output, err := harness.FormatResponseForCall(call, result)
-	if exitCode == 0 {
+	if exitCode == 0 && len(output) > 0 {
 		output = append(output, '\n')
 	}
 	reply := hookReply{exitCode: exitCode, output: output}

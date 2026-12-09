@@ -20,14 +20,19 @@ import (
 //
 // Inside a bracket expression Bash reads a backslash as an escape and ripgrep as a literal
 // ([f-h\] is a class in ripgrep and an unclosed "[" in Bash). A pattern the two read
-// differently is matched both ways, a match either way counts, and it is inexact.
+// differently is matched both ways and a match either way counts. The match is exact only when
+// both readings match the name exactly ([^\s]* matches .jevguard either way); when only one
+// reading matches, it is inexact.
 func globMatch(pattern, name string) (matched, exact bool) {
 	escaped, escapedExact := translateGlob(pattern, false)
 	matched, exact = matchTranslated(escaped, escapedExact, name)
 	if strings.Contains(pattern, "[") && strings.Contains(pattern, `\`) {
 		literal, literalExact := translateGlob(pattern, true)
 		if literal != escaped {
-			literalMatched, _ := matchTranslated(literal, literalExact, name)
+			literalMatched, literalMatchExact := matchTranslated(literal, literalExact, name)
+			if matched && literalMatched {
+				return true, exact && literalMatchExact
+			}
 			return matched || literalMatched, false
 		}
 	}

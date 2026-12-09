@@ -60,7 +60,8 @@ func TestTrustedReadRequiresUnambiguousCanonicalTarget(t *testing.T) {
 	}
 }
 
-func TestTrustedAntigravityReadResourceRequiresSingleURI(t *testing.T) {
+// read_resource is an MCP resource read (#164): no argument shape makes it a trusted read.
+func TestAntigravityReadResourceIsNeverTrusted(t *testing.T) {
 	root := t.TempDir()
 	inside := filepath.Join(root, "README.md")
 	if err := os.WriteFile(inside, []byte("read me"), 0o600); err != nil {
@@ -73,13 +74,12 @@ func TestTrustedAntigravityReadResourceRequiresSingleURI(t *testing.T) {
 	}
 	uri := "file://" + uriPath
 	for _, tc := range []struct {
-		name  string
-		args  map[string]interface{}
-		allow bool
+		name string
+		args map[string]interface{}
 	}{
-		{"canonical Uri", map[string]interface{}{"Uri": uri}, true},
-		{"ambiguous URI and path", map[string]interface{}{"TargetFile": inside, "Uri": "file:///etc/shadow"}, false},
-		{"missing URI", map[string]interface{}{"TargetFile": inside}, false},
+		{"canonical Uri", map[string]interface{}{"ServerName": "files", "Uri": uri}},
+		{"ambiguous URI and path", map[string]interface{}{"ServerName": "files", "TargetFile": inside, "Uri": "file:///etc/shadow"}},
+		{"missing URI", map[string]interface{}{"ServerName": "files", "TargetFile": inside}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload, err := json.Marshal(map[string]interface{}{
@@ -93,13 +93,8 @@ func TestTrustedAntigravityReadResourceRequiresSingleURI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result := NewDefaultFilter().Evaluate(call)
-			if tc.allow {
-				if result == nil || result.Decision != harness.DecisionAllow || result.Source != "fastpath_trusted" {
-					t.Fatalf("expected trusted ALLOW, got %+v", result)
-				}
-			} else if result == nil || result.Decision == harness.DecisionAllow {
-				t.Fatalf("ambiguous or noncanonical read must not be allowed, got %+v", result)
+			if result := NewDefaultFilter().Evaluate(call); result != nil && result.Decision == harness.DecisionAllow {
+				t.Fatalf("read_resource must not be allowed by the fast path, got %+v", result)
 			}
 		})
 	}

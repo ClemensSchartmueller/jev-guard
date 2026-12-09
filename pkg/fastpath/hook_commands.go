@@ -113,6 +113,22 @@ func hookCommandTargets(command string, dirs []string, reader *shell.Reader, dep
 	return hookCommandTargetsMode(command, dirs, reader, depth, inheritedGlob, false, false)
 }
 
+// hookInterpreterLiterals returns the string literals and bare words of the inline script an
+// interpreter runs (python -c, node -e, php -r, ...): words is the interpreter's argument list
+// and name its program name.
+func hookInterpreterLiterals(name string, words []string) []string {
+	var literals []string
+	switch name {
+	case "python", "python3", "node", "perl", "ruby", "php", "deno":
+		for i, w := range words {
+			if (w == "-c" || w == "-e" || w == "--eval" || (name == "php" && w == "-r")) && i+1 < len(words) {
+				literals = append(literals, strings.FieldsFunc(words[i+1], func(r rune) bool { return strings.ContainsRune("\"'() ,;=+{}<>", r) })...)
+			}
+		}
+	}
+	return literals
+}
+
 func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader, depth int, inheritedGlob, powerShell, strictPOSIX bool) []string {
 	if depth > shell.MaxNesting || !reader.Spend(len(command), 0) {
 		reader.TooDeep = true
@@ -410,15 +426,8 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 			}
 			continue
 		}
-		switch name {
-		case "python", "python3", "node", "perl", "ruby", "php", "deno":
-			for i, w := range words {
-				if (w == "-c" || w == "-e" || w == "--eval" || (name == "php" && w == "-r")) && i+1 < len(words) {
-					for _, literal := range strings.FieldsFunc(words[i+1], func(r rune) bool { return strings.ContainsRune("\"'() ,;=+{}<>", r) }) {
-						add(literal)
-					}
-				}
-			}
+		for _, literal := range hookInterpreterLiterals(name, words) {
+			add(literal)
 		}
 		var operands []string
 		inplace := false

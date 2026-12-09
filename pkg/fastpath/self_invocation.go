@@ -46,13 +46,13 @@ func (e *Evaluation) checkSelfInvocationUntil(call *harness.NormalizedToolCall, 
 	}
 	posixOnlyTool := call.Harness.UsesBash(call.ToolName)
 	unquotedSubstitution = r.VisitInvocations(call.Command, 0, posixOnlyTool, record)
-	for _, key := range commandArgKeys {
-		if text, ok := call.RawArgs[key].(string); ok {
+	for _, raw := range commandArgValues(call) {
+		if text, ok := raw.(string); ok {
 			if text != call.Command {
 				unquotedSubstitution = r.VisitInvocations(text, 0, posixOnlyTool, record) || unquotedSubstitution
 			}
 		} else {
-			words := stringValues(call.RawArgs[key])
+			words := stringValues(raw)
 			size := 0
 			for _, word := range words {
 				size += len(word)

@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"jev-guard/internal/shell"
@@ -30,6 +31,9 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	if isSafeReadTool(call) {
 		return nil
 	}
+	if mcpArgumentsNameHookConfig(call) {
+		return hookConfigAsk()
+	}
 	dirs := callWorkingDirs(call)
 	if len(dirs) == 0 {
 		if cwd, err := os.Getwd(); err == nil {
@@ -48,13 +52,16 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	reader := e.reader()
 	var commands []string
 	commands = append(commands, call.Command)
-	for _, key := range commandArgKeys {
-		if command, ok := call.RawArgs[key].(string); ok {
+	for _, raw := range commandArgValues(call) {
+		if command, ok := raw.(string); ok {
 			commands = append(commands, command)
 		} else {
-			words := stringValues(call.RawArgs[key])
-			commands = append(commands, strings.Join(words, " "))
+			// An argument list is read as the shell text that runs exactly those words, and an
+			// interpreter's inline script in it is read from the list itself.
+			words := stringValues(raw)
+			commands = append(commands, harness.QuoteArgv(words))
 			commands = append(commands, reader.CommandPayloads(words)...)
+			targets = append(targets, hookArgvLiteralTargets(words, reader)...)
 		}
 	}
 	bash := call.Harness.UsesBash(call.ToolName)
@@ -65,7 +72,9 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 			continue
 		}
 		seenCommands[command] = true
-		if call.Harness != harness.HarnessClaudeCode {
+		// Codex and Antigravity may run a command through PowerShell on Windows, and an MCP
+		// server may run it through any shell: read it both ways.
+		if call.Harness != harness.HarnessClaudeCode || call.MCP != nil {
 			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, false, true)...)
 			targets = append(targets, hookCommandTargetsMode(command, dirs, reader, 0, false, true, false)...)
 		} else {
@@ -96,6 +105,8 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		}
 		key := target
 		target, directoryOps, windows := hookTargetMode(target)
+		// A server may move or remove whatever an MCP argument names, directories included.
+		directoryOps = directoryOps || call.MCP != nil
 		if !strings.ContainsAny(target, "*?[{") || seenPatterns[key] {
 			continue
 		}
@@ -118,15 +129,32 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	}
 	var protectedPaths []string
 	protectedRead := false
-	for _, target := range targets {
-		target, directoryOps, _ := hookTargetMode(target)
-		if strings.ContainsAny(target, "*?[{") {
+	for _, raw := range targets {
+		target, directoryOps, _ := hookTargetMode(raw)
+		directoryOps = directoryOps || call.MCP != nil
+		// A pattern was matched above. An MCP argument is not expanded by a shell, so it is
+		// also the literal name of a file, which may be an alias.
+		if strings.ContainsAny(target, "*?[{") && call.MCP == nil {
 			continue
 		}
-		if isURL(target) {
+		// An MCP target is a local path even when it looks like a URI (see scanMCPArguments).
+		if call.MCP == nil && isURL(target) {
 			continue
 		}
-		for _, variant := range pathVariants(target) {
+		var variants []string
+		if call.MCP == nil {
+			variants = pathVariants(target)
+		} else {
+			// The mode prefix is internal; check the spelling as written and with
+			// separators normalized, each also with "~" expanded.
+			for _, spelling := range uniqueStrings(hookTargetLiteral(raw), target) {
+				variants = append(variants, spelling)
+				if home := expandHome(spelling); home != spelling {
+					variants = append(variants, home)
+				}
+			}
+		}
+		for _, variant := range variants {
 			if len(variant) > maxPathLikeBytes {
 				continue
 			}
@@ -207,13 +235,32 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	return nil
 }
 
+// mcpArgumentsNameHookConfig reports whether any string in an MCP call's arguments, at any
+// depth and with file URIs decoded, names a harness hook configuration file. The arguments
+// go to a server that may read any of them as a path, so each is matched as written.
+func mcpArgumentsNameHookConfig(call *harness.NormalizedToolCall) bool {
+	if call.MCP == nil {
+		return false
+	}
+	for _, form := range call.MCP.ArgumentForms {
+		// A harness directory counts too: moving or removing it changes the hooks.
+		if hookConfigName(form, true) {
+			return true
+		}
+	}
+	return false
+}
+
 func hookConfigAsk() *harness.EvaluationResult {
 	return &harness.EvaluationResult{Decision: harness.DecisionAsk, Reason: "Changes to harness hook configuration require human approval", Source: SourceHookConfig, Confidence: 1.0}
 }
 
 func hookConfigName(name string, directories bool) bool {
 	// Case-folding on Linux is intentional: conservatively protect alternate spellings.
-	name = "/" + strings.ToLower(normalizePathSeparators(filepath.Clean(name)))
+	// Separators are normalized before cleaning, so "." and ".." segments between
+	// backslashes are removed as well.
+	// Trailing dots and spaces are removed per component, as Windows does.
+	name = "/" + strings.ToLower(path.Clean(boundary.TrimComponentSuffixes(normalizePathSeparators(name))))
 	for _, file := range hookconfig.Files() {
 		for _, relative := range []string{file.Project, file.User} {
 			// Renaming or deleting the containing harness directory also removes
@@ -293,6 +340,9 @@ func hookPatternNames(roots []hookConfigRoot) ([]string, error) {
 	}
 	for _, root := range roots {
 		for _, file := range hookconfig.Files() {
+			if file.ExactOnly {
+				continue
+			}
 			relative := file.Project
 			if root.user {
 				relative = file.User
@@ -318,6 +368,24 @@ func hookPatternNames(roots []hookConfigRoot) ([]string, error) {
 }
 
 // Target metadata keeps shell dialect and directory mutation separate from path text.
+// hookTargetLiteral returns a target without its mode prefix and with its separators as written.
+func hookTargetLiteral(target string) string {
+	for strings.HasPrefix(target, "\x00") && len(target) > 1 {
+		target = target[2:]
+	}
+	return target
+}
+
+func uniqueStrings(values ...string) []string {
+	var out []string
+	for _, value := range values {
+		if !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 func hookTargetMode(target string) (string, bool, bool) {
 	directories, windows := false, false
 	for strings.HasPrefix(target, "\x00") && len(target) > 1 {
@@ -330,10 +398,6 @@ func hookTargetMode(target string) (string, bool, bool) {
 		target = target[2:]
 	}
 	return normalizePathSeparators(target), directories, windows
-}
-
-func hookConfigPattern(pattern string, names []string) (bool, error) {
-	return hookConfigPatternMode(pattern, names, true, false)
 }
 
 func hookGlob(pattern, name string, windows bool) bool {
@@ -361,6 +425,9 @@ func hookConfigPatternMode(pattern string, names []string, directories, windows 
 	}
 	var basenames []string
 	for _, file := range hookconfig.Files() {
+		if file.ExactOnly {
+			continue
+		}
 		for _, relative := range []string{file.Project, file.User} {
 			basenames = append(basenames, path.Base(relative))
 			if directories {
@@ -377,7 +444,7 @@ func hookConfigPatternMode(pattern string, names []string, directories, windows 
 		}
 	}
 	for _, alternative := range alternatives {
-		alternative = path.Clean(hookExpandPath(alternative, ""))
+		alternative = path.Clean(boundary.TrimComponentSuffixes(hookExpandPath(alternative, "")))
 		last := path.Base(alternative)
 		possible := false
 		for _, name := range basenames {
@@ -438,8 +505,11 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 		return false, boundary.ErrWorkBudgetExhausted
 	}
 	for _, pattern := range patterns {
-		last := path.Base(path.Clean(pattern))
+		last := path.Base(path.Clean(boundary.TrimComponentSuffixes(pattern)))
 		for _, file := range hookconfig.Files() {
+			if file.ExactOnly {
+				continue
+			}
 			for _, relative := range []string{file.Project, file.User} {
 				for relative != "." {
 					if err := boundary.ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {
@@ -457,4 +527,18 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// hookArgvLiteralTargets returns the literals of an inline interpreter script in an argument
+// list (see hookInterpreterLiterals), as targets the server may write or remove.
+func hookArgvLiteralTargets(words []string, reader *shell.Reader) []string {
+	words = hookUnwrap(words, reader)
+	if len(words) == 0 {
+		return nil
+	}
+	var targets []string
+	for _, literal := range hookInterpreterLiterals(shell.ProgramName(words[0]), words) {
+		targets = append(targets, "\x00d"+literal)
+	}
+	return targets
 }

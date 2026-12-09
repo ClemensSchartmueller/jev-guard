@@ -19,6 +19,8 @@ func CheckUnverifiedArguments(call *harness.NormalizedToolCall) *harness.Evaluat
 		reason = "Command cannot be verified: tool arguments specify different commands"
 	} else if call.PatchTargetsUnverified {
 		reason = "Patch targets cannot be verified at the working directory"
+	} else if call.MCP != nil && call.MCP.ArgumentsUnverified {
+		reason = "MCP arguments cannot be verified: the argument scan reached a work limit"
 	} else if call.NoWorkspaceRoot {
 		if contained, local := rootlessBoundary(call); local || !contained && hasLocalPathArgument(call.RawArgs, false) {
 			reason = "Workspace boundaries cannot be resolved: the harness reported no workspace root"
@@ -113,10 +115,12 @@ const unverifiableTargetReason = "Target path cannot be verified: it does not na
 // whitespace (Unicode included, on any target, since " file:///x" is a relative name), a
 // network URL with unescaped whitespace, a
 // "file:" URI without "//", or a file URI that does not parse, names a host other than
-// "localhost", carries user info, a port, a query, a fragment or a NUL, decodes to an empty
+// "localhost" (ASCII only), carries user info, a port, a query, a fragment, a NUL or an escaped
+// "%" ("%25", which a second decoding reads as another escape), decodes to an empty
 // path or one with surrounding whitespace, or names a drive without a separator ("C:x" is
-// relative to that drive's working directory). Callers must not allow or verify such a
-// target locally.
+// relative to that drive's working directory). A plain target is rejected likewise when it
+// names a drive without a separator or starts with "~" (home expansion is the caller's).
+// Callers must not allow or verify such a target locally.
 func LocalTargetPaths(target string) ([]string, bool) {
 	if target != strings.TrimSpace(target) {
 		return nil, false
@@ -132,6 +136,11 @@ func LocalTargetPaths(target string) ([]string, bool) {
 		if strings.HasPrefix(strings.ToLower(target), "file:") {
 			return nil, false
 		}
+		// "C:x" is relative to that drive's working directory, and "~name" to another user's
+		// home: neither is the name the resolver would check.
+		if isDriveRelative(target) || strings.HasPrefix(target, "~") {
+			return nil, false
+		}
 		return []string{target}, true
 	}
 	decoded, literal, ok := parseFileURI(target)
@@ -144,6 +153,39 @@ func LocalTargetPaths(target string) ([]string, bool) {
 	return []string{decoded}, true
 }
 
+// TargetPaths returns the local paths to check for one of call's targets, as LocalTargetPaths
+// does, with stricter rules for an MCP call. Its server reads a target however it chooses, so
+// the target is verifiable only as a plain single-line path whose meaning does not depend on
+// the server: no control characters, no URL (a web or custom URI kept as a target may also
+// name a local path), and no UNC, device or NT namespace prefix.
+func TargetPaths(call *harness.NormalizedToolCall, target string) ([]string, bool) {
+	paths, ok := LocalTargetPaths(target)
+	if ok && call != nil && call.MCP != nil {
+		if !mcpTargetVerifiable(target) {
+			return nil, false
+		}
+		for _, path := range paths {
+			if !mcpTargetVerifiable(path) {
+				return nil, false
+			}
+		}
+	}
+	return paths, ok
+}
+
+func mcpTargetVerifiable(target string) bool {
+	if strings.ContainsFunc(target, unicode.IsControl) || isURL(target) || strings.HasPrefix(target, `\`) {
+		return false
+	}
+	slashed := normalizePathSeparators(target)
+	return !strings.HasPrefix(slashed, "//") && !strings.HasPrefix(slashed, "/??/")
+}
+
+// isDriveRelative reports whether p names a Windows drive without a separator after it.
+func isDriveRelative(p string) bool {
+	return len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] != '/' && p[2] != '\\')
+}
+
 // parseFileURI parses a file:// URI into its percent-decoded path and its escaped spelling.
 // A Windows drive path ("file:///C:/x") loses the slash before the drive letter.
 func parseFileURI(raw string) (decoded, literal string, ok bool) {
@@ -152,8 +194,14 @@ func parseFileURI(raw string) (decoded, literal string, ok bool) {
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", "", false
 	}
-	if host := u.Host; host != "" && !strings.EqualFold(host, "localhost") {
-		return "", "", false // a remote host, a port, or a drive letter in the host position
+	if host := u.Host; host != "" && !isASCIILocalhost(host) {
+		// A remote host, a port, a drive letter in the host position, or a name that only
+		// folds to "localhost" outside ASCII.
+		return "", "", false
+	}
+	if strings.Contains(strings.ToLower(u.EscapedPath()), "%25") {
+		// An escaped "%": a consumer that decodes again opens another name.
+		return "", "", false
 	}
 	decoded, okDecoded := dropDriveSlash(u.Path)
 	literal, okLiteral := dropDriveSlash(u.EscapedPath())
@@ -162,6 +210,24 @@ func parseFileURI(raw string) (decoded, literal string, ok bool) {
 		return "", "", false
 	}
 	return decoded, literal, true
+}
+
+// isASCIILocalhost reports whether host is "localhost" in any ASCII letter case.
+func isASCIILocalhost(host string) bool {
+	const want = "localhost"
+	if len(host) != len(want) {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // dropDriveSlash turns "/C:/x" into "C:/x". ok is false for a drive with no separator after it
@@ -182,7 +248,7 @@ func hasUnverifiableTarget(call *harness.NormalizedToolCall) bool {
 		return false
 	}
 	for _, target := range call.Targets() {
-		if _, ok := LocalTargetPaths(target); !ok {
+		if _, ok := TargetPaths(call, target); !ok {
 			return true
 		}
 	}

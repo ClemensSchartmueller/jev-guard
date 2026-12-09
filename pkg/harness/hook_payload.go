@@ -209,6 +209,7 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 			hookDestination{"session_id", &payload.SessionID},
 			hookDestination{"turn_id", &payload.TurnID},
 			hookDestination{"hook_event_name", &payload.HookEvent},
+			hookDestination{"mcp_server", &payload.MCPServer},
 		)
 		if err != nil {
 			return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
