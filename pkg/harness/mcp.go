@@ -45,13 +45,21 @@ type MCPCall struct {
 	HasCommandKey bool
 	// PatternArguments holds every string below a file-name pattern key (see
 	// IsPatternArgKey), at any depth.
-	PatternArguments []string
+	PatternArguments []MCPPatternArgument
 	// ArgumentsNotObject means the harness envelope's server arguments are missing or are not
 	// an object (Antigravity call_mcp_tool).
 	ArgumentsNotObject bool
 	// ArgumentLookupsSkipped means a local-name probe was skipped because the name was too
 	// long to exist.
 	ArgumentLookupsSkipped bool
+}
+
+// MCPPatternArgument is a string read below a file-name pattern key. Regex means the nearest
+// pattern key is "pattern" or "patterns" (or ends in that word), which servers often read as a
+// regular expression rather than a glob.
+type MCPPatternArgument struct {
+	Text  string
+	Regex bool
 }
 
 // MCPMetadata is the MCP block reported outside the gate: in the TypeSafe request state and

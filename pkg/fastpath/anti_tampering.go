@@ -59,7 +59,8 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 
 	reason := ""
 	overLimit := ""
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
+	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
+	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -72,10 +73,14 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 		if IsTamperingDenial(self) {
 			return self
 		}
-		if hook := e.checkHookConfigChanges(call); hook != nil {
+		if patternLimit != "" {
+			// The other checks still deny; a pattern that could not be checked holds the call.
+			overLimit = patternLimit
+		} else if hook := e.checkHookConfigChanges(call); hook != nil {
 			return hook
+		} else {
+			return self
 		}
-		return self
 	}
 
 	if overLimit != "" {
@@ -712,8 +717,8 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 
 // hasJevguardArg checks every path-like argument, not just the one chosen as
 // TargetPath, so a second path (such as "source" next to "dest") cannot slip through.
-// File-name patterns are checked with patternTargetsJevguard, because a glob need not
-// name the file exactly.
+// A built-in tool's file-name patterns are checked with patternTargetsJevguard, because a
+// glob need not name the file exactly; an MCP call's with mcpPatternsTargetJevguard.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	args := toolArguments(call)
 	for _, key := range harness.PathArgKeys {
@@ -724,12 +729,8 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 		}
 	}
 	if call.MCP != nil {
-		// An MCP server may read a pattern under any pattern-like key, at any depth.
-		for _, value := range call.MCP.PatternArguments {
-			if patternTargetsJevguard(value) {
-				return true
-			}
-		}
+		// MCP pattern arguments are checked at any depth (see mcpPatternsTargetJevguard).
+		return false
 	}
 	tool := strings.ToLower(strings.TrimSpace(call.ToolName))
 	for key, raw := range args {
@@ -742,6 +743,75 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 			if patternTargetsJevguard(value) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// mcpPatternsTargetJevguard checks every string an MCP server may read as a file-name pattern,
+// under any pattern-like key at any depth (see patternCheck). A pattern too large to check is
+// reported in limit rather than denied, as in a command (see shellPatternTargetsJevguard): a
+// pattern key often holds a regular expression, not a file filter. In a value that may be a
+// regular expression, numeric quantifiers such as {1,3} are not read as brace alternatives.
+func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+	if call.MCP == nil {
+		return false, ""
+	}
+	for _, pattern := range call.MCP.PatternArguments {
+		text := pattern.Text
+		if pattern.Regex {
+			text = escapeNumericQuantifiers(text)
+		}
+		targets, ok := patternCheck(text)
+		if targets {
+			return true, ""
+		}
+		if !ok && limit == "" {
+			limit = "a file-name pattern argument is over the limit the check will read"
+		}
+	}
+	return false, limit
+}
+
+// escapeNumericQuantifiers escapes the opening brace of each unescaped group of digits around
+// one comma ({1,3}, {2,}, {,9}), so brace expansion leaves the regular-expression quantifier
+// as written. Digits never spell a protected name, so the pattern singles out no name it
+// would not single out with the group expanded.
+func escapeNumericQuantifiers(pattern string) string {
+	if !strings.ContainsRune(pattern, '{') {
+		return pattern
+	}
+	var out strings.Builder
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == '\\' && i+1 < len(pattern) {
+			out.WriteString(pattern[i : i+2])
+			i++
+			continue
+		}
+		if c == '{' && isNumericQuantifier(pattern[i+1:]) {
+			out.WriteByte('\\')
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
+// isNumericQuantifier reports whether rest (the text after a "{") starts with digits around
+// exactly one comma and a closing "}".
+func isNumericQuantifier(rest string) bool {
+	commas := 0
+	for i := 0; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case c >= '0' && c <= '9':
+		case c == ',':
+			if commas++; commas > 1 {
+				return false
+			}
+		case c == '}':
+			return commas == 1
+		default:
+			return false
 		}
 	}
 	return false

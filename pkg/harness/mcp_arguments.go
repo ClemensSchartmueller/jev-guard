@@ -15,7 +15,7 @@ import (
 type mcpArgumentScan struct {
 	Forms          []string
 	Commands       []interface{}
-	Patterns       []string
+	Patterns       []MCPPatternArgument
 	CommandKey     bool
 	Strings        []MCPArgumentString
 	Targets        []string
@@ -167,6 +167,17 @@ func IsPatternArgKey(key string) bool {
 	return len(words) > 0 && patternKeyWords[words[len(words)-1]]
 }
 
+// isRegexPatternKey reports whether a pattern key may hold a regular expression rather than
+// a glob: "pattern" or "patterns", as the whole key or its last word ("searchPattern").
+func isRegexPatternKey(key string) bool {
+	words := keyWords(key)
+	if len(words) == 0 {
+		return false
+	}
+	last := words[len(words)-1]
+	return last == "pattern" || last == "patterns"
+}
+
 // maxMCPCommandCombinations bounds the argument lists joined from a command-like key and a
 // sibling argument list (see commandWithArgs). A call over it is marked ArgumentsUnverified.
 const maxMCPCommandCombinations = 256
@@ -202,6 +213,8 @@ type mcpArgumentString struct {
 	forms   []string
 	pathKey bool
 	dirKey  bool
+	// regex: read under a pattern key that may hold a regular expression.
+	regex bool
 }
 
 // MCPArgumentString is one argument key or leaf value as the walk read it, with the context
@@ -223,10 +236,11 @@ type MCPArgumentString struct {
 //
 // inCommand means a key further up was command-like: every string below it is a command a
 // server may run and every list of strings an argument list. inPattern means a key further
-// up holds file-name patterns.
+// up holds file-name patterns, and inRegex that the nearest such key may hold a regular
+// expression (see isRegexPatternKey).
 type mcpKeyContext struct {
 	pathKey, dirKey, urlKey, envelope, inPath bool
-	inCommand, inPattern                      bool
+	inCommand, inPattern, inRegex             bool
 }
 
 func (ctx mcpKeyContext) pathLike() bool {
@@ -255,11 +269,11 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 			scan.Commands = append(scan.Commands, value)
 		}
 		if ctx.inPattern {
-			scan.Patterns = append(scan.Patterns, value)
+			scan.Patterns = append(scan.Patterns, MCPPatternArgument{Text: value, Regex: ctx.inRegex})
 		}
 		forms, complete := mcpStringForms(value, &formBudget)
 		scan.Unverified = scan.Unverified || !complete
-		values = append(values, mcpArgumentString{forms, ctx.pathKey, ctx.dirKey})
+		values = append(values, mcpArgumentString{forms, ctx.pathKey, ctx.dirKey, ctx.inRegex})
 	}
 	// A branch nested too deep is skipped, but its siblings are still read.
 	nodes := 0
@@ -322,14 +336,19 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				envelopeKey = envelopeKey && depth == 0
 				record(key, mcpKeyContext{
 					pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey, inPath: ctx.inPath,
-					inCommand: ctx.inCommand, inPattern: ctx.inPattern,
+					inCommand: ctx.inCommand, inPattern: ctx.inPattern, inRegex: ctx.inRegex,
 				})
 				commandKey := IsCommandArgKey(key)
 				scan.CommandKey = scan.CommandKey || commandKey
+				patternKey := IsPatternArgKey(key)
+				regex := ctx.inRegex
+				if patternKey {
+					regex = isRegexPatternKey(key)
+				}
 				walk(v[key], mcpKeyContext{
 					pathKey: isPathLikeKey(key), dirKey: isDirKey(key), urlKey: isURLKey(key),
 					envelope: envelopeKey && envelopeValue, inPath: ctx.pathLike(),
-					inCommand: ctx.inCommand || commandKey, inPattern: ctx.inPattern || IsPatternArgKey(key),
+					inCommand: ctx.inCommand || commandKey, inPattern: ctx.inPattern || patternKey, inRegex: regex,
 				}, depth+1)
 			}
 		default:
@@ -401,7 +420,7 @@ func (scan *mcpArgumentScan) collectFormsAndTargets(values []mcpArgumentString, 
 				seenForms[form] = true
 				scan.Forms = append(scan.Forms, form)
 			}
-			if !mcpPathTarget(form, item.pathKey, localEntry, lookups) {
+			if !mcpPathTarget(form, item.pathKey, item.regex, localEntry, lookups) {
 				continue
 			}
 			// Preserve ambiguity for a positive path candidate. A single padded word
@@ -641,7 +660,7 @@ func isMCPFileURI(form string) bool {
 	return len(form) >= len("file:") && strings.EqualFold(form[:len("file:")], "file:")
 }
 
-func mcpPathTarget(form string, pathKey, localEntry bool, lookups *mcpArgumentLookups) bool {
+func mcpPathTarget(form string, pathKey, regex, localEntry bool, lookups *mcpArgumentLookups) bool {
 	if form == "" {
 		return false
 	}
@@ -657,7 +676,8 @@ func mcpPathTarget(form string, pathKey, localEntry bool, lookups *mcpArgumentLo
 	if strings.ContainsFunc(form, unicode.IsControl) || form != strings.TrimSpace(form) {
 		return localEntry
 	}
-	if hasDotDotSegment(form) || strings.HasPrefix(form, "./") || strings.HasPrefix(form, `\`) ||
+	// A regular expression often starts with an escape (\.go$), which is not a rooted path.
+	if hasDotDotSegment(form) || strings.HasPrefix(form, "./") || strings.HasPrefix(form, `\`) && !regex ||
 		hasDrivePrefix(form) && (len(form) == 2 || !unicode.IsSpace(rune(form[2]))) {
 		return true
 	}
