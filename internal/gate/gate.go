@@ -524,19 +524,6 @@ var singleTargetFileTools = map[string]string{
 	"write_file": "Path", "edit_file": "Path",
 }
 
-// executionSensitiveDirs are in-workspace directories whose contents execute
-// code or configure agents/hooks; writes there are never locally verified.
-var executionSensitiveDirs = map[string]bool{
-	".git": true, ".github": true, ".husky": true, ".devcontainer": true,
-	".claude": true, ".codex": true, ".cursor": true, ".gemini": true, ".agent": true,
-	".agents": true, ".windsurf": true, ".vscode": true, ".idea": true, ".jevguard": true,
-}
-
-// executionSensitiveFiles are basenames of agent instruction/config files.
-var executionSensitiveFiles = map[string]bool{
-	"claude.md": true, "agents.md": true, "gemini.md": true, ".mcp.json": true, ".envrc": true,
-}
-
 // isExecutionSensitivePath reports whether target lies in a directory or file
 // that runs code or configures the agent. Matching is case-insensitive and
 // accepts both slash styles.
@@ -544,10 +531,10 @@ func isExecutionSensitivePath(target string) bool {
 	segments := strings.Split(strings.ReplaceAll(target, "\\", "/"), "/")
 	for i, seg := range segments {
 		seg = strings.ToLower(strings.TrimSpace(seg))
-		if executionSensitiveDirs[seg] {
+		if fastpath.ExecutionSensitiveDirs[seg] {
 			return true
 		}
-		if i == len(segments)-1 && executionSensitiveFiles[seg] {
+		if i == len(segments)-1 && fastpath.ExecutionSensitiveFiles[seg] {
 			return true
 		}
 	}

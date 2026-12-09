@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,11 +13,12 @@ import (
 
 // mcpArgumentScan is the result of walking every argument of an MCP call.
 type mcpArgumentScan struct {
-	Forms        []string
-	Targets      []string
-	Dirs         []string
-	Unverified   bool
-	allowBlocker string
+	Forms          []string
+	Strings        []MCPArgumentString
+	Targets        []string
+	Dirs           []string
+	Unverified     bool
+	LookupsSkipped bool
 }
 
 // pathArgKeySet holds PathArgKeys and CwdArgKeys, lower-cased.
@@ -104,6 +104,14 @@ func isDirKey(key string) bool {
 	return dirKeyWords[last] || last == "path" && len(words) > 1 && dirPathKeyWords[words[0]]
 }
 
+// urlKeyWords are the last words of keys that name a URL or URI.
+var urlKeyWords = wordSet("url", "urls", "uri", "uris")
+
+func isURLKey(key string) bool {
+	words := keyWords(key)
+	return len(words) > 0 && urlKeyWords[words[len(words)-1]]
+}
+
 func isPathLikeKey(key string) bool {
 	if pathArgKeySet[strings.ToLower(key)] || isDirKey(key) {
 		return true
@@ -117,7 +125,25 @@ type mcpArgumentString struct {
 	forms   []string
 	pathKey bool
 	dirKey  bool
-	isValue bool
+}
+
+// MCPArgumentString is one argument key or leaf value as the walk read it, with the context
+// of the key it was read under. A number, boolean or null is recorded with empty Text only
+// under a path-like key.
+type MCPArgumentString struct {
+	Text string
+	// PathKey: read under a path-like or directory-like key.
+	PathKey bool
+	// URLKey: that key names a URL or URI ("url", "resource_uri").
+	URLKey bool
+	// Envelope: a field of an Antigravity envelope that the harness verified (ServerName,
+	// ToolName and the Arguments key), not an argument the server receives.
+	Envelope bool
+}
+
+// mcpKeyContext is what the key above a value says about it.
+type mcpKeyContext struct {
+	pathKey, dirKey, urlKey, envelope bool
 }
 
 // These bounds also cover the work that happens after the recursive walk.
@@ -129,14 +155,17 @@ const (
 )
 
 // scanMCPArguments normalizes keys and values once before identifying bases and targets.
-func scanMCPArguments(args map[string]interface{}, bases []string) mcpArgumentScan {
+// envelope names top-level keys of a verified harness envelope; true marks a key whose
+// value is an envelope field too.
+func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[string]bool) mcpArgumentScan {
 	var scan mcpArgumentScan
 	var values []mcpArgumentString
 	formBudget := maxMCPArgumentForms
-	record := func(value string, pathKey, dirKey, isValue bool) {
+	record := func(value string, ctx mcpKeyContext) {
+		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathKey || ctx.dirKey, URLKey: ctx.urlKey, Envelope: ctx.envelope})
 		forms, complete := mcpStringForms(value, &formBudget)
 		scan.Unverified = scan.Unverified || !complete
-		values = append(values, mcpArgumentString{forms, pathKey, dirKey, isValue})
+		values = append(values, mcpArgumentString{forms, ctx.pathKey, ctx.dirKey})
 	}
 	// A branch nested too deep is skipped, but its siblings are still read.
 	nodes := 0
@@ -148,8 +177,8 @@ func scanMCPArguments(args map[string]interface{}, bases []string) mcpArgumentSc
 		}
 		return !full
 	}
-	var walk func(value interface{}, pathKey, dirKey bool, depth int)
-	walk = func(value interface{}, pathKey, dirKey bool, depth int) {
+	var walk func(value interface{}, ctx mcpKeyContext, depth int)
+	walk = func(value interface{}, ctx mcpKeyContext, depth int) {
 		if full || !count() {
 			return
 		}
@@ -159,13 +188,13 @@ func scanMCPArguments(args map[string]interface{}, bases []string) mcpArgumentSc
 		}
 		switch v := value.(type) {
 		case string:
-			record(v, pathKey, dirKey, true)
+			record(v, ctx)
 		case []interface{}:
 			for _, item := range v {
 				if full {
 					return
 				}
-				walk(item, pathKey, dirKey, depth+1)
+				walk(item, ctx, depth+1)
 			}
 		case map[string]interface{}:
 			if len(v) > maxMCPArgumentNodes {
@@ -176,17 +205,27 @@ func scanMCPArguments(args map[string]interface{}, bases []string) mcpArgumentSc
 				if full || !count() {
 					return
 				}
-				record(key, pathKey, false, false)
-				walk(v[key], isPathLikeKey(key), isDirKey(key), depth+1)
+				envelopeValue, envelopeKey := envelope[key]
+				envelopeKey = envelopeKey && depth == 0
+				record(key, mcpKeyContext{pathKey: ctx.pathKey || ctx.dirKey, urlKey: ctx.urlKey, envelope: envelopeKey})
+				walk(v[key], mcpKeyContext{
+					pathKey: isPathLikeKey(key), dirKey: isDirKey(key), urlKey: isURLKey(key),
+					envelope: envelopeKey && envelopeValue,
+				}, depth+1)
+			}
+		default:
+			if ctx.pathKey || ctx.dirKey {
+				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true, URLKey: ctx.urlKey})
 			}
 		}
 	}
-	walk(args, false, false, 0)
+	walk(args, mcpKeyContext{}, 0)
 
 	lookups := mcpArgumentLookups{entries: map[string]bool{}, directories: map[string]bool{}}
 	dirs := scan.argumentDirs(values, bases, &lookups)
 	scan.collectFormsAndTargets(values, dirs, &lookups)
 	scan.Unverified = scan.Unverified || lookups.exhausted
+	scan.LookupsSkipped = lookups.skipped
 	return scan
 }
 
@@ -211,9 +250,6 @@ func (scan *mcpArgumentScan) collectFormsAndTargets(values []mcpArgumentString, 
 			if !seenForms[form] {
 				seenForms[form] = true
 				scan.Forms = append(scan.Forms, form)
-				if scan.allowBlocker == "" {
-					scan.allowBlocker = mcpFormAllowBlocker(form, localEntry)
-				}
 			}
 			if !mcpPathTarget(form, item.pathKey, localEntry, lookups) {
 				continue
@@ -274,11 +310,8 @@ func (scan *mcpArgumentScan) argumentDirs(values []mcpArgumentString, bases []st
 		}
 	}
 
-	// Collect absolute directory values before resolving relative ones.
+	// Collect absolute directory names, keys included, before resolving relative ones.
 	for _, item := range values {
-		if !item.isValue {
-			continue
-		}
 		for _, form := range item.forms {
 			if possibleMCPDirectory(form) && filepath.IsAbs(form) && lookups.isDirectory(form) {
 				add(form)
@@ -287,9 +320,6 @@ func (scan *mcpArgumentScan) argumentDirs(values []mcpArgumentString, bases []st
 	}
 	searchDirs := dirs[:len(dirs):len(dirs)]
 	for _, item := range values {
-		if !item.isValue {
-			continue
-		}
 		for _, form := range item.forms {
 			if !possibleMCPDirectory(form) || filepath.IsAbs(form) || form == "." {
 				continue
@@ -488,14 +518,18 @@ func isPlainName(value string) bool {
 		!strings.ContainsFunc(value, unicode.IsControl)
 }
 
+// mcpArgumentLookups bounds the filesystem probes of one scan. exhausted means the probe
+// budget ran out, which leaves the scan incomplete. skipped means a name was too long to
+// probe: no file system holds such a name, but allow eligibility still fails closed.
 type mcpArgumentLookups struct {
 	entries, directories map[string]bool
 	probes               int
-	exhausted            bool
+	exhausted, skipped   bool
 }
 
 func (l *mcpArgumentLookups) room(name string) bool {
 	if len(name) > maxLookupBytes {
+		l.skipped = true
 		return false
 	}
 	if l.probes >= maxMCPArgumentProbes {
@@ -533,7 +567,11 @@ func (l *mcpArgumentLookups) isDirectory(name string) bool {
 
 func (l *mcpArgumentLookups) firstSegmentExists(form string, dirs []string) bool {
 	first, _, _ := strings.Cut(form, "/")
-	if first == "" || len(first) > maxLookupBytes || strings.ContainsRune(first, 0) || filepath.IsAbs(first) ||
+	if len(first) > maxLookupBytes {
+		l.skipped = true
+		return false
+	}
+	if first == "" || strings.ContainsRune(first, 0) || filepath.IsAbs(first) ||
 		filepath.VolumeName(first) != "" && !networkURL.MatchString(form) {
 		return false
 	}
@@ -561,51 +599,6 @@ func hasDrivePrefix(value string) bool {
 	return len(value) >= 2 && isASCIILetter(value[0]) && value[1] == ':'
 }
 
-// ArgumentAllowBlocker returns the structural reason the normalized arguments are
-// ineligible for a user allow rule. The gate must also check identity, scan completion,
-// and the applicable protected names.
-func (m *MCPCall) ArgumentAllowBlocker() string {
-	if !m.argumentsScanned {
-		return "MCP arguments have not been scanned"
-	}
-	return m.argumentAllowBlocker
-}
-
-var mcpDriveForm = regexp.MustCompile(`(^|[^a-zA-Z0-9_])[a-zA-Z]:`)
-
-func mcpFormAllowBlocker(form string, localEntry bool) string {
-	switch {
-	case strings.ContainsFunc(form, unicode.IsControl):
-		return "an MCP argument contains a control character"
-	case strings.ContainsAny(form, `\~`) || strings.Contains(form, ".."):
-		return "an MCP argument contains path syntax"
-	case localEntry:
-		return "an MCP argument starts with an existing local name"
-	case strings.Contains(strings.ToLower(form), "file:"):
-		return "an MCP argument contains a file URI"
-	case strings.Contains(form, "://"):
-		if !isMCPAllowURL(form) {
-			return "an MCP argument contains a URL outside the allowed shape"
-		}
-	case strings.ContainsRune(form, '%') || strings.HasPrefix(form, "/") || mcpDriveForm.MatchString(form):
-		return "an MCP argument contains path syntax"
-	}
-	return ""
-}
-
-func isMCPAllowURL(form string) bool {
-	lower := strings.ToLower(form)
-	if strings.ContainsFunc(form, unicode.IsSpace) || strings.Contains(lower, "%2e") || strings.Contains(lower, "%25") {
-		return false
-	}
-	if _, err := url.PathUnescape(form); err != nil {
-		return false
-	}
-	u, err := url.Parse(form)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		u.Hostname() != "" && u.User == nil && strings.HasPrefix(u.Path, "/")
-}
-
 func isASCIILetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
@@ -628,14 +621,26 @@ func (c *NormalizedToolCall) applyMCP(mcp *MCPCall) {
 	}
 	c.MCP = mcp
 	c.Command, c.ConflictingCommands = "", false
-	scan := scanMCPArguments(c.RawArgs, c.mcpBaseDirs())
+	scan := scanMCPArguments(c.RawArgs, c.mcpBaseDirs(), mcp.envelopeFields())
 	mcp.ArgumentsUnverified, mcp.ArgumentForms, mcp.ArgumentDirs = scan.Unverified, scan.Forms, scan.Dirs
-	mcp.argumentAllowBlocker = scan.allowBlocker
-	mcp.argumentsScanned = true
+	mcp.ArgumentStrings, mcp.ArgumentLookupsSkipped = scan.Strings, scan.LookupsSkipped
 	c.TargetPath, c.AdditionalTargets = "", nil
 	if len(scan.Targets) > 0 {
 		c.TargetPath, c.AdditionalTargets = scan.Targets[0], scan.Targets[1:]
 	}
+}
+
+// envelopeFields names the top-level fields of a verified Antigravity envelope: the server
+// and tool names, and the key that holds the server's arguments (its value is an argument).
+func (m *MCPCall) envelopeFields() map[string]bool {
+	if m.Client != HarnessAntigravity || !m.IdentityVerified {
+		return nil
+	}
+	fields := map[string]bool{"ServerName": true}
+	if m.RawToolName == "call_mcp_tool" {
+		fields["ToolName"], fields["Arguments"] = true, false
+	}
+	return fields
 }
 
 // mcpBaseDirs returns the directories an MCP server may resolve a relative argument against:

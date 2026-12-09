@@ -32,9 +32,11 @@ type MCPCall struct {
 	ArgumentForms []string
 	// ArgumentDirs are additional bases named by the arguments.
 	ArgumentDirs []string
-
-	argumentAllowBlocker string
-	argumentsScanned     bool
+	// ArgumentStrings holds every key and leaf value as written, with its key context.
+	ArgumentStrings []MCPArgumentString
+	// ArgumentLookupsSkipped means a local-name probe was skipped because the name was too
+	// long to exist.
+	ArgumentLookupsSkipped bool
 }
 
 // MCPMetadata is the MCP block reported outside the gate: in the TypeSafe request state and

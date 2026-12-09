@@ -3,6 +3,7 @@ package fastpath
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -325,13 +326,31 @@ func (f *Filter) checkSensitiveMCPStrings(call *harness.NormalizedToolCall) stri
 		if reason := f.lexicalSensitiveReason(form); reason != "" {
 			return reason
 		}
+		if u, ok := webURL(form); ok && isRepoGitConfigPath(strings.ToLower(u.Path)) {
+			return repoGitConfigReason
+		}
 		for _, dir := range dirs {
 			if isRepoGitConfigCandidate(form, dir) {
 				return repoGitConfigReason
 			}
 		}
 	}
+	for _, dir := range dirs {
+		if reason := f.xdgConfigReason(call.MCP.ArgumentForms, dir); reason != "" {
+			return reason
+		}
+	}
 	return ""
+}
+
+// webURL parses an http or https URL.
+func webURL(value string) (*url.URL, bool) {
+	lower := strings.ToLower(value)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return nil, false
+	}
+	u, err := url.Parse(value)
+	return u, err == nil
 }
 
 // lexicalSensitiveReason matches one string against the sensitive patterns as written.
@@ -592,6 +611,12 @@ func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall, argume
 			candidates = append(candidates, arg[idx+1:])
 		}
 	}
+	return f.xdgConfigReason(candidates, call.Cwd)
+}
+
+// xdgConfigReason matches each candidate, resolved from cwd when relative, against the
+// absolute sensitive patterns such as Git's XDG config files.
+func (f *Filter) xdgConfigReason(candidates []string, cwd string) string {
 	for _, pattern := range f.sensitiveFiles {
 		normalized := pattern.normalized
 		if !isAbsoluteConfigDir(normalized) {
@@ -606,10 +631,10 @@ func (f *Filter) checkResolvedXDGConfig(call *harness.NormalizedToolCall, argume
 			}
 			candidate = strings.ToLower(normalizePathSeparators(candidate))
 			if !isAbsoluteConfigDir(candidate) {
-				if call.Cwd == "" {
+				if cwd == "" {
 					continue
 				}
-				candidate = path.Join(strings.ToLower(normalizePathSeparators(call.Cwd)), candidate)
+				candidate = path.Join(strings.ToLower(normalizePathSeparators(cwd)), candidate)
 			}
 			if path.Clean(candidate) == path.Clean(normalized) {
 				return "Access to sensitive file or credential pattern: " + pattern.original

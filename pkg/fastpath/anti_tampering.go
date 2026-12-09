@@ -150,8 +150,13 @@ func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCal
 	if check(call.Command) {
 		return true, ""
 	}
+	// An Antigravity MCP envelope carries the server's arguments one level down.
+	commandArgs := call.RawArgs
+	if call.MCP != nil {
+		commandArgs = call.MCP.Arguments
+	}
 	for _, key := range commandArgKeys {
-		raw := call.RawArgs[key]
+		raw := commandArgs[key]
 		if value, ok := raw.(string); ok {
 			if check(value) {
 				return true, ""

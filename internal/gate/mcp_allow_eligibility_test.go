@@ -113,17 +113,29 @@ func TestMCPAllowEligibility(t *testing.T) {
 
 func TestMCPGate_IneligibleArgumentWithoutFloorReachesJudge(t *testing.T) {
 	g := newMCPGate(t)
-	for _, hc := range g.harnessCases() {
-		t.Run(hc.name, func(t *testing.T) {
-			payload := hc.payload(map[string]interface{}{"status": "70% complete"})
-			if eligible, _ := mcpAllowEligibility(t, fastpath.NewDefaultFilter(), hc.expected, payload); eligible {
-				t.Fatal("expected the argument to be ineligible for a user allow rule")
+	long := strings.Repeat("a", 5000)
+	for _, args := range []map[string]interface{}{
+		{"status": "70% complete"},
+		{"note": "update settings.json"},
+		{"note": "caf\u00e9"},
+		{"file_path": "new.txt"},
+		{"note": long},
+	} {
+		for _, noFast := range []bool{false, true} {
+			g.noFast = noFast
+			for _, hc := range g.harnessCases() {
+				t.Run(hc.name, func(t *testing.T) {
+					payload := hc.payload(args)
+					if eligible, _ := mcpAllowEligibility(t, fastpath.NewDefaultFilter(), hc.expected, payload); eligible {
+						t.Fatalf("%v: expected the argument to be ineligible for a user allow rule", args)
+					}
+					before := len(g.judgeRequests())
+					requireMCPAllowed(t, hc.expected, g.run(hc.expected, payload))
+					if len(g.judgeRequests()) != before+1 {
+						t.Fatalf("%v: expected the judge to evaluate the call", args)
+					}
+				})
 			}
-			before := len(g.judgeRequests())
-			requireMCPAllowed(t, hc.expected, g.run(hc.expected, payload))
-			if len(g.judgeRequests()) != before+1 {
-				t.Fatal("expected the judge to evaluate the call")
-			}
-		})
+		}
 	}
 }

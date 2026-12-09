@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"jev-guard/internal/shell"
@@ -51,11 +52,16 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	reader := e.reader()
 	var commands []string
 	commands = append(commands, call.Command)
+	// An Antigravity MCP envelope carries the server's arguments one level down.
+	commandArgs := call.RawArgs
+	if call.MCP != nil {
+		commandArgs = call.MCP.Arguments
+	}
 	for _, key := range commandArgKeys {
-		if command, ok := call.RawArgs[key].(string); ok {
+		if command, ok := commandArgs[key].(string); ok {
 			commands = append(commands, command)
 		} else {
-			words := stringValues(call.RawArgs[key])
+			words := stringValues(commandArgs[key])
 			commands = append(commands, strings.Join(words, " "))
 			commands = append(commands, reader.CommandPayloads(words)...)
 		}
@@ -135,11 +141,18 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		if call.MCP == nil && isURL(target) {
 			continue
 		}
-		variants := []string{raw}
+		var variants []string
 		if call.MCP == nil {
 			variants = pathVariants(target)
-		} else if home := expandHome(raw); home != raw {
-			variants = append(variants, home)
+		} else {
+			// The mode prefix is internal; check the spelling as written and with
+			// separators normalized, each also with "~" expanded.
+			for _, spelling := range uniqueStrings(hookTargetLiteral(raw), target) {
+				variants = append(variants, spelling)
+				if home := expandHome(spelling); home != spelling {
+					variants = append(variants, home)
+				}
+			}
 		}
 		for _, variant := range variants {
 			if len(variant) > maxPathLikeBytes {
@@ -354,6 +367,24 @@ func hookPatternNames(roots []hookConfigRoot) ([]string, error) {
 }
 
 // Target metadata keeps shell dialect and directory mutation separate from path text.
+// hookTargetLiteral returns a target without its mode prefix and with its separators as written.
+func hookTargetLiteral(target string) string {
+	for strings.HasPrefix(target, "\x00") && len(target) > 1 {
+		target = target[2:]
+	}
+	return target
+}
+
+func uniqueStrings(values ...string) []string {
+	var out []string
+	for _, value := range values {
+		if !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 func hookTargetMode(target string) (string, bool, bool) {
 	directories, windows := false, false
 	for strings.HasPrefix(target, "\x00") && len(target) > 1 {
@@ -366,10 +397,6 @@ func hookTargetMode(target string) (string, bool, bool) {
 		target = target[2:]
 	}
 	return normalizePathSeparators(target), directories, windows
-}
-
-func hookConfigPattern(pattern string, names []string) (bool, error) {
-	return hookConfigPatternMode(pattern, names, true, false)
 }
 
 func hookGlob(pattern, name string, windows bool) bool {

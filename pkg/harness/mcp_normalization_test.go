@@ -34,8 +34,8 @@ func requireMCP(t *testing.T, call *NormalizedToolCall, want MCPCall) {
 	got := *call.MCP
 	got.ArgumentForms = nil
 	got.ArgumentDirs = nil
-	got.argumentAllowBlocker = ""
-	got.argumentsScanned = false
+	got.ArgumentStrings = nil
+	got.ArgumentLookupsSkipped = false
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: MCP = %+v, want %+v", call.ToolName, got, want)
 	}
@@ -257,7 +257,7 @@ func TestMCPArgumentWalkStopsAtNodeLimit(t *testing.T) {
 		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			scan := scanMCPArguments(map[string]interface{}{"a": value}, []string{t.TempDir()})
+			scan := scanMCPArguments(map[string]interface{}{"a": value}, []string{t.TempDir()}, nil)
 			if !scan.Unverified {
 				t.Fatal("arguments over the node limit not marked unverified")
 			}
