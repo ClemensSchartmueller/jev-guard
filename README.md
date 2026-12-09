@@ -126,6 +126,16 @@ Your stated intent comes from your latest prompt: through hooks in Claude Code a
 
 In Claude Code and Antigravity, post-tool hooks also mark the session as tainted after a web fetch, a web search or an MCP tool returns content or an error, because that content can carry injected instructions. The default `taint_mode: "audit"` only logs the decisions that would be tightened. `"enforce"` turns egress, sensitive-file access, writes to agent configuration and intent-only allows into `ASK` until the reply ends. No tool output is sent anywhere.
 
+### Multi-agent interception
+
+`jev-guard init` hooks the shell, file and web tools listed in [Supported tools](docs/security-model.md#supported-tools) and the MCP tool calls of each agent: `mcp__*` tools in Claude Code and Codex, and `call_mcp_tool`, `mcp_*`, `list_resources` and `read_resource` in Antigravity. Run it again after upgrading to replace the hook matchers earlier versions installed. Matchers you set yourself are kept. Use `jev-guard doctor` to spot stale or missing hooks. Some paths are outside what hooks see:
+
+- A Claude Code or Codex Code Mode script is not gated as a whole. Each tool call it makes is gated when the installed matcher selects it. Antigravity does not expose a `run_workflow` Python script to hooks.
+- Codex's MCP resource tools and hosted web search are not gated, Codex's computer-use REPL (`cua_repl`) is gated only as the call that submits its code, and Codex runs new or changed hooks only after you approve them in `/hooks`. Codex has no taint hooks.
+- A hook that crashes or times out lets the call run in older Claude Code and Codex releases, and Antigravity documents no blocking guarantee for it.
+
+Details are in [MCP coverage per agent](docs/security-model.md#mcp-coverage-per-agent). An [MCP policy](docs/configuration.md#mcp-policy) in your user config can allow, ask or deny calls per server and tool. Put only MCP servers you trust on `allow`, and keep untrusted ones on `evaluate`.
+
 The full rules, including the list of protected files, tool-output taint, the intent policy matrix, and per-agent behavior, are in [docs/security-model.md](docs/security-model.md).
 
 ## Common tasks

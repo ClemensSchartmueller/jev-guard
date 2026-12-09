@@ -14,15 +14,33 @@ This page describes what `jev-guard` checks, in what order, and why. For a short
 
 ## Supported tools
 
-`jev-guard` detects the payload format of each agent and gates these tools:
+`jev-guard` detects the payload format of each agent and gates the tools listed here, when the installed hook matcher selects them. Tools outside this list, such as Codex's MCP resource tools and its hosted web search, are not gated (see [MCP coverage per agent](#mcp-coverage-per-agent)).
 
 | Agent | Gated tools |
 | :--- | :--- |
-| **Claude Code** | `Bash`, `PowerShell`, `Read`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `WebFetch`, `WebSearch` (plus legacy `View`, `ReadLocalFile`, `LS`) |
-| **Codex CLI** | `Bash`, `exec_command`, `apply_patch`, `view_file`, `read_file`, `list_dir` |
-| **Antigravity** | `run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `view_file`, `list_dir`, `grep_search`, `find_by_name`, `read_resource`, `read_url_content`, and Antigravity CLI `read_file`, `write_file`, `edit_file` |
+| **Claude Code** | `Bash`, `PowerShell`, `Read`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Glob`, `Grep`, `WebFetch`, `WebSearch` (plus legacy `View`, `ReadLocalFile`, `LS`), and MCP tools (`mcp__<server>__<tool>`) |
+| **Codex CLI** | `Bash`, `exec_command`, `apply_patch`, `view_file`, `read_file`, `list_dir`, and MCP tools (`mcp__<server>__<tool>`) |
+| **Antigravity** | `run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `view_file`, `list_dir`, `grep_search`, `find_by_name`, `read_url_content`, `search_web`, Antigravity CLI `read_file`, `write_file`, `edit_file`, and MCP calls (`call_mcp_tool`, `list_resources`, `read_resource`, `mcp_<server>_<tool>`) |
 
-The default `PreToolUse` matchers omit `mcp__*`. To gate selected MCP tools, add their names to the harness’s `PreToolUse` matcher. Calls routed to jev-guard with an `mcp__` prefix count as potential network egress, including tools served locally.
+`jev-guard init` writes these names as one anchored regular expression per harness, such as `^(Bash|…|LS|mcp__.*)$` (see [Manual hook setup](hooks.md)). Claude Code and Codex read a matcher outside their exact-list forms as an unanchored regular expression, so without the anchors `Write` would also match `TodoWrite`. The two clients accept different exact-list characters; see [Manual hook setup](hooks.md) for each rule. MCP calls count as potential network egress, including tools served locally. Re-run `jev-guard init` after upgrading. It replaces the matchers earlier versions installed and keeps matchers you set yourself. `jev-guard doctor` warns while a matcher is from an earlier version or skips tools listed here.
+
+### MCP coverage per agent
+
+jev-guard can only gate what a harness sends to its hooks. These MCP paths are not gated, or not gated in every case:
+
+- **Every agent: hooks that fail open.** A hook that crashes, cannot start or runs past its timeout is not a block everywhere. With the `onFailure: "block"` setting `init` writes, Claude Code blocks in that case from 2.1.295 on and Codex from 0.173.0 on; older releases let the tool run. Antigravity documents no blocking guarantee for a crashed or timed-out hook, and its plugin documentation says it ignores hook errors. See [Manual hook setup](hooks.md) for the timeouts.
+- **Every agent: matcher changes.** A hook only sees the tool names its matcher selects. A matcher written by an earlier `init` skips MCP calls until `init` runs again. `init` keeps a matcher you set yourself, and `doctor` lists the tools it skips.
+- **Claude Code: Code Mode.** Each MCP or built-in tool call a Code Mode script makes goes through Claude Code's normal hook dispatch. It is gated by itself when the installed matcher selects its name. The script itself (`REPL`) fires no `PreToolUse`, so it is not evaluated as a whole. In the configuration tested, a script reached files, processes, the network and MCP servers only through tool calls ([research](research/claude-code-mcp-hooks.md)). Calls a script starts in parallel were not checked for taint ordering.
+- **Claude Code: failed calls.** An MCP error result arrives as `PostToolUseFailure`, not `PostToolUse`. Only setups with the `PostToolUseFailure` hook that `init` now writes taint the session on it; `doctor` warns when it is missing.
+- **Codex: MCP resources.** Codex's resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`) are not in the managed matcher and are not read as MCP calls, so jev-guard does not gate them.
+- **Codex: Code Mode `exec`.** Codex sends no `PreToolUse` for the `exec` script itself. Tool calls the script makes go through Codex's normal tool dispatch and hooks. Each one is gated when the installed matcher selects its name.
+- **Codex: `cua_repl`.** The bundled computer-use server runs code in its own REPL. jev-guard sees the MCP call that submits the code, not the actions that code takes.
+- **Codex: hook trust.** Codex runs a project hook only when the project is trusted, and runs a new or changed hook only after you approve it in `/hooks`. Until then the gate is off. `init` prints a reminder whenever it changes Codex's `hooks.json`; `doctor` reads the settings files only and cannot see the trust state.
+- **Codex: no taint.** Codex has no `PostToolUseFailure` event, and `init` installs no Codex post-tool hook, so MCP and web output never taints a Codex session. Codex's hosted web search also bypasses hooks.
+- **Antigravity: `run_workflow`.** The Python script of a workflow is not exposed to `PreToolUse`, so what it does is not gated.
+- **Antigravity: unverified names.** An eager `mcp_<server>_<tool>` name does not identify the server reliably, so such a call is gated but never eligible for a user `allow` rule.
+
+User MCP policy rules (see [MCP policy](configuration.md#mcp-policy)) apply only to calls that reach the gate. Put only trusted MCP servers on `allow`; keep untrusted or arbitrary servers on `evaluate`, so the judge sees every call.
 
 ### MCP calls
 
@@ -303,7 +321,7 @@ Agent access to the transcript is denied, within its limits (see [Antigravity tr
 
 ## Tool-output taint
 
-Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (matcher `WebFetch|WebSearch|mcp__.*`) and Antigravity's `PostToolUse` hook (matcher `call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web`) mark the session as **tainted** and record which tool did it and when. Failed calls count. An MCP error result (`isError: true`) reaches Claude Code hooks as `PostToolUseFailure` and Antigravity hooks as `PostToolUse` with the error text in `error`. The model receives that text like a result. Taint is based on the tool that produced the output. The hook keeps tool output local and skips the judge.
+Instructions hidden in a fetched web page, a search result or an MCP tool response are the main prompt-injection path for coding agents. Claude Code's `PostToolUse` and `PostToolUseFailure` hooks (matcher `^(WebFetch|WebSearch|mcp__.*)$`) and Antigravity's `PostToolUse` hook (matcher `^(call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web)$`) mark the session as **tainted** and record which tool did it and when. Failed calls count. An MCP error result (`isError: true`) reaches Claude Code hooks as `PostToolUseFailure` and Antigravity hooks as `PostToolUse` with the error text in `error`. The model receives that text like a result. Taint is based on the tool that produced the output. The hook keeps tool output local and skips the judge.
 
 Claude Code normally clears taint when the reply ends via `end-turn` or when it ingests the next prompt. Antigravity carries taint into later replies in the same conversation until it expires or you clear it with `jev-guard clear-intent`. Each taint event refreshes the lifetime set by `intent_ttl_minutes` (default 30 minutes), while a stored prompt still expires on its own schedule. `jev-guard status` shows the taint.
 

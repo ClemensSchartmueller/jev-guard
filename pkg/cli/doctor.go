@@ -139,6 +139,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	report(level, "Model: %s (%s)%s", model, modelPinning(model), detail)
 	report(doctorOK, "Features: fastpath: %t; context awareness: %t", cfg.IsFastpathEnabled(), cfg.IsContextAwarenessEnabled())
 
+	switch source := cfg.Sources["mcp"]; {
+	case strings.HasPrefix(source, "safe fallback"):
+		report(doctorWarn, "MCP policy: %s; every MCP call asks until the mcp object is fixed", source)
+	case source == "user config":
+		report(doctorOK, "MCP policy: user config")
+	default:
+		report(doctorOK, "MCP policy: %s; every MCP call is evaluated", effectiveValue(source, "built-in default"))
+	}
+
 	switch source := cfg.Sources["antigravity_transcript_intent"]; {
 	case !cfg.IsAntigravityTranscriptIntentEnabled():
 		report(doctorOK, "Antigravity transcript intent: off (%s); Codex and Claude Code intent do not depend on it", source)
@@ -187,15 +196,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 
 	// 7. Hooks.
 	for _, agent := range doctorAgents {
-		type hookScope struct{ name, path string }
 		scopes := []hookScope{{"project", initSettingsPath(agent, "project", cwd, "")}}
 		if home != "" {
 			if userPath := initSettingsPath(agent, "user", cwd, home); userPath != scopes[0].path {
 				scopes = append(scopes, hookScope{"user", userPath})
 			}
 		}
-		found, registered := false, false
+		found := false
 		var checked []string
+		var gateScopes []hookScope
 		for _, s := range scopes {
 			checked = append(checked, s.path)
 			entries, status := findHookEntries(s.path, agent, "PreToolUse", "gate")
@@ -207,22 +216,22 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 				found = true
 				report(doctorFail, "Hooks (%s): %s scope integration disabled in %s; run `jev-guard init --agent %s --scope %s`", agent, s.name, s.path, agent, s.name)
 			case "found":
-				found, registered = true, true
+				found = true
+				gateScopes = append(gateScopes, s)
 				level, detail := checkHookLaunch(agent, entries[0], home)
 				report(level, "Hooks (%s): PreToolUse registered in %s scope (%s); %s", agent, s.name, s.path, detail)
 				if agent == "codex" && slices.ContainsFunc(entries, codexGateLacksFlag) {
-					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `jev-guard init --agent codex` and re-approve the hook in /hooks", s.path, CodexHookFlag)
+					report(doctorWarn, "Hooks (codex): PreToolUse in %s runs jev-guard without %s, so Codex releases that lose exit code 2 may not apply a block; run `%s` and re-approve the hook in /hooks", s.path, CodexHookFlag, initCommand(agent, s.name))
 				}
+				reportStaleMatcher(report, "Hooks", agent, "PreToolUse", s, entries)
 			}
 		}
-		if registered {
-			reportIntentSource(report, cfg, agent, checked, home)
+		if len(gateScopes) > 0 {
+			reportIntentSource(report, cfg, agent, checked, home, gateScopes[0].name)
+			reportTaintHooks(report, cfg, agent, scopes, home, gateScopes[0].name)
 		}
 		if !found {
 			report(doctorWarn, "Hooks (%s): no jev-guard PreToolUse entry in %s; run `jev-guard init --agent %s`", agent, strings.Join(checked, " or "), agent)
-		}
-		if agent == "claude" {
-			reportPostToolUse(report, cfg, checked, home)
 		}
 	}
 
@@ -232,30 +241,122 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	return 0
 }
 
-// reportPostToolUse checks the Claude Code PostToolUse hook that taints a
-// session after untrusted tool output. A missing hook only warns: the gate
-// still works, it just never sees a taint.
-func reportPostToolUse(report func(level, format string, a ...interface{}), cfg *config.Config, paths []string, home string) {
+// taintEvents are the post-tool events whose jev-guard hook taints a session
+// after untrusted tool output, per agent. Codex has none.
+var taintEvents = map[string][]string{
+	"claude":      {"PostToolUse", "PostToolUseFailure"},
+	"antigravity": {"PostToolUse"},
+}
+
+// hookScope is a settings file doctor checks: its scope ("project" or
+// "user") and path.
+type hookScope struct{ name, path string }
+
+// reportTaintHooks checks the hooks that taint a session after untrusted tool
+// output, in every scope. A missing or stale hook only warns: the gate still
+// works, it just misses some taints. gateScope is the scope whose gate hook
+// is registered, where a missing taint hook belongs.
+func reportTaintHooks(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, scopes []hookScope, home, gateScope string) {
+	events := taintEvents[agent]
+	if len(events) == 0 {
+		return
+	}
 	mode := cfg.EffectiveTaintMode()
 	if mode == config.TaintModeOff {
-		report(doctorOK, "Taint (claude): off (taint_mode or context awareness disabled)")
+		report(doctorOK, "Taint (%s): off (taint_mode or context awareness disabled)", agent)
 		return
 	}
-	if path, entry, ok := findManagedHook(paths, "claude", "PostToolUse", "gate"); ok {
-		if level, detail := checkHookLaunch("claude", entry, home); level != doctorOK {
-			report(level, "Taint (claude): PostToolUse registered in %s; %s", path, detail)
-			return
+	var paths []string
+	for _, s := range scopes {
+		paths = append(paths, s.path)
+	}
+	var registered []string
+	problem := false
+	for _, event := range events {
+		present := false
+		for _, s := range scopes {
+			// One read per scope and event: every check below uses these entries.
+			entries, status := findHookEntries(s.path, agent, event, "gate")
+			if status != "found" || len(entries) == 0 {
+				continue
+			}
+			present = true
+			if level, detail := checkHookLaunch(agent, entries[0], home); level != doctorOK {
+				report(level, "Taint (%s): %s registered in %s scope (%s); %s", agent, event, s.name, s.path, detail)
+				problem = true
+			}
+			if reportStaleMatcher(report, "Taint", agent, event, s, entries) {
+				problem = true
+			}
 		}
-		report(doctorOK, "Taint (claude): PostToolUse registered in %s; taint_mode %s", path, mode)
-		return
+		if !present {
+			consequence := "untrusted tool output never taints the session"
+			if event == "PostToolUseFailure" {
+				consequence = "error output from a failed web or MCP call does not taint the session"
+			}
+			report(doctorWarn, "Taint (%s): no jev-guard %s entry in %s, so %s (taint_mode %s); run `%s`", agent, event, strings.Join(paths, " or "), consequence, mode, initCommand(agent, gateScope))
+			problem = true
+			continue
+		}
+		registered = append(registered, event)
 	}
-	report(doctorWarn, "Taint (claude): no jev-guard PostToolUse entry in %s, so untrusted tool output never taints the session (taint_mode %s); run `jev-guard init --agent claude`", strings.Join(paths, " or "), mode)
+	if !problem {
+		report(doctorOK, "Taint (%s): %s registered; taint_mode %s", agent, strings.Join(registered, " and "), mode)
+	}
+}
+
+// initCommand is the init command that installs agent's hooks in scope.
+func initCommand(agent, scope string) string {
+	return fmt.Sprintf("jev-guard init --agent %s --scope %s", agent, scope)
+}
+
+// reportStaleMatcher checks the matchers of the jev-guard hooks for event in
+// one scope, and reports whether it warned. A matcher an earlier version
+// installed is stale until init runs again. A matcher set up by hand, which
+// init leaves alone, warns when it skips tools this version's matcher
+// selects, naming them, and when doctor cannot read it.
+func reportStaleMatcher(report func(level, format string, a ...interface{}), label, agent, event string, scope hookScope, entries []hookEntry) bool {
+	want := managedMatchers[agent][event]
+	reapprove := ""
+	if agent == "codex" {
+		reapprove = " and re-approve the hook in /hooks"
+	}
+	warned := false
+	for _, entry := range entries {
+		if entry.matcher == want {
+			continue
+		}
+		coverage := matcherCoverage(agent, event, entry.matcher)
+		mcp := ""
+		if coverage.missesMCP(agent) {
+			mcp = ", and it does not cover MCP calls"
+		}
+		switch {
+		case isShippedMatcher(agent, event, entry.matcher):
+			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is from an earlier jev-guard version and differs from the one this version installs%s; run `%s`%s", label, agent, event, scope.name, scope.path, mcp, initCommand(agent, scope.name), reapprove)
+			warned = true
+		case coverage.uncompilable:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; its coverage is unverified because doctor reads matchers with Go regular expressions, which cannot compile this one. Check that it selects %s%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.alternatives, ", "), reapprove)
+			warned = true
+		case len(coverage.missing) > 0:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; it does not select %s, which this version's matcher covers%s. Add them to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.missing, ", "), mcp, reapprove)
+			warned = true
+		case len(coverage.unverified) > 0:
+			kind := "its coverage is unverified"
+			if len(coverage.unverifiedMCP(agent)) > 0 {
+				kind = "its MCP coverage is unverified"
+			}
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; %s: it selects sample names but neither has %s as a top-level alternative nor selects every tool. Add %s to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, kind, strings.Join(coverage.unverified, ", "), strings.Join(coverage.unverified, ", "), reapprove)
+			warned = true
+		}
+	}
+	return warned
 }
 
 // reportIntentSource says where an agent with a registered gate gets prompt intent.
 // Claude Code and Codex need the UserPromptSubmit and Stop hooks, which may live in
 // either scope; a missing hook only warns because the gate still works without intent.
-func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home string) {
+func reportIntentSource(report func(level, format string, a ...interface{}), cfg *config.Config, agent string, paths []string, home, gateScope string) {
 	if !cfg.IsContextAwarenessEnabled() {
 		return
 	}
@@ -276,7 +377,7 @@ func reportIntentSource(report func(level, format string, a ...interface{}), cfg
 		}
 	}
 	if len(missing) > 0 {
-		report(doctorWarn, "Intent (%s): no jev-guard %s hook in %s, so prompt intent is not tracked correctly; run `jev-guard init --agent %s`", agent, strings.Join(missing, " or "), strings.Join(paths, " or "), agent)
+		report(doctorWarn, "Intent (%s): no jev-guard %s hook in %s, so prompt intent is not tracked correctly; run `%s`", agent, strings.Join(missing, " or "), strings.Join(paths, " or "), initCommand(agent, gateScope))
 		return
 	}
 	if !problem {
@@ -428,6 +529,7 @@ func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 				continue
 			}
 			found := hookEntry{execForm: execForm}
+			found.matcher, _ = item["matcher"].(string)
 			found.command, _ = obj["command"].(string)
 			if !execForm {
 				found.shell, _ = obj["shell"].(string)

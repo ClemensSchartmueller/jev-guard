@@ -206,3 +206,26 @@ func isJevGuardBinary(path string) bool {
 	name := filepath.Base(strings.ReplaceAll(path, `\`, "/"))
 	return strings.EqualFold(name, "jev-guard") || strings.EqualFold(name, "jev-guard.exe")
 }
+
+// foreignCommandField reports a Codex handler that runs jev-guard through one
+// command field and another program through another, naming the field of the
+// other program. Such a handler cannot be upgraded without changing what it
+// runs on one platform.
+func foreignCommandField(obj map[string]interface{}, agent string) (string, bool) {
+	if agent != "codex" {
+		return "", false
+	}
+	managed, foreign := false, ""
+	for _, key := range append([]string{"command"}, codexWindowsCommandKeys...) {
+		command, ok := obj[key].(string)
+		if !ok || strings.TrimSpace(command) == "" {
+			continue
+		}
+		if _, ok := readManagedShellCommand(command); ok {
+			managed = true
+		} else if foreign == "" {
+			foreign = key
+		}
+	}
+	return foreign, managed && foreign != ""
+}

@@ -15,7 +15,15 @@ Contents:
 - [Codex CLI](#codex-cli-codexhooksjson)
 - [Antigravity](#antigravity-agentshooksjson)
 
-The default `PreToolUse` matchers cover the tools listed in the examples below. To gate selected MCP calls, add their exact `mcp__server__tool` names to the jev-guard `PreToolUse` matcher for your harness. The gate treats those calls as potential network egress, including calls to local servers. See [Egress policy](security-model.md#threat-injected-instructions-in-the-prompt).
+The managed `PreToolUse` matchers cover the tools in the examples below, including MCP calls (`mcp__.*` in Claude Code and Codex; `call_mcp_tool`, `mcp_.*`, `list_resources` and `read_resource` in Antigravity). The gate treats MCP calls as potential network egress, including calls to local servers. See [Egress policy](security-model.md#threat-injected-instructions-in-the-prompt), and [MCP coverage per agent](security-model.md#mcp-coverage-per-agent) for the MCP paths no hook sees.
+
+Each matcher is written as `^(name|name|…)$`. The clients read matchers differently:
+
+- **Claude Code** reads a matcher made only of letters, digits, `_`, `|`, `,`, spaces and `-` as an exact list of tool names, and any other matcher as an unanchored regular expression ([research](research/claude-code-mcp-hooks.md#matchers)).
+- **Codex** reads a matcher made only of letters, digits, `_` and `|` as an exact list, and any other matcher as an unanchored regular expression ([Codex matcher source](https://github.com/openai/codex/blob/3130843a53d1543cc67bbd98d971d15552303fe6/codex-rs/hooks/src/engine/matcher.rs)). A comma or space therefore makes a Codex matcher a regular expression.
+- **Antigravity** documents the matcher as a regular expression and does not say how it is anchored.
+
+In Claude Code and Codex an empty matcher or `*` selects every tool. Adding `mcp__.*` to a plain list makes the whole matcher a regular expression, so `Write` would also match `TodoWrite`. The anchors keep every listed name exact under each reading. `jev-guard init` and `jev-guard doctor` decide which list form a matcher has with the rule of the client it belongs to, but they evaluate regular expressions with Go's `regexp` package (RE2 syntax), not the client's engine. Claude Code uses JavaScript regular expressions, so a matcher with features RE2 lacks, such as lookahead (`(?=…)`) or backreferences, cannot be checked: `doctor` reports its coverage as unverified instead of missing, and `init` says it cannot check it. A pattern such as `mcp__.*` counts as covered only when the matcher has it as a top-level alternative exactly as `init` writes it (`mcp__.*` in Claude Code and Codex; `mcp_.*` in Antigravity, beside the literal `call_mcp_tool`, `list_resources` and `read_resource`), or selects every tool (empty, `*` or `.*`). For any other matcher, `init` and `doctor` try several sample names with different servers and tools, using the characters each client allows (Codex builds MCP hook names from letters, digits and underscores only, so its samples have no dashes). A sample the matcher skips is a gap, reported as missing; a plain list of names never covers the pattern. A matcher that selects every sample, such as `mcp__.+`, is reported as unverified, because samples cannot show that it selects every MCP tool. Write the pattern as `init` does to clear the warning.
 
 Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The gate gives itself 10 seconds and caps each hook payload at 8 MiB. Deadline, input, and recoverable evaluation failures return the harness's hold response. Post-tool events are not held; see [Semantic evaluation with TypeSafe AI](security-model.md#semantic-evaluation-with-typesafe-ai) for oversized post-tool payloads.
 
@@ -23,7 +31,9 @@ Managed `PreToolUse` hooks have a harness timeout of at least 20 seconds. The ga
 - Codex CLI 0.117.0 and later honor `PreToolUse` JSON `permissionDecision: "deny"` on stdout with exit code 0. Version 0.117.0 introduced `PreToolUse` for shell tools, but disabled hooks on Windows; Codex runs hooks on Windows only from 0.120.0 ([openai/codex#17268](https://github.com/openai/codex/pull/17268)), so on Windows the gate needs Codex 0.120.0 or later. `jev-guard` uses this response because older Codex releases on Windows lose exit code 2 under PowerShell. Codex documents a default timeout of 600 seconds for most command hooks. With the installed `onFailure: "block"` setting, Codex 0.173.0 and later also block when the hook fails to start, crashes or times out. Older versions ignore the setting and let the tool run. [Codex 0.117.0 release](https://github.com/openai/codex/releases/tag/rust-v0.117.0) · [Exit-0 deny test in Codex 0.117.0](https://github.com/openai/codex/blob/rust-v0.117.0/codex-rs/hooks/src/events/pre_tool_use.rs#L246-L274) · [Codex hooks reference](https://developers.openai.com/codex/hooks) · [Codex 0.173.0 change](https://github.com/openai/codex/pull/62831)
 - Antigravity uses a JSON decision on stdout. Its native hook reference describes a 30-second default timeout. Its plugin hook documentation says it treats nonzero exits as hook errors and ignores them. The native reference does not specify a blocking guarantee for a crashed or timed-out process. [Antigravity hooks reference](https://antigravity.google/docs/hooks#hook-handler-configuration) · [Antigravity plugin development](https://antigravity.google/docs/build-plugins#lifecycle-hooks)
 
-Run `jev-guard init` again to update existing managed hook commands and timeouts. In Codex, approve the updated hook in `/hooks`. `init` also adds `--codex-hook` to a Codex `PreToolUse` hook that an earlier version wrote as bare `jev-guard`, editing it in place, and `jev-guard doctor` warns while a registered Codex `PreToolUse` hook lacks the flag.
+Run `jev-guard init` again to update existing managed hook commands, matchers and timeouts. It adds hooks that are missing (such as `PostToolUseFailure`) and leaves other hooks alone. It replaces a jev-guard hook's matcher only when that matcher is one an earlier jev-guard version installed or showed on this page. A matcher you set or edited yourself, including `*` and lists wider than the one `init` writes, stays as it is. When such a matcher skips tools that this version's matcher selects, `init` prints a notice that names the agent, event, file and those tools, and `jev-guard doctor` warns until you add them. If several jev-guard hooks for one event would end up under this version's matcher, `init` removes one only when another runs for every call it ran for: the hooks differ in nothing but what `init` writes (the command and the `PreToolUse` timeout). A hook with a filter of its own, such as Claude Code's `if`, never replaces an unrestricted one; both stay, and the unrestricted one moves to this version's matcher. A jev-guard hook that shares a group with other handlers moves into its own group, so the other handlers keep their matcher. Running it again changes nothing.
+
+`init` keeps every value it does not edit, including integers beyond floating-point precision. It refuses a settings file with a duplicated object key, because clients may read either value. It also refuses a Codex handler that runs jev-guard through one of `command` and `commandWindows` and another program through the other, when updating it would change or move that program or change a field both share, such as `timeout` or `onFailure`. In both cases it leaves the file unchanged and explains the conflict. `jev-guard doctor` warns while a jev-guard hook uses a matcher from an earlier version, names the scope to run `init` for, and says when a matcher does not cover MCP calls. In Codex, approve the updated hooks in `/hooks`: `init` prints a reminder whenever it changes Codex's `hooks.json`. `init` also adds `--codex-hook` to a Codex `PreToolUse` hook that an earlier version wrote as bare `jev-guard`, editing it in place, and `jev-guard doctor` warns while a registered Codex `PreToolUse` hook lacks the flag.
 
 ## Claude Code (`.claude/settings.json`)
 
@@ -67,7 +77,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS",
+        "matcher": "^(Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -81,7 +91,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
     ],
     "PostToolUse": [
       {
-        "matcher": "WebFetch|WebSearch|mcp__.*",
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -93,7 +103,7 @@ Do not add `SubagentStop`: a subagent finishing must not clear the main reply's 
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "WebFetch|WebSearch|mcp__.*",
+        "matcher": "^(WebFetch|WebSearch|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -144,7 +154,7 @@ The hooks do the same jobs as in Claude Code:
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|exec_command|apply_patch|view_file|read_file|list_dir",
+        "matcher": "^(Bash|exec_command|apply_patch|view_file|read_file|list_dir|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -159,7 +169,7 @@ The hooks do the same jobs as in Claude Code:
 }
 ```
 
-Codex intent does not depend on `antigravity_transcript_intent`. Codex loads project hooks only when the project is trusted. When `init` migrates a bare `jev-guard` command to `jev-guard --codex-hook` in place, the gate is off until you review and re-approve the changed `PreToolUse` hook in `/hooks`. Review and approve any new or changed `UserPromptSubmit` and `Stop` hooks there too. `jev-guard doctor` checks whether hooks are registered. Use `/hooks` to check their trust status.
+Codex intent does not depend on `antigravity_transcript_intent`. Codex loads project hooks only when the project is trusted, and runs a new or changed hook only after you approve it in `/hooks`. Whenever `init` changes `hooks.json` (a new hook, a migrated command, an upgraded matcher), the changed hooks are off until you review and re-approve them there, and `init` prints a reminder. Codex names MCP tools `mcp__<server>__<tool>`. `jev-guard doctor` checks whether hooks are registered. Use `/hooks` to check their trust status.
 
 `ingest` and `end-turn` print nothing to stdout, because Codex would inject that text into the model's context.
 
@@ -184,7 +194,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
   "jev-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|search_web|read_file|write_file|edit_file",
+        "matcher": "^(run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file|search_web|call_mcp_tool|mcp_.*|list_resources)$",
         "hooks": [
           {
             "type": "command",
@@ -196,7 +206,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
     ],
     "PostToolUse": [
       {
-        "matcher": "call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web",
+        "matcher": "^(call_mcp_tool|mcp_.*|list_resources|read_resource|read_url_content|search_web)$",
         "hooks": [
           {
             "type": "command",
@@ -209,7 +219,7 @@ On Windows, Codex runs hook commands in PowerShell (`pwsh`, or Windows PowerShel
 }
 ```
 
-If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The `PreToolUse` matcher covers Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`), Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`), and outbound page fetches (`read_url_content`) and web searches (`search_web`).
+If the `jev-guard` section already exists with `"enabled": false`, `init` sets it to `true`. The `PreToolUse` matcher covers Antigravity IDE tools (`view_file`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`), Antigravity CLI (`agy`) file tools (`read_file`, `write_file`, `edit_file`, which pass their target in `Path`), outbound page fetches (`read_url_content`) and web searches (`search_web`), and MCP calls: lazy `call_mcp_tool`, `list_resources` and `read_resource`, and eager `mcp_<server>_<tool>` names.
 
 On Windows, Antigravity runs hook commands as `cmd /s /c "<command>"`, passing the command to cmd.exe unchanged. `init` writes the path unquoted when it has only letters, digits and `.`, `_`, `-`, `~`, or else with the 8.3 short form of its directory (such as `C:\Users\JANEDO~1\.jevguard\bin\jev-guard.exe`) when the volume has one. Only when neither exists does it fall back to a double-quoted path, such as `"C:\Users\Jane Doe\.jevguard\bin\jev-guard.exe"`, which cmd.exe runs as is. For that quoted fallback, `init` refuses a path that contains `%`, `!`, `^`, `$`, a backtick or a double quote, conservatively excluding characters cmd.exe could expand or read as the end of the quotes. `doctor` warns when an Antigravity command contains `!`, which cmd.exe rewrites when delayed expansion is enabled.
 
