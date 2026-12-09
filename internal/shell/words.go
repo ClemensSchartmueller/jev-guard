@@ -1034,7 +1034,8 @@ func parseDigits(s string, base, width int) (uint64, int) {
 }
 
 // PowerShellWords splits like PowerShell: a backtick escapes outside single quotes, a doubled
-// quote is a literal quote, and a backslash is an ordinary character. The escape is read as
+// quote is a literal quote, and a backslash is an ordinary character. A word that begins
+// with a quote ends when the quote closes. The escape is read as
 // removing the backtick, so control escapes such as `n give the plain letter. PowerShell also
 // reads the typographic quotes (see PowerShellQuoteChars) as quotes, any single quote closing
 // a string any other opened, and Unicode space separators as whitespace.
@@ -1137,6 +1138,7 @@ func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool)
 		case strings.IndexByte("'\"\xe2", c) >= 0 && powerShellQuoteAt(s, i):
 			// A doubled quote of the same kind is one literal quote: the second one.
 			quote, width := powerShellQuote(s, i)
+			startsWord := !b.started
 			b.started = true
 			for i += width; i < len(s); i++ {
 				if quote == '"' && s[i] == '`' && i+1 < len(s) {
@@ -1157,6 +1159,9 @@ func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool)
 				} else {
 					b.writeByte(s[i])
 				}
+			}
+			if startsWord {
+				b.flush()
 			}
 		default:
 			lessThan = lessThan || c == '<'

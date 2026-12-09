@@ -21,3 +21,20 @@ func PipelineStages(words []string) (stages [][]string, ok bool) {
 	}
 	return stages, true
 }
+
+// CommandSegments splits the words of a command-mode reading at every control operator:
+// pipes as well as command separators such as ;, &&, || or a newline. Empty segments are
+// left out.
+func CommandSegments(words []string) (segments [][]string) {
+	start := 0
+	for i := 0; i <= len(words); i++ {
+		if i < len(words) && words[i] != commandSeparator && words[i] != pipelineSeparator {
+			continue
+		}
+		if i > start {
+			segments = append(segments, words[start:i])
+		}
+		start = i + 1
+	}
+	return segments
+}

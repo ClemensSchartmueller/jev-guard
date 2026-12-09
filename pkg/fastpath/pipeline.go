@@ -141,7 +141,7 @@ var stdinFilters = map[string]stdinFilter{
 		minOperands: 1, maxOperands: 2,
 	},
 	"grep": grepFilter("ivcnowxFEq", "--extended-regexp"),
-	"rg":   grepFilter("ivcnowxFqSNh", "--smart-case", "--no-line-number", "--no-filename", "--no-config"),
+	"rg":   grepFilter("ivcnowxFqSNI", "--smart-case", "--no-line-number", "--no-filename", "--no-config"),
 }
 
 // headTailFilter is head and tail reading stdin: their file-reader options without operands.
@@ -226,6 +226,10 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 	if readMayExpand(e.read(args)) || optionHoldsQuote(args) {
 		return false, nil
 	}
+	// Some grep versions read additional options from GREP_OPTIONS.
+	if name == "grep" && os.Getenv("GREP_OPTIONS") != "" {
+		return false, nil
+	}
 	usesRGConfig := name == "rg" && os.Getenv("RIPGREP_CONFIG_PATH") != ""
 	seen := make(map[string]bool)
 	var arguments []string
@@ -304,10 +308,12 @@ func isSortKey(value string) bool {
 	return isUint(field) && (!dotted || isUint(char))
 }
 
-// sensitivePipelineStages retains each shell's stage arguments, including when only one
-// shell sees a pipeline. The sensitive-file checks also inspect the whole command.
-func (e *Evaluation) sensitivePipelineStages(command string) (stages [][]string) {
-	if len(command) > shell.MaxCommandBytes || !strings.ContainsRune(command, '|') {
+// sensitiveCommandSegments retains each shell's arguments for every command it reads,
+// split at pipes and command separators, so that names glued to an operator, as in
+// "cat name|wc" or "cat name;true", are still checked one by one. The sensitive-file
+// checks also inspect the whole command.
+func (e *Evaluation) sensitiveCommandSegments(command string) (segments [][]string) {
+	if len(command) > shell.MaxCommandBytes {
 		return nil
 	}
 	var readings [][]string
@@ -317,17 +323,18 @@ func (e *Evaluation) sensitivePipelineStages(command string) (stages [][]string)
 			continue
 		}
 		readings = append(readings, words)
-		if read, ok := shell.PipelineStages(words); ok && len(read) > 1 {
-			stages = append(stages, read...)
+		// A reading without control operators is one segment: the whole command.
+		if read := shell.CommandSegments(words); len(read) > 1 || len(read) == 1 && len(read[0]) < len(words) {
+			segments = append(segments, read...)
 		}
 	}
-	return stages
+	return segments
 }
 
-// sensitiveWords combines the whole command and stage words for lexical and resolved checks.
-func (e *Evaluation) sensitiveWords(command string, stages [][]string) []string {
+// sensitiveWords combines the whole command and segment words for lexical and resolved checks.
+func (e *Evaluation) sensitiveWords(command string, segments [][]string) []string {
 	words := e.read(command).words
-	if len(stages) == 0 {
+	if len(segments) == 0 {
 		return words
 	}
 	seen := make(map[string]bool, len(words))
@@ -335,8 +342,8 @@ func (e *Evaluation) sensitiveWords(command string, stages [][]string) []string 
 		seen[word] = true
 	}
 	words = slices.Clone(words)
-	for _, stage := range stages {
-		for _, word := range stage {
+	for _, segment := range segments {
+		for _, word := range segment {
 			if !seen[word] {
 				seen[word] = true
 				words = append(words, word)

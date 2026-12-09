@@ -11,6 +11,7 @@ import (
 
 func TestReadOnlyPipelinesFastPath(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
+	t.Setenv("GREP_OPTIONS", "")
 	t.Setenv("RIPGREP_CONFIG_PATH", "")
 	requireTrustedCommands(t, ws, []string{
 		"cat notes.txt | wc -l",
@@ -24,7 +25,7 @@ func TestReadOnlyPipelinesFastPath(t *testing.T) {
 		"cat notes.txt | grep -e ordinary -e text",
 		"cat notes.txt | grep -m 3 -A 2 -B1 -C 0 -ivcnowxFEq ordinary",
 		"cat notes.txt | grep --regexp=ordinary --color=never",
-		"cat notes.txt | rg -S -N -h ordinary",
+		"cat notes.txt | rg -S -N -I ordinary", "cat notes.txt | rg --no-filename ordinary",
 		"cat notes.txt | rg -iSN ordinary",
 		"cat notes.txt | head -5 | tail -n +2",
 		"cat notes.txt | wc -lwcmL",
@@ -123,7 +124,7 @@ func TestPipelineFiltersReadOnlyStdin(t *testing.T) {
 		"grep -f patterns.txt", "grep --file=patterns.txt", "grep -r x", "grep -R x", "grep --recursive x", "grep -d recurse x",
 		"grep --directories=recurse x", "grep -h x", "grep -E x -r", "grep x -r", "grep -ri x",
 		"rg --pre sh x", "rg --pre=sh x", "rg --pre-glob=x x", "rg -z x", "rg --search-zip x", "rg --files", "rg --ignore-file=x x",
-		"rg -g x x", "rg --glob=x x", "rg --iglob=x x", "rg -E utf8 x", "rg -L x", "rg --follow x",
+		"rg -h x", "rg -Ih x", "rg -g x x", "rg --glob=x x", "rg --iglob=x x", "rg -E utf8 x", "rg -L x", "rg --follow x",
 		"uniq -c out", "tr -x a b", "tr a b c",
 		// Values: typed, never a comma (PowerShell reads an array), quote or pattern.
 		"cut -f 1,2", "cut -f1,2", "cut -d , -f 1", "cut -d, -f1", "sort -k 2,2", "sort -k2,2n", "sort -t , -k 2",
@@ -160,7 +161,9 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	} {
 		assertSensitiveAsk(t, filter, command, shellCall(ws, command))
 	}
-	for _, command := range []string{"cat config|wc -l", "cat notes.txt|cat config"} {
+	for _, command := range []string{
+		"cat config|wc -l", "cat notes.txt|cat config", "cat config|wc -l; true",
+	} {
 		call := shellCall(ws, command)
 		call.Cwd = gitDir
 		assertSensitiveAsk(t, filter, command, call)
@@ -172,7 +175,13 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	xdgFilter := NewDefaultFilter()
-	for _, command := range []string{"cat git/config|wc -l", "cat notes.txt|cat git/credentials"} {
+	const read = "cat git/credentials"
+	const pipeline = read + "|wc -l"
+	for _, command := range []string{
+		"cat git/config|wc -l", "cat notes.txt|" + read,
+		pipeline + "; true", "true && " + pipeline, "true || " + pipeline, pipeline + "\n",
+		"(" + pipeline + ")", "true;" + read + ";true",
+	} {
 		call := shellCall(ws, command)
 		call.Cwd = xdg
 		assertSensitiveAsk(t, xdgFilter, command, call)

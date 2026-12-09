@@ -202,8 +202,8 @@ func (f *Filter) SensitiveReasonWith(call *harness.NormalizedToolCall, e *Evalua
 // checkSensitive returns a sensitive-file reason, or an error wrapping
 // boundary.ErrResolutionLimit when a path could not be resolved to check it.
 func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
-	stages := e.sensitivePipelineStages(call.Command)
-	arguments := append([][]string{sensitiveCommandArguments(call.Command)}, stages...)
+	segments := e.sensitiveCommandSegments(call.Command)
+	arguments := append([][]string{sensitiveCommandArguments(call.Command)}, segments...)
 	for _, argv := range arguments {
 		if reason := f.checkResolvedXDGConfig(call, argv); reason != "" {
 			return reason, nil
@@ -214,7 +214,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 		return reason, nil
 	}
 
-	words := e.sensitiveWords(call.Command, stages)
+	words := e.sensitiveWords(call.Command, segments)
 	targets := call.Targets()
 	if len(targets) == 0 {
 		// The command's arguments are still checked against the sensitive patterns.
@@ -1048,9 +1048,10 @@ var gitReflogReference = regexp.MustCompile(`@\{(?:-?[0-9]+|u|upstream|push)\}`)
 
 // containsUntrustedShellSyntax checks raw text before lexing. Commas, non-ASCII bytes,
 // and control bytes other than tab defer because shells can disagree on their meaning,
-// including inside quotes or at the edges of a command.
+// including inside quotes or at the edges of a command. So does quoting that does not span
+// a whole argument (see quoteJoinsText).
 func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
-	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#") || containsUntrustedShellBytes(cmd) {
+	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#") || containsUntrustedShellBytes(cmd) || quoteJoinsText(cmd) {
 		return true
 	}
 	if strings.Contains(cmd, "@") {
@@ -1058,6 +1059,36 @@ func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
 			if strings.HasPrefix(word, "@") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// quoteJoinsText reports whether a quote in text is not a whole space-separated argument:
+// a quote touches a character other than a space or tab outside its own quoted span, as in
+// "a"b, a"b", ""b, "a""b" or 'a'b, or the quotes do not close. POSIX shells join such text
+// into one argument, while PowerShell ends a word that starts with a quote where the quote
+// closes and keeps the rest as another argument. A backslash next to a quote or before the
+// separating space, and a double quote inside single quotes, which cmd.exe reads as a quote,
+// count too. Callers have already deferred non-ASCII text, so the quotes and spaces that
+// PowerShell also reads in Unicode do not occur.
+func quoteJoinsText(text string) bool {
+	separated := func(i int) bool {
+		return i < 0 || i >= len(text) || (text[i] == ' ' || text[i] == '\t') && (i == 0 || text[i-1] != '\\')
+	}
+	for i := 0; i < len(text); i++ {
+		quote := text[i]
+		if quote != '"' && quote != '\'' {
+			continue
+		}
+		end := strings.IndexByte(text[i+1:], quote)
+		if end < 0 || !separated(i-1) {
+			return true
+		}
+		span := text[i+1 : i+1+end]
+		i += end + 1
+		if strings.HasSuffix(span, "\\") || quote == '\'' && strings.ContainsRune(span, '"') || !separated(i+1) {
+			return true
 		}
 	}
 	return false
