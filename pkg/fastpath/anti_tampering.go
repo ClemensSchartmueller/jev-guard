@@ -730,6 +730,19 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	}
 	if call.MCP != nil {
 		// MCP pattern arguments are checked at any depth (see mcpPatternsTargetJevguard).
+		// When that walk stopped early, still check the top-level pattern keys.
+		if call.MCP.ArgumentsUnverified {
+			for key, raw := range args {
+				if !harness.IsPatternArgKey(key) {
+					continue
+				}
+				for _, value := range stringArgValues(raw) {
+					if targets, _ := patternCheck(value); targets {
+						return true
+					}
+				}
+			}
+		}
 		return false
 	}
 	tool := strings.ToLower(strings.TrimSpace(call.ToolName))
@@ -773,9 +786,10 @@ func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, lim
 	return false, limit
 }
 
-// escapeNumericQuantifiers escapes the opening brace of each unescaped group of digits around
-// one comma ({1,3}, {2,}, {,9}), so brace expansion leaves the regular-expression quantifier
-// as written. Digits never spell a protected name, so the pattern singles out no name it
+// escapeNumericQuantifiers escapes the opening brace of each unescaped group of digits on both
+// sides of one comma ({1,3}), so brace expansion leaves the regular-expression quantifier as
+// written. A group with an empty side ({2,}, {,9}) still expands, because its empty
+// alternative joins the text around it. Digits never spell a protected name, so the pattern singles out no name it
 // would not single out with the group expanded.
 func escapeNumericQuantifiers(pattern string) string {
 	if !strings.ContainsRune(pattern, '{') {
@@ -797,24 +811,25 @@ func escapeNumericQuantifiers(pattern string) string {
 	return out.String()
 }
 
-// isNumericQuantifier reports whether rest (the text after a "{") starts with digits around
-// exactly one comma and a closing "}".
+// isNumericQuantifier reports whether rest (the text after a "{") starts with digits, one
+// comma, more digits and a closing "}".
 func isNumericQuantifier(rest string) bool {
-	commas := 0
-	for i := 0; i < len(rest); i++ {
-		switch c := rest[i]; {
-		case c >= '0' && c <= '9':
-		case c == ',':
-			if commas++; commas > 1 {
-				return false
-			}
-		case c == '}':
-			return commas == 1
-		default:
+	group, _, closed := strings.Cut(rest, "}")
+	low, high, comma := strings.Cut(group, ",")
+	return closed && comma && allDigits(low) && allDigits(high)
+}
+
+// allDigits reports whether s is a non-empty run of ASCII digits.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}
-	return false
+	return true
 }
 
 // mcpArgumentsTargetJevguard checks an MCP call's arguments at every depth: any string that

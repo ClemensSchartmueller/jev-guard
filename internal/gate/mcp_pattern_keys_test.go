@@ -15,7 +15,7 @@ const isoTimestamp = `^\d{4,4}-\d{1,2}-\d{1,2}T\d{1,2}:\d{1,2}:\d{1,2}(\.\d{1,9}
 // out a protected file, so they reach the judge.
 func TestMCPGate_RegexPatternsReachJudge(t *testing.T) {
 	g := newMCPGate(t)
-	for _, pattern := range []string{`[^\s]*`, `[^\d]*`, `[\w.]*`, isoTimestamp, `\.go$`, `.*TODO.*`, `^func\s+\w+`} {
+	for _, pattern := range []string{`[^\s]*`, `[^\d]*`, `[\w.]*`, isoTimestamp, `\.go$`, `.*TODO.*`, `^func\s+\w+`, `\s+\w+`, `\d{1,}x`, `\b(foo|bar)\b`} {
 		for _, args := range []map[string]interface{}{
 			{"pattern": pattern},
 			{"patterns": []interface{}{pattern}},

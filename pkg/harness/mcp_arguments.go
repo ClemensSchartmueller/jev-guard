@@ -303,8 +303,13 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 			if len(v) == 0 && ctx.pathLike() {
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
-			if _, ok := stringList(v); ok && ctx.inCommand {
-				scan.Commands = append(scan.Commands, v)
+			if words, ok := stringList(v); ok && ctx.inCommand {
+				// Record the words with numbers and booleans as text, so each keeps its place.
+				argv := make([]interface{}, len(words))
+				for i, word := range words {
+					argv[i] = word
+				}
+				scan.Commands = append(scan.Commands, argv)
 			}
 			for _, item := range v {
 				if full {
@@ -383,8 +388,14 @@ func commandWithArgs(object map[string]interface{}, keys []string, budget int) (
 		if !isText && !isList {
 			continue
 		}
+		// A command string is read both as its words and, when that differs, as one
+		// program path that may contain spaces.
+		readings := [][]string{words}
 		if isText {
-			words = strings.Fields(text)
+			readings = [][]string{strings.Fields(text)}
+			if len(readings[0]) != 1 || readings[0][0] != text {
+				readings = append(readings, []string{text})
+			}
 		} else {
 			text = QuoteArgv(words)
 		}
@@ -392,22 +403,23 @@ func commandWithArgs(object map[string]interface{}, keys []string, budget int) (
 			if !isArgsKey(argsKey) {
 				continue
 			}
-			var command interface{}
 			if argsText, ok := object[argsKey].(string); ok {
-				command = text + " " + argsText
-			} else if args, ok := stringList(object[argsKey]); ok {
-				argv := make([]interface{}, 0, len(words)+len(args))
-				for _, word := range append(append([]string{}, words...), args...) {
-					argv = append(argv, word)
+				if len(joined) >= budget {
+					return joined, false
 				}
-				command = argv
-			} else {
-				continue
+				joined = append(joined, text+" "+argsText)
+			} else if args, ok := stringList(object[argsKey]); ok {
+				for _, words := range readings {
+					argv := make([]interface{}, 0, len(words)+len(args))
+					for _, word := range append(append([]string{}, words...), args...) {
+						argv = append(argv, word)
+					}
+					if len(joined) >= budget {
+						return joined, false
+					}
+					joined = append(joined, argv)
+				}
 			}
-			if len(joined) >= budget {
-				return joined, false
-			}
-			joined = append(joined, command)
 		}
 	}
 	return joined, true
@@ -679,6 +691,29 @@ func unhex(c byte) byte {
 
 // networkURL recognizes a URL token. It may also be a local path when its scheme
 // names a local entry or it has a parent-directory segment.
+// rootedBackslashPath reports whether a value under a regex pattern key that starts with a
+// backslash still reads as a rooted path: an NT namespace prefix (\??\), or a first
+// component of plain file-name characters followed by another separator (\Users\x).
+// A regex escape such as \.go$ or \s+\w+ is not one.
+func rootedBackslashPath(form string) bool {
+	if strings.HasPrefix(form, `\??\`) || strings.HasPrefix(form, `\\`) {
+		return true
+	}
+	first, _, more := strings.Cut(form[1:], `\`)
+	if !more {
+		first, _, more = strings.Cut(form[1:], "/")
+	}
+	if !more || first == "" {
+		return false
+	}
+	for _, r := range first {
+		if !(r == '.' || r == '_' || r == '-' || r == ' ' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 var networkURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 func isMCPFileURI(form string) bool {
@@ -702,7 +737,7 @@ func mcpPathTarget(form string, pathKey, regex, localEntry bool, lookups *mcpArg
 		return localEntry
 	}
 	// A regular expression often starts with an escape (\.go$), which is not a rooted path.
-	if hasDotDotSegment(form) || strings.HasPrefix(form, "./") || strings.HasPrefix(form, `\`) && !regex ||
+	if hasDotDotSegment(form) || strings.HasPrefix(form, "./") || strings.HasPrefix(form, `\`) && (!regex || rootedBackslashPath(form)) ||
 		hasDrivePrefix(form) && (len(form) == 2 || !unicode.IsSpace(rune(form[2]))) {
 		return true
 	}
