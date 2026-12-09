@@ -81,6 +81,13 @@ func TestRunGate_TrustedShellQuotesMustSpanWholeArguments(t *testing.T) {
 		g.requireJudged("whole-argument", prefix+joinedPath)
 		g.requireJudged("whole-argument", prefix+joinedPath+counter)
 	}
+	const revision = `"HEAD"`
+	for _, prefix := range []string{"git show ", "git log ", "git diff ", "git log -1 "} {
+		for _, option := range []string{"--output=" + note, "--ext-diff", "-p", "--"} {
+			g.requireJudged("whole-argument", prefix+revision+option)
+		}
+	}
+	g.requireJudged("whole-argument", `ls "src"-R`)
 	g.cfg.TrustedCommands = append(g.cfg.TrustedCommands, "printf")
 	g.requireJudged("whole-argument", "printf "+joinedPath)
 
