@@ -132,7 +132,7 @@ Self-invocation of read/evaluation CLI commands also sets an ASK floor. The fast
 
 ### MCP policy fields in `--json` output
 
-For an MCP call, `mcp_policy_rule` and `mcp_policy_action` name the [MCP policy](configuration.md#mcp-policy) rule that applies, such as `mcp.servers.github.tools.list_issues` and `allow` (`mcp.default` and `evaluate` without an `mcp` object). `mcp_policy_note` is set when an `allow` rule matched but the call was not eligible to skip the judge, and gives the reason. `--explain` shows these as `mcp policy:` and `mcp policy note:` lines in the Normalized tool call stage. The fields are omitted for built-in tools.
+For an MCP call, `mcp_policy_rule` and `mcp_policy_action` name the [MCP policy](configuration.md#mcp-policy) rule that applies, such as `mcp.servers.github.tools.list_issues` and `allow` (`mcp.default` and `evaluate` without an `mcp` object). `mcp_policy_note` is set when an `allow` rule matched but the call was not eligible to skip the judge, and gives the reason. `--explain` shows these as `mcp policy:` and `mcp policy note:` lines in the Normalized tool call stage. The fields are omitted for built-in tools, and for an MCP call that a terminal verdict decided before the MCP policy ran: an anti-tampering denial (`tampering_denied: true`) or a stop/cancel `--intent` held as an aborted session. `--explain` then shows `mcp policy: not reached` with the stage that decided.
 
 ### Model field in `--json` output
 

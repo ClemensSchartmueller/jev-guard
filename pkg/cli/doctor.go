@@ -314,7 +314,8 @@ func initCommand(agent, scope string) string {
 // one scope, and reports whether it warned. A matcher an earlier version
 // installed is stale until init runs again. A matcher set up by hand, which
 // init leaves alone, warns when it skips tools this version's matcher
-// selects, naming them, and when doctor cannot read it.
+// selects, naming them, and when doctor cannot read it, such as a matcher
+// field that is not a string.
 func reportStaleMatcher(report func(level, format string, a ...interface{}), label, agent, event string, scope hookScope, entries []hookEntry) bool {
 	want := managedMatchers[agent][event]
 	reapprove := ""
@@ -323,6 +324,12 @@ func reportStaleMatcher(report func(level, format string, a ...interface{}), lab
 	}
 	warned := false
 	for _, entry := range entries {
+		if entry.malformedMatcher != "" {
+			coverage := malformedMatcherCoverage(agent, event)
+			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is not a string (%s), so which tools it selects is unknown and its MCP coverage is unverified; init leaves it unchanged. Replace it with the string %q, which selects %s, or remove it to select every tool%s", label, agent, event, scope.name, scope.path, entry.malformedMatcher, want, strings.Join(coverage.alternatives, ", "), reapprove)
+			warned = true
+			continue
+		}
 		if entry.matcher == want {
 			continue
 		}
@@ -529,7 +536,7 @@ func findHookEntries(path, agent, event, role string) ([]hookEntry, string) {
 				continue
 			}
 			found := hookEntry{execForm: execForm}
-			found.matcher, _ = item["matcher"].(string)
+			found.matcher, found.malformedMatcher = readMatcher(item)
 			found.command, _ = obj["command"].(string)
 			if !execForm {
 				found.shell, _ = obj["shell"].(string)

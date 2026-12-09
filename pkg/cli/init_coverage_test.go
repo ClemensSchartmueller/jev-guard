@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -284,5 +285,55 @@ func TestDoctorReportsUncompilableMatcherAsUnverified(t *testing.T) {
 	initOut := runInit(project, "--agent", "claude")
 	if !strings.Contains(initOut, "cannot check which tools it selects") || strings.Contains(initOut, "also selects") {
 		t.Fatalf("want init to say it cannot check the matcher:\n%s", initOut)
+	}
+}
+
+// A matcher field that is present but not a string, such as a number or an
+// object, is not an omitted matcher: what the client selects with it is
+// unknown, so neither doctor nor init reports full coverage. init keeps the
+// field as it is and says so.
+func TestMalformedMatcherIsNotFullCoverage(t *testing.T) {
+	for name, matcher := range map[string]string{
+		"number": `7`,
+		"object": `{"tool":"Bash"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := `{"hooks":{"PreToolUse":[{"matcher":` + matcher + `,"hooks":[{"type":"command","command":"EXE","args":[],"timeout":20,"onFailure":"block"}]}]}}`
+			out := doctorWithScopes(t, "claude", settings, "")
+			if !strings.Contains(out, "[WARN] Hooks (claude): PreToolUse matcher") || !strings.Contains(out, "is not a string") || !strings.Contains(out, "MCP coverage is unverified") {
+				t.Fatalf("want a malformed-matcher warning from doctor:\n%s", out)
+			}
+
+			project, runInit := t.TempDir(), jevGuardInit(t)
+			path := initSettingsPath("claude", "project", project, "")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.ReplaceAll(settings, "EXE", "jev-guard")), 0600); err != nil {
+				t.Fatal(err)
+			}
+			initOut := runInit(project, "--agent", "claude")
+			if !strings.Contains(initOut, "is not a string") || !strings.Contains(initOut, "MCP calls included") {
+				t.Fatalf("want a malformed-matcher warning from init:\n%s", initOut)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var root struct {
+				Hooks map[string][]map[string]interface{} `json:"hooks"`
+			}
+			var want interface{}
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(matcher), &want); err != nil {
+				t.Fatal(err)
+			}
+			groups := root.Hooks["PreToolUse"]
+			if len(groups) != 1 || !reflect.DeepEqual(groups[0]["matcher"], want) {
+				t.Fatalf("init changed the malformed matcher:\n%s", data)
+			}
+		})
 	}
 }

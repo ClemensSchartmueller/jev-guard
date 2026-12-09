@@ -346,12 +346,21 @@ func TestMCPDerivedCommandsStayWithinBudget(t *testing.T) {
 }
 
 // Outside a command-like key a list is not converted into words, and a list longer than the
-// nodes left is not read.
+// nodes left is not read. Neither charges the derived-command budget, so no conversion ran.
 func TestMCPArgumentListsOutsideCommandsAreNotConverted(t *testing.T) {
+	untouched := func(t *testing.T, scan mcpArgumentScan) {
+		t.Helper()
+		left, full := *scan.derived, *newMCPCommandBudget()
+		left.keysClassified = 0
+		if left != full {
+			t.Fatalf("derived-command budget charged: %+v", left)
+		}
+	}
 	scan := scanMCPArguments(map[string]interface{}{"items": []interface{}{"git", "status"}}, []string{t.TempDir()}, nil)
 	if len(scan.Commands) != 0 || scan.Unverified {
 		t.Fatalf("plain list read as a command: %v, unverified %t", scan.Commands, scan.Unverified)
 	}
+	untouched(t, scan)
 	wide := make([]interface{}, maxMCPArgumentNodes)
 	for i := range wide {
 		wide[i] = "v"
@@ -359,5 +368,41 @@ func TestMCPArgumentListsOutsideCommandsAreNotConverted(t *testing.T) {
 	scan = scanMCPArguments(map[string]interface{}{"command": wide}, []string{t.TempDir()}, nil)
 	if !scan.Unverified || len(scan.Commands) != 0 {
 		t.Fatalf("list longer than the nodes left was read: %d commands, unverified %t", len(scan.Commands), scan.Unverified)
+	}
+	untouched(t, scan)
+}
+
+// Pairing commands with sibling argument lists classifies each key of an object once, so a
+// wide object costs linear work even when no pair can be joined.
+func TestMCPCommandPairingClassifiesEachKeyOnce(t *testing.T) {
+	wide := func(argsKeys int) map[string]interface{} {
+		object := map[string]interface{}{}
+		for i := 0; i < maxMCPArgumentNodes-argsKeys; i++ {
+			object[fmt.Sprintf("k%04d_command", i)] = "git"
+		}
+		for i := 0; i < argsKeys; i++ {
+			object[fmt.Sprintf("k%04d_args", i)] = []interface{}{"status"}
+		}
+		return object
+	}
+	for name, object := range map[string]map[string]interface{}{
+		"commands without arguments":      wide(0),
+		"commands with one argument list": wide(1),
+		"arguments without commands": func() map[string]interface{} {
+			object := map[string]interface{}{}
+			for i := 0; i < maxMCPArgumentNodes; i++ {
+				object[fmt.Sprintf("k%04d_args", i)] = []interface{}{"status"}
+			}
+			return object
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			budget := newMCPCommandBudget()
+			keys := sortedKeys(object)
+			commandWithArgs(object, keys, budget)
+			if budget.keysClassified != len(keys) {
+				t.Fatalf("classified %d keys of an object with %d", budget.keysClassified, len(keys))
+			}
+		})
 	}
 }

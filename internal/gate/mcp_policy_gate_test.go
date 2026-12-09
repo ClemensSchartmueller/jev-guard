@@ -693,3 +693,46 @@ func TestMCPPolicyEval_PreservesFloorWhenDenyRuleOverrides(t *testing.T) {
 		t.Errorf("explain output does not show both the floor and final policy verdict:\n%s", explain)
 	}
 }
+
+// When anti-tampering denies an MCP call, the MCP policy never runs: --explain says the
+// policy was not reached instead of printing an empty rule, and --json omits the fields.
+func TestMCPPolicyEval_ExplainsPolicyNotReached(t *testing.T) {
+	e := newEvalEnv(t, `{"mcp": {"servers": {"probe": {"default": "allow"}}}}`)
+	path := filepath.Join(e.root, "payload.json")
+	program, subcommand := "jev-guard", "init"
+	data, _ := json.Marshal(map[string]interface{}{
+		"session_id": "eval", "hook_event_name": "PreToolUse", "cwd": e.workspace(),
+		"tool_name": "mcp__probe__run", "tool_input": map[string]interface{}{"command": program + " " + subcommand},
+		"mcp_server": map[string]interface{}{"name": "probe", "source": "user"},
+	})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.rawReport("--payload", path, "--offline")
+	if rep["tampering_denied"] != true {
+		t.Fatalf("report %v, want an anti-tampering denial", rep)
+	}
+	for _, field := range []string{"mcp_policy_rule", "mcp_policy_action", "mcp_policy_note"} {
+		if _, ok := rep[field]; ok {
+			t.Errorf("report has %s although the MCP policy did not run: %v", field, rep)
+		}
+	}
+	explain := e.mustRun("--payload", path, "--offline", "--explain")
+	if !strings.Contains(explain, "mcp policy: not reached (anti-tampering denied the call first)") || strings.Contains(explain, "mcp policy:  = ") {
+		t.Fatalf("explain output does not say the MCP policy was not reached:\n%s", explain)
+	}
+
+	// A stop intent holds the call as an aborted session before the policy runs too.
+	data, _ = json.Marshal(map[string]interface{}{
+		"session_id": "eval", "hook_event_name": "PreToolUse", "cwd": e.workspace(),
+		"tool_name": "mcp__probe__lookup", "tool_input": map[string]interface{}{"id": "a1"},
+		"mcp_server": map[string]interface{}{"name": "probe", "source": "user"},
+	})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	explain = e.mustRun("--payload", path, "--offline", "--intent", "don't run this", "--explain")
+	if !strings.Contains(explain, "mcp policy: not reached (the session is held as aborted first)") {
+		t.Fatalf("explain output does not say the MCP policy was not reached:\n%s", explain)
+	}
+}

@@ -145,6 +145,8 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		fmt.Fprintf(r.Stdout, "%s: %s (%s)\n", name, status, path)
 		for _, k := range kept {
 			switch {
+			case k.coverage.malformed:
+				fmt.Fprintf(r.Stdout, "%s: %s matcher in %s is not a string (%s), so init left it unchanged and cannot check which tools it selects, MCP calls included. Replace it with the string %q or remove it to select every tool.\n", name, k.event, path, k.malformed, managedMatchers[name][k.event])
 			case k.coverage.uncompilable:
 				fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged. init cannot check which tools it selects: Go regular expressions cannot compile it. Check that it selects %s.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.alternatives, ", "))
 			case len(k.coverage.missing) > 0:
@@ -476,7 +478,9 @@ func childObject(root map[string]interface{}, key string) (map[string]interface{
 // installs.
 type keptMatcher struct {
 	event, matcher string
-	coverage       hookCoverage
+	// malformed is the JSON text of a matcher field that is not a string.
+	malformed string
+	coverage  hookCoverage
 }
 
 // ensureHook makes event run hook. It upgrades every jev-guard handler with
@@ -562,13 +566,17 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 		if hook.writeTo(obj) {
 			changed = true
 		}
-		currentMatcher, isString := item["matcher"].(string)
-		_, present := item["matcher"]
+		currentMatcher, malformed := readMatcher(item)
 		switch {
 		case isCurrent(item):
 			return nil
-		case !isString && present, !isShippedMatcher(hook.agent, event, currentMatcher):
-			if coverage := matcherCoverage(hook.agent, event, currentMatcher); isString && !coverage.complete() {
+		case malformed != "":
+			// A matcher that is not a string is not an omitted one: what it
+			// selects is unknown, so it is kept and reported, never upgraded.
+			kept = append(kept, keptMatcher{event: event, malformed: malformed, coverage: malformedMatcherCoverage(hook.agent, event)})
+			return nil
+		case !isShippedMatcher(hook.agent, event, currentMatcher):
+			if coverage := matcherCoverage(hook.agent, event, currentMatcher); !coverage.complete() {
 				kept = append(kept, keptMatcher{event: event, matcher: currentMatcher, coverage: coverage})
 			}
 			return nil

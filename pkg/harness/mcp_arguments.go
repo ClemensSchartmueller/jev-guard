@@ -24,6 +24,8 @@ type mcpArgumentScan struct {
 	Dirs           []string
 	Unverified     bool
 	LookupsSkipped bool
+	// derived is what the scan left of its derived-command budget.
+	derived *mcpCommandBudget
 }
 
 // pathArgKeySet holds PathArgKeys and CwdArgKeys, lower-cased.
@@ -196,6 +198,8 @@ const (
 type mcpCommandBudget struct {
 	combinations, words, bytes int
 	spent                      bool
+	// keysClassified counts the object keys commandWithArgs classified; it is not a bound.
+	keysClassified int
 }
 
 func newMCPCommandBudget() *mcpCommandBudget {
@@ -332,6 +336,7 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	var values []mcpArgumentString
 	formBudget := maxMCPArgumentForms
 	commands := newMCPCommandBudget()
+	scan.derived = commands
 	record := func(value string, ctx mcpKeyContext) {
 		scan.Strings = append(scan.Strings, MCPArgumentString{Text: value, PathKey: ctx.pathLike(), URLKey: ctx.urlKey, Envelope: ctx.envelope})
 		if ctx.inCommand {
@@ -405,13 +410,12 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
 			keys := sortedKeys(v)
-			joined := commandWithArgs(v, keys, commands)
+			joined, commandSibling := commandWithArgs(v, keys, commands)
 			scan.Commands = append(scan.Commands, joined...)
 			if commands.spent {
 				full, scan.Unverified = true, true
 				return
 			}
-			commandSibling := hasCommandKey(keys)
 			for _, key := range keys {
 				if full || !count() {
 					return
@@ -453,80 +457,107 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 	return scan
 }
 
-// commandWithArgs joins each command-like key of an object that holds a string or a list of
+// mcpCommandPart is a command or argument value of an object that holds a string or a list of
+// words, with the number and total length of its words.
+type mcpCommandPart struct {
+	value        interface{}
+	text         string
+	isText       bool
+	words, bytes int
+}
+
+func newMCPCommandPart(value interface{}) (mcpCommandPart, bool) {
+	if text, ok := value.(string); ok {
+		return mcpCommandPart{value: value, text: text, isText: true, words: fieldCount(text), bytes: len(text)}, true
+	}
+	words, bytes, ok := listSize(value)
+	return mcpCommandPart{value: value, words: words, bytes: bytes}, ok
+}
+
+// commandParts classifies each key of an object once. It returns the values of command-like
+// keys other than argument lists and the values of argument keys ("args", "argv",
+// "arguments") that hold a string or a list of words, and whether the object has a
+// command-like key other than an argument list.
+func commandParts(object map[string]interface{}, keys []string, budget *mcpCommandBudget) (commands, args []mcpCommandPart, commandKey bool) {
+	for _, key := range keys {
+		budget.keysClassified++
+		argsKey := isArgsKey(key)
+		command := !argsKey && IsCommandArgKey(key)
+		if !argsKey && !command {
+			continue
+		}
+		commandKey = commandKey || command
+		part, ok := newMCPCommandPart(object[key])
+		switch {
+		case !ok:
+		case argsKey:
+			args = append(args, part)
+		default:
+			commands = append(commands, part)
+		}
+	}
+	return commands, args, commandKey
+}
+
+// commandWithArgs joins each command-like value of an object that holds a string or a list of
 // words with each sibling argument value ("args", "argv", "arguments"): a server may run them
 // as one command. A string of arguments joins the command as one command string; a list of
 // arguments joins it as one argument list, a command string split into its words. Each
 // conversion and join is charged to budget before it allocates; when one does not fit, the
-// budget is spent and the commands joined so far are returned.
-func commandWithArgs(object map[string]interface{}, keys []string, budget *mcpCommandBudget) (joined []interface{}) {
-	for _, commandKey := range keys {
-		if !IsCommandArgKey(commandKey) || isArgsKey(commandKey) {
-			continue
-		}
-		command := object[commandKey]
-		text, isText := command.(string)
-		commandWords, commandBytes, isList := listSize(command)
-		if !isText && !isList {
-			continue
-		}
-		if isText {
-			commandWords, commandBytes = fieldCount(text), len(text)
-		}
+// budget is spent and the commands joined so far are returned. Each key is classified once,
+// and commandKey reports whether the object has a command-like key other than an argument list.
+func commandWithArgs(object map[string]interface{}, keys []string, budget *mcpCommandBudget) (joined []interface{}, commandKey bool) {
+	commands, args, commandKey := commandParts(object, keys, budget)
+	if len(commands) == 0 || len(args) == 0 {
+		return nil, commandKey
+	}
+	for _, command := range commands {
 		// Built once, on first use: the command as one quoted string and as its readings.
-		quoted, haveQuoted := text, isText
+		quoted, haveQuoted := command.text, command.isText
 		var readings [][]string
-		for _, argsKey := range keys {
-			if !isArgsKey(argsKey) {
-				continue
-			}
-			args := object[argsKey]
-			if argsText, ok := args.(string); ok {
+		for _, arg := range args {
+			if arg.isText {
 				if !haveQuoted {
 					// Quoting wraps each word in quotes and spells each quote in five bytes.
-					if !budget.charge(0, commandWords, 5*commandBytes+3*commandWords) {
-						return joined
+					if !budget.charge(0, command.words, 5*command.bytes+3*command.words) {
+						return joined, commandKey
 					}
-					words, _ := stringList(command)
+					words, _ := stringList(command.value)
 					quoted, haveQuoted = QuoteArgv(words), true
 				}
-				if !budget.charge(1, 1, len(quoted)+1+len(argsText)) {
-					return joined
+				if !budget.charge(1, 1, len(quoted)+1+len(arg.text)) {
+					return joined, commandKey
 				}
-				joined = append(joined, quoted+" "+argsText)
-				continue
-			}
-			argsWords, argsBytes, ok := listSize(args)
-			if !ok {
+				joined = append(joined, quoted+" "+arg.text)
 				continue
 			}
 			if readings == nil {
 				// A command string is read both as its words and, when that differs, as one
 				// program path that may contain spaces.
-				if !budget.charge(0, commandWords, commandBytes) {
-					return joined
+				if !budget.charge(0, command.words, command.bytes) {
+					return joined, commandKey
 				}
-				if isText {
-					readings = [][]string{strings.Fields(text)}
-					if len(readings[0]) != 1 || readings[0][0] != text {
-						readings = append(readings, []string{text})
+				if command.isText {
+					readings = [][]string{strings.Fields(command.text)}
+					if len(readings[0]) != 1 || readings[0][0] != command.text {
+						readings = append(readings, []string{command.text})
 					}
 				} else {
-					words, _ := stringList(command)
+					words, _ := stringList(command.value)
 					readings = [][]string{words}
 				}
 			}
-			if !budget.charge(0, argsWords, argsBytes) {
-				return joined
+			if !budget.charge(0, arg.words, arg.bytes) {
+				return joined, commandKey
 			}
-			argList, _ := stringList(args)
+			argList, _ := stringList(arg.value)
 			for _, words := range readings {
 				wordBytes := 0
 				for _, word := range words {
 					wordBytes += len(word)
 				}
-				if !budget.charge(1, len(words)+len(argList), wordBytes+argsBytes) {
-					return joined
+				if !budget.charge(1, len(words)+len(argList), wordBytes+arg.bytes) {
+					return joined, commandKey
 				}
 				argv := make([]interface{}, 0, len(words)+len(argList))
 				for _, word := range words {
@@ -539,17 +570,7 @@ func commandWithArgs(object map[string]interface{}, keys []string, budget *mcpCo
 			}
 		}
 	}
-	return joined
-}
-
-// hasCommandKey reports whether an object has a command-like key other than an argument list.
-func hasCommandKey(keys []string) bool {
-	for _, key := range keys {
-		if IsCommandArgKey(key) && !isArgsKey(key) {
-			return true
-		}
-	}
-	return false
+	return joined, commandKey
 }
 
 func (scan *mcpArgumentScan) collectFormsAndTargets(values []mcpArgumentString, dirs []string, lookups *mcpArgumentLookups) {

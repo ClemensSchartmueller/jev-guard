@@ -428,7 +428,17 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 			fmt.Fprintf(w, ", server %q, tool %q", m.Server, m.Tool)
 		}
 		fmt.Fprintln(w)
-		fmt.Fprintf(w, "    mcp policy: %s = %s (%s)\n", t.MCPRule.Name, t.MCPRule.Action, cfg.Sources["mcp"])
+		// A terminal verdict before the policy stage leaves the rule unset.
+		switch {
+		case t.MCPRule.Name != "":
+			fmt.Fprintf(w, "    mcp policy: %s = %s (%s)\n", t.MCPRule.Name, t.MCPRule.Action, cfg.Sources["mcp"])
+		case t.Tampering != nil:
+			fmt.Fprintln(w, "    mcp policy: not reached (anti-tampering denied the call first)")
+		case in.Aborted:
+			fmt.Fprintln(w, "    mcp policy: not reached (the session is held as aborted first)")
+		default:
+			fmt.Fprintln(w, "    mcp policy: not reached")
+		}
 		if t.MCPPolicyNote != "" {
 			fmt.Fprintf(w, "    mcp policy note: %s\n", t.MCPPolicyNote)
 		}

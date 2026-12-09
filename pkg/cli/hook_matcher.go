@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +30,32 @@ var shippedMatchers = map[string]map[string][]string{
 			"run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file",
 		},
 	},
+}
+
+// maxMalformedMatcherText bounds how much of a malformed matcher a message quotes.
+const maxMalformedMatcherText = 80
+
+// readMatcher returns the matcher of a hook group. An omitted matcher is ""
+// and selects every tool. malformed is the JSON text of a matcher field that
+// is present but not a string, such as a number, boolean, null, list or
+// object: the client may reject it or read it in a way init and doctor cannot
+// check, so what it selects is unknown (see malformedMatcherCoverage).
+func readMatcher(item map[string]interface{}) (matcher, malformed string) {
+	value, present := item["matcher"]
+	if !present {
+		return "", ""
+	}
+	if text, ok := value.(string); ok {
+		return text, ""
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) == 0 {
+		return "", "(unreadable)"
+	}
+	if len(raw) > maxMalformedMatcherText {
+		return "", string(raw[:maxMalformedMatcherText]) + "..."
+	}
+	return "", string(raw)
 }
 
 // isShippedMatcher reports whether an earlier jev-guard version installed
@@ -128,6 +155,9 @@ type hookCoverage struct {
 	// uncompilable is set when the matcher is an expression Go cannot
 	// compile, so which tools it selects is unknown.
 	uncompilable bool
+	// malformed is set when the matcher field is not a string, so which
+	// tools it selects is unknown.
+	malformed bool
 	// alternatives are the installed matcher's alternatives.
 	alternatives []string
 }
@@ -167,6 +197,16 @@ func matcherCoverage(agent, event, matcher string) hookCoverage {
 			coverage.unverified = append(coverage.unverified, alternative)
 		}
 	}
+	return coverage
+}
+
+// malformedMatcherCoverage is the coverage of a matcher field that is not a
+// string (see readMatcher): every alternative of the matcher init installs
+// for agent's event, MCP alternatives included, is unverified.
+func malformedMatcherCoverage(agent, event string) hookCoverage {
+	coverage := matcherCoverage(agent, event, managedMatchers[agent][event])
+	coverage.malformed = true
+	coverage.unverified = slices.Clone(coverage.alternatives)
 	return coverage
 }
 

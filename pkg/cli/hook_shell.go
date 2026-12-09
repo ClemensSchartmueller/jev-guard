@@ -36,6 +36,9 @@ type hookEntry struct {
 	commandWindows string // Codex's Windows-only command override
 	execForm       bool   // exec form: command is the executable, started without a shell
 	matcher        string // the tool matcher of the group the handler is in
+	// malformedMatcher is the JSON text of the group's matcher field when it
+	// is present but not a string (see readMatcher).
+	malformedMatcher string
 }
 
 // hookShellFor returns the shell the harness runs the hook in, and the command
