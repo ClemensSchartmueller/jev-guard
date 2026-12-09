@@ -250,8 +250,8 @@ var (
 	retryMaxSleep = 50 * time.Millisecond
 	retrySleep    = time.Sleep
 	retryable     = isTransientFSError
-	renameFunc    = os.Rename
-	readFileFunc  = os.ReadFile
+	renameFunc    = replaceFile
+	readFileFunc  = readSharedFile
 )
 
 // retryTransient runs fn until it succeeds, returns a non-transient error, or
