@@ -439,11 +439,12 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 		trace.FastpathRan = true
 		fastFilter = fastpath.NewFilter(checker, cfg)
 		if fastResult := fastFilter.EvaluateWith(call, e); fastResult != nil {
-			if call.MCP != nil {
-				fastResult = mcpDenyOverFloor(mcpRule, fastResult)
-			}
 			trace.Fastpath = fastResult
-			trace.Final = applyAuditMode(applyTaintWithLookups(call, fastResult, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
+			verdict := fastResult
+			if call.MCP != nil {
+				verdict = mcpDenyOverFloor(mcpRule, fastResult)
+			}
+			trace.Final = applyAuditMode(applyTaintWithLookups(call, verdict, cfg, sharedSensitiveChecker(cfg, fastFilter, e), e.Paths), mode)
 			return trace
 		}
 	} else {

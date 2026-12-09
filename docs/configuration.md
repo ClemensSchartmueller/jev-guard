@@ -140,20 +140,22 @@ The `mcp` object sets what happens to MCP tool and resource calls from Claude Co
 | Key | Accepted values | Meaning |
 | :--- | :--- | :--- |
 | `mcp.default` | `evaluate` (default), `ask`, `deny` | Any MCP call no other rule covers. `allow` is rejected. |
-| `mcp.servers.<server>.default` | `evaluate`, `allow`, `ask`, `deny` | Calls to that server without a tool rule. Without it, `mcp.default` applies. |
-| `mcp.servers.<server>.tools.<tool>` | `evaluate`, `allow`, `ask`, `deny` | One tool of that server. Antigravity resource operations are the tools `list_resources` and `read_resource`. |
+| `mcp.servers.<server>.default` | `evaluate`, `allow`, `ask`, `deny` | Calls to that server without a matching tool or resource rule. If omitted, `mcp.default` applies. |
+| `mcp.servers.<server>.tools.<tool>` | `evaluate`, `allow`, `ask`, `deny` | One callable tool or Antigravity resource operation of that server. The names `list_resources` and `read_resource` are reserved for resource operations. Callable tools with either name use the server or global default. |
 | `mcp.raw_tools.<raw_tool_name>` | `ask`, `deny` | A tool name exactly as the harness sends it, such as `mcp__github__delete_repository` or Antigravity's `mcp_github_delete_repository`. `allow` is rejected. |
 
 - `evaluate` sends the call through the usual checks and the judge. `ask` requires your confirmation, and `deny` blocks the call. Both are decided without the judge. `allow` lets the call proceed without the judge, with the limits described below.
 - Server, tool and raw tool names match case-insensitively and exactly. Globs and prefixes are not supported, so `list_issues` does not cover `list_issues_all`.
-- The most specific server rule applies: the tool rule, then the server's `default`, then `mcp.default`.
+- The matching tool or resource rule takes precedence over the server's `default`, followed by `mcp.default`.
 - A call matches `mcp.servers` only when the harness verified which server and tool it is (see [MCP calls](security-model.md#mcp-calls)). A call whose identity is not verified gets `mcp.default` and any matching `mcp.raw_tools` rule, never a server or tool rule, so it is never allowed by a rule.
 - An `mcp.raw_tools` rule applies to every MCP call with that raw name. It can only make the result stricter: it replaces the server rule when it is stricter.
-- Names that differ only in letter case are merged, and the strictest action applies.
+- Repeated keys and names that differ only in letter case are merged with a diagnostic. When the same rule is specified more than once, the strictest action applies in the order `deny`, `ask`, `evaluate`, `allow`.
 
 **What `allow` does.** `allow` is for MCP servers you trust. Do not put untrusted or arbitrary servers on `allow`; leave them on `evaluate` so the judge sees each call. An `allow` rule never overrides jev-guard's own checks. Anti-tampering, sensitive files, workspace boundary and argument-limit checks run first, and an `allow` rule cannot weaken their `ASK` or `DENY`. A `deny` rule still overrides their `ASK`. After those checks pass, `allow` skips the judge only if the call's arguments pass a strict check for plain text and plain `https` URLs (see [MCP calls](security-model.md#mcp-calls)). That check is a best-effort syntactic guard, not a proof that the call is safe. Other calls under an `allow` rule go to the judge, as under `evaluate`. In `taint_mode: enforce`, a call allowed by a rule still asks while the session is tainted, because every MCP call counts as network egress. For Claude Code and Codex, an allowed MCP call gets no output from jev-guard, so the harness's own permission rules still apply.
 
-**Invalid values.** An action that is not accepted at its key, including `allow` on `mcp.default` or `mcp.raw_tools`, is treated as `ask`. If `mcp` cannot be read (it is not an object, a value has the wrong JSON type, or it has an unknown key), every MCP call asks until it is fixed. Each problem is printed as a `jev-guard: ...` diagnostic. The rest of the user config still applies.
+Claude Code `allow` rules require the hook to report a user-scoped server through `mcp_server.source`. Claude Code v2.1.274 and later provides this field. Calls under an `allow` rule go to the judge when the source is missing, unknown or from another scope. Claude Code and Codex calls with absent or null `tool_input` also go to the judge under an `allow` rule. An empty object is valid for tools that take no arguments. [Claude Code PreToolUse input](https://code.claude.com/docs/en/hooks#pretooluse-input)
+
+**Invalid values.** An explicit empty string, `null`, or unsupported action is treated as `ask`. Omit a default field to inherit the next applicable default. An unreadable policy, including `mcp: null`, an unknown key, or a value with the wrong JSON type, sets the MCP policy to `ask` for all calls. Each problem is printed as a `jev-guard: ...` diagnostic. The rest of the user config still applies.
 
 `mcp` can be set only in the user config. Project configs, trusted or not, cannot set or change it.
 

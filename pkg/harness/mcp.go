@@ -25,6 +25,9 @@ type MCPCall struct {
 	RawToolName      string
 	Kind             MCPKind
 	IdentityVerified bool
+	// Claude Code reports the scope or provider of the resolved server definition.
+	ServerSource  string
+	ServerBuiltIn bool
 	// ArgumentsUnverified means the argument scan reached one of its work limits.
 	ArgumentsUnverified bool
 	// ArgumentForms holds the original strings and candidate spellings of every argument
@@ -47,7 +50,7 @@ type MCPCall struct {
 	// IsPatternArgKey), at any depth.
 	PatternArguments []MCPPatternArgument
 	// ArgumentsNotObject means the harness envelope's server arguments are missing or are not
-	// an object (Antigravity call_mcp_tool).
+	// an object.
 	ArgumentsNotObject bool
 	// ArgumentLookupsSkipped means a local-name probe was skipped because the name was too
 	// long to exist.
@@ -70,6 +73,8 @@ type MCPMetadata struct {
 	Tool             string `json:"tool,omitempty"`
 	Kind             string `json:"kind"`
 	IdentityVerified bool   `json:"identity_verified"`
+	ServerSource     string `json:"server_source,omitempty"`
+	ServerBuiltIn    bool   `json:"server_built_in,omitempty"`
 }
 
 // Metadata returns the reportable MCP block, or nil for a call that is not MCP.
@@ -83,6 +88,8 @@ func (m *MCPCall) Metadata() *MCPMetadata {
 		Tool:             m.Tool,
 		Kind:             string(m.Kind),
 		IdentityVerified: m.IdentityVerified,
+		ServerSource:     m.ServerSource,
+		ServerBuiltIn:    m.ServerBuiltIn,
 	}
 }
 
@@ -95,7 +102,9 @@ const (
 
 // claudeMCPServer is Claude Code's mcp_server envelope field.
 type claudeMCPServer struct {
-	Name string
+	Name    string
+	Source  string
+	BuiltIn bool
 }
 
 // normalizeClaudeMCP returns the MCP block of a Claude Code or Codex call, or nil when the
@@ -105,7 +114,13 @@ func normalizeClaudeMCP(h HarnessType, toolName string, args map[string]interfac
 	if !IsMCPTool(toolName) {
 		return nil
 	}
-	mcp := &MCPCall{Client: h, RawToolName: toolName, Kind: MCPKindTool, Arguments: argumentsOrEmpty(args)}
+	mcp := &MCPCall{
+		Client:             h,
+		RawToolName:        toolName,
+		Kind:               MCPKindTool,
+		Arguments:          argumentsOrEmpty(args),
+		ArgumentsNotObject: args == nil,
+	}
 	rest, exact := strings.CutPrefix(toolName, "mcp__")
 	if !exact {
 		return mcp
@@ -117,6 +132,7 @@ func normalizeClaudeMCP(h HarnessType, toolName string, args map[string]interfac
 		}
 		if tool, ok := strings.CutPrefix(rest, server.Name+"__"); ok && isIdentityName(tool) {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = server.Name, tool, true
+			mcp.ServerSource, mcp.ServerBuiltIn = server.Source, server.BuiltIn
 		}
 	case HarnessCodex:
 		name, tool, ok := strings.Cut(rest, "__")

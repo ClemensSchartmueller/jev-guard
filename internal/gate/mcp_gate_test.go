@@ -148,7 +148,7 @@ func (g *mcpGate) claudePayload(tool, server string, args map[string]interface{}
 		"tool_name": tool, "tool_input": args,
 	}
 	if server != "" {
-		payload["mcp_server"] = map[string]interface{}{"name": server, "source": "dynamic"}
+		payload["mcp_server"] = map[string]interface{}{"name": server, "source": "user"}
 	}
 	return payload
 }
@@ -289,6 +289,9 @@ func TestMCPGate_TypeSafeStateAndAudit(t *testing.T) {
 			want := map[string]interface{}{"client": string(tc.expected), "kind": tc.kind, "identity_verified": tc.verified}
 			if tc.server != "" {
 				want["server"], want["tool"] = tc.server, tc.tool
+			}
+			if tc.expected == harness.HarnessClaudeCode && tc.verified {
+				want["server_source"] = "user"
 			}
 			if fmt.Sprint(mcp) != fmt.Sprint(want) {
 				t.Fatalf("state.mcp = %v, want %v", mcp, want)

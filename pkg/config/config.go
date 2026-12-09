@@ -45,7 +45,8 @@ type Config struct {
 	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
 	// MCPRaw is the user config `mcp` object, validated by applyMCPConfig. A wrong JSON type
 	// inside it must not invalidate the whole file, so it is decoded separately.
-	MCPRaw          json.RawMessage    `json:"mcp,omitempty"`
+	MCPRaw          json.RawMessage `json:"mcp,omitempty"`
+	mcpEntries      mcpConfigEntries
 	TrustedCommands []string           `json:"trusted_commands,omitempty"`
 	Sources         map[string]string  `json:"-"`
 	Diagnostics     []string           `json:"-"`
@@ -419,7 +420,7 @@ func decodeUserConfig(data []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("user config must be a JSON object: %s", path)
 	}
 	var parsed Config
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := unmarshalUserConfig(data, &parsed); err != nil {
 		var syntax *json.SyntaxError
 		if errors.As(err, &syntax) {
 			return nil, fmt.Errorf("user config must be a JSON object: %s", path)
@@ -427,6 +428,23 @@ func decodeUserConfig(data []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid user config: %w", err)
 	}
 	return &parsed, nil
+}
+
+// unmarshalUserConfig uses the same JSON field matching as Config while collecting
+// all mcp members, including repeats, before validating the MCP policy.
+func unmarshalUserConfig(data []byte, parsed *Config) error {
+	wire := struct {
+		*Config
+		MCP mcpConfigEntries `json:"mcp"`
+	}{Config: parsed}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	parsed.mcpEntries = wire.MCP
+	if len(wire.MCP) > 0 {
+		parsed.MCPRaw = wire.MCP[len(wire.MCP)-1]
+	}
+	return nil
 }
 
 // TrustRegistryPath returns the user-owned registry that approves exact project config contents.
@@ -1058,7 +1076,7 @@ func applyUserConfig(cfg *Config, filePath string) {
 	}
 
 	var fileCfg Config
-	if err := json.Unmarshal(data, &fileCfg); err == nil {
+	if err := unmarshalUserConfig(data, &fileCfg); err == nil {
 		applyUserFileConfig(cfg, &fileCfg, filepath.Dir(filePath))
 	} else {
 		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config ignored because it is invalid JSON: %v", err))
@@ -1155,7 +1173,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.TrustedCommands = mergeUniqueStrings(DefaultTrustedCommands(), fileCfg.TrustedCommands)
 		cfg.Sources["trusted_commands"] = "user config and built-in defaults"
 	}
-	applyMCPConfig(cfg, fileCfg.MCPRaw)
+	applyMCPConfig(cfg, fileCfg.mcpEntries)
 	if invalid {
 		cfg.Mode = "enforcing"
 		cfg.Sources["mode"] = "safe fallback after invalid user config"

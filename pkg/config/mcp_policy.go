@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	"jev-guard/pkg/harness"
@@ -99,7 +98,7 @@ func (c *Config) MCPRule(call *harness.MCPCall) MCPRule {
 		server := mcpName(call.Server)
 		if s := p.servers[server]; s != nil {
 			tool := mcpName(call.Tool)
-			if action, ok := s.tools[tool]; ok {
+			if action, ok := s.tools[tool]; ok && mcpToolRuleKind(tool) == call.Kind {
 				rule = MCPRule{Action: action, Name: "mcp.servers." + server + ".tools." + tool}
 			} else if s.defaultAction != "" {
 				rule = MCPRule{Action: s.defaultAction, Name: "mcp.servers." + server + ".default"}
@@ -113,6 +112,17 @@ func (c *Config) MCPRule(call *harness.MCPCall) MCPRule {
 	return rule
 }
 
+// The resource operation names in tools are reserved for Antigravity resource calls.
+// A callable tool with either name uses the server or global default.
+func mcpToolRuleKind(name string) harness.MCPKind {
+	switch name {
+	case "list_resources", "read_resource":
+		return harness.MCPKindResource
+	default:
+		return harness.MCPKindTool
+	}
+}
+
 // HasMCPPolicy reports whether the user config sets an mcp object.
 func (c *Config) HasMCPPolicy() bool {
 	return c.mcp != nil
@@ -122,101 +132,144 @@ func mcpName(name string) string {
 	return strings.ToLower(name)
 }
 
-// applyMCPConfig validates the user config `mcp` object. Invalid input never loosens the
-// policy: an unreadable object makes every MCP call ask, an invalid or rejected action is
-// treated as ask, and names that differ only in case keep the strictest action.
-func applyMCPConfig(cfg *Config, raw json.RawMessage) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || string(raw) == "null" {
+// mcpConfigEntries captures each mcp member of the user config in its original form.
+type mcpConfigEntries []json.RawMessage
+
+func (entries *mcpConfigEntries) UnmarshalJSON(raw []byte) error {
+	*entries = append(*entries, bytes.Clone(raw))
+	return nil
+}
+
+// applyMCPConfig validates the user policy. Repeated objects merge their rules, and
+// repeated actions on the same rule use the strictest validated action.
+func applyMCPConfig(cfg *Config, entries mcpConfigEntries) {
+	if len(entries) == 0 {
 		return
 	}
-	var written MCPConfig
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&written); err != nil {
-		cfg.mcp = &mcpPolicy{defaultAction: MCPAsk}
-		cfg.Sources["mcp"] = "safe fallback after invalid user config"
-		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config mcp ignored: %v; every MCP call asks until it is fixed", err))
-		return
+	d := mcpPolicyDecoder{cfg: cfg}
+	if len(entries) > 1 {
+		d.duplicate("mcp", false)
 	}
 	p := &mcpPolicy{defaultAction: MCPEvaluate, servers: map[string]*mcpServerPolicy{}, rawTools: map[string]MCPAction{}}
-	diagnose := func(format string, args ...interface{}) {
-		cfg.Diagnostics = append(cfg.Diagnostics, "user config "+fmt.Sprintf(format, args...))
-	}
-	// check returns the action to use for a written value at path.
-	check := func(path string, value MCPAction, allowOK bool) MCPAction {
-		switch value {
-		case MCPEvaluate, MCPAsk, MCPDeny:
-			return value
-		case MCPAllow:
-			if allowOK {
-				return value
+	for _, raw := range entries {
+		if err := d.object(raw, "mcp", func(field string, value json.RawMessage) error {
+			switch field {
+			case "default":
+				action, err := d.action(value, "mcp.default", MCPEvaluate)
+				p.defaultAction = stricterMCPAction(p.defaultAction, action)
+				return err
+			case "servers":
+				return d.servers(value, p.servers)
+			case "raw_tools":
+				return d.rules(value, "mcp.raw_tools", p.rawTools, MCPAsk)
+			default:
+				return fmt.Errorf("unknown key %q in mcp", field)
 			}
-			diagnose("%s %q rejected: allow is only accepted under mcp.servers; using ask", path, value)
-			return MCPAsk
+		}); err != nil {
+			cfg.mcp = &mcpPolicy{defaultAction: MCPAsk}
+			cfg.Sources["mcp"] = "safe fallback after invalid user config"
+			d.diagnose("mcp ignored: %v; every MCP call asks until it is fixed", err)
+			return
 		}
-		diagnose("%s %q ignored: expected evaluate, allow, ask or deny; using ask", path, value)
-		return MCPAsk
-	}
-	if written.Default != "" {
-		p.defaultAction = check("mcp.default", written.Default, false)
-	}
-	for _, name := range sortedKeys(written.Servers) {
-		server := written.Servers[name]
-		key := mcpName(name)
-		s := p.servers[key]
-		if s == nil {
-			s = &mcpServerPolicy{tools: map[string]MCPAction{}}
-			p.servers[key] = s
-		} else {
-			diagnose("mcp.servers has more than one entry for %q (names are case-insensitive); the strictest action applies", key)
-		}
-		if server.Default != "" {
-			action := check("mcp.servers."+name+".default", server.Default, true)
-			if s.defaultAction == "" {
-				s.defaultAction = action
-			} else {
-				s.defaultAction = stricterMCPAction(s.defaultAction, action)
-			}
-		}
-		for _, toolName := range sortedKeys(server.Tools) {
-			action := check("mcp.servers."+name+".tools."+toolName, server.Tools[toolName], true)
-			tool := mcpName(toolName)
-			if previous, ok := s.tools[tool]; ok {
-				diagnose("mcp.servers.%s.tools has more than one entry for %q (names are case-insensitive); the strictest action applies", key, tool)
-				action = stricterMCPAction(previous, action)
-			}
-			s.tools[tool] = action
-		}
-	}
-	for _, name := range sortedKeys(written.RawTools) {
-		action := written.RawTools[name]
-		path := "mcp.raw_tools." + name
-		switch action {
-		case MCPAsk, MCPDeny:
-		case MCPAllow, MCPEvaluate:
-			diagnose("%s %q rejected: raw tool rules accept only ask or deny; using ask", path, action)
-			action = MCPAsk
-		default:
-			diagnose("%s %q ignored: expected ask or deny; using ask", path, action)
-			action = MCPAsk
-		}
-		key := mcpName(name)
-		if previous, ok := p.rawTools[key]; ok {
-			diagnose("mcp.raw_tools has more than one entry for %q (names are case-insensitive); the strictest action applies", key)
-			action = stricterMCPAction(previous, action)
-		}
-		p.rawTools[key] = action
 	}
 	cfg.mcp = p
 	cfg.Sources["mcp"] = "user config"
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+type mcpPolicyDecoder struct {
+	cfg *Config
+}
+
+func (d mcpPolicyDecoder) diagnose(format string, args ...interface{}) {
+	d.cfg.Diagnostics = append(d.cfg.Diagnostics, "user config "+fmt.Sprintf(format, args...))
+}
+
+func (d mcpPolicyDecoder) duplicate(path string, caseVariant bool) {
+	if caseVariant {
+		d.diagnose("duplicate key %s (names are case-insensitive); the strictest action applies", path)
+		return
 	}
-	sort.Strings(keys)
-	return keys
+	d.diagnose("duplicate key %s in MCP policy; the strictest action applies", path)
+}
+
+// object reads each JSON member in order, preserving repeated names before validation.
+func (d mcpPolicyDecoder) object(raw json.RawMessage, path string, visit func(string, json.RawMessage) error) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return fmt.Errorf("%s must be an object", path)
+	}
+	seen := map[string]string{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name := token.(string)
+		key := mcpName(name)
+		if previous, ok := seen[key]; ok {
+			d.duplicate(path+"."+key, previous != name)
+		}
+		seen[key] = name
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return err
+		}
+		if err := visit(key, value); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
+}
+
+func (d mcpPolicyDecoder) servers(raw json.RawMessage, servers map[string]*mcpServerPolicy) error {
+	const path = "mcp.servers"
+	return d.object(raw, path, func(name string, value json.RawMessage) error {
+		serverPath := path + "." + name
+		s := servers[name]
+		if s == nil {
+			s = &mcpServerPolicy{tools: map[string]MCPAction{}}
+			servers[name] = s
+		}
+		return d.object(value, serverPath, func(field string, value json.RawMessage) error {
+			switch field {
+			case "default":
+				action, err := d.action(value, serverPath+".default", MCPAllow)
+				s.defaultAction = stricterMCPAction(s.defaultAction, action)
+				return err
+			case "tools":
+				return d.rules(value, serverPath+".tools", s.tools, MCPAllow)
+			default:
+				return fmt.Errorf("unknown key %q in %s", field, serverPath)
+			}
+		})
+	})
+}
+
+func (d mcpPolicyDecoder) rules(raw json.RawMessage, path string, rules map[string]MCPAction, leastAllowed MCPAction) error {
+	return d.object(raw, path, func(name string, value json.RawMessage) error {
+		action, err := d.action(value, path+"."+name, leastAllowed)
+		rules[name] = stricterMCPAction(rules[name], action)
+		return err
+	})
+}
+
+func (d mcpPolicyDecoder) action(raw json.RawMessage, path string, leastAllowed MCPAction) (MCPAction, error) {
+	var action MCPAction
+	if err := json.Unmarshal(raw, &action); err != nil {
+		return "", fmt.Errorf("%s must be a string", path)
+	}
+	if mcpActionRank(action) >= mcpActionRank(leastAllowed) {
+		return action, nil
+	}
+	switch {
+	case leastAllowed == MCPAsk && (action == MCPAllow || action == MCPEvaluate):
+		d.diagnose("%s %q rejected: raw tool rules accept only ask or deny; using ask", path, action)
+	case action == MCPAllow:
+		d.diagnose("%s %q rejected: allow is only accepted under mcp.servers; using ask", path, action)
+	default:
+		d.diagnose("%s %s ignored: invalid MCP action; using ask", path, raw)
+	}
+	return MCPAsk, nil
 }

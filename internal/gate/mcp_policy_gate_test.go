@@ -53,6 +53,106 @@ func TestMCPPolicyGate_AllowRuleAllowsEligibleCallWithoutJudge(t *testing.T) {
 	}
 }
 
+func TestMCPPolicyGate_ClaudeAllowRequiresUserProvenance(t *testing.T) {
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"tools":{"lookup":"allow"}}}}`
+	for _, tc := range []struct {
+		name   string
+		source interface{}
+		judged bool
+	}{
+		{"user", "user", false},
+		{"project", "project", true},
+		{"local", "local", true},
+		{"dynamic", "dynamic", true},
+		{"unknown", "future-scope", true},
+		{"missing", nil, true},
+		{"malformed", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := g.claudePayload("mcp__probe__lookup", "probe", map[string]interface{}{"id": "a1"})
+			server := map[string]interface{}{"name": "probe"}
+			if tc.source != nil {
+				server["source"] = tc.source
+			}
+			payload["mcp_server"] = server
+			before := len(g.judgeRequests())
+			requireMCPAllowed(t, harness.HarnessClaudeCode, g.runFresh(t, harness.HarnessClaudeCode, payload))
+			judged := len(g.judgeRequests()) > before
+			if judged != tc.judged {
+				t.Fatalf("reached judge = %t, want %t", judged, tc.judged)
+			}
+			if tc.judged {
+				note, _ := g.lastAudit()["mcp_policy"].(string)
+				if !strings.Contains(note, "user-scoped") {
+					t.Fatalf("audit note %q does not explain the provenance requirement", note)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPPolicyGate_AntigravityResourceSelectorsOnlyMatchResources(t *testing.T) {
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"tools":{"list_resources":"allow","read_resource":"allow","lookup":"allow"}}}}`
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]interface{}
+		judged     bool
+	}{
+		{"list resources", "list_resources", map[string]interface{}{"ServerName": "probe"}, false},
+		{"read resource", "read_resource", map[string]interface{}{"ServerName": "probe", "Uri": "https://docs.example.com/guide"}, false},
+		{"callable list_resources", "call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "list_resources", "Arguments": map[string]interface{}{}}, true},
+		{"callable read_resource", "call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "read_resource", "Arguments": map[string]interface{}{}}, true},
+		{"callable lookup", "call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(g.judgeRequests())
+			requireMCPAllowed(t, harness.HarnessAntigravity, g.runFresh(t, harness.HarnessAntigravity, g.antigravityPayload(tc.tool, tc.args)))
+			judged := len(g.judgeRequests()) > before
+			if judged != tc.judged {
+				t.Fatalf("reached judge = %t, want %t", judged, tc.judged)
+			}
+		})
+	}
+}
+
+func TestMCPPolicyGate_ClaudeAndCodexAllowRequireAnArgumentObject(t *testing.T) {
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+	for _, hc := range g.harnessCases()[:2] {
+		for _, tc := range []struct {
+			name   string
+			input  map[string]interface{}
+			omit   bool
+			judged bool
+		}{
+			{"omitted", nil, true, true},
+			{"null", nil, false, true},
+			{"empty object", map[string]interface{}{}, false, false},
+		} {
+			t.Run(hc.name+"/"+tc.name, func(t *testing.T) {
+				payload := hc.payload(tc.input)
+				if tc.omit {
+					delete(payload, "tool_input")
+				}
+				before := len(g.judgeRequests())
+				requireMCPAllowed(t, hc.expected, g.runFresh(t, hc.expected, payload))
+				judged := len(g.judgeRequests()) > before
+				if judged != tc.judged {
+					t.Fatalf("reached judge = %t, want %t", judged, tc.judged)
+				}
+				if tc.judged {
+					note, _ := g.lastAudit()["mcp_policy"].(string)
+					if !strings.Contains(note, "arguments are not an object") {
+						t.Fatalf("audit note %q does not explain the argument requirement", note)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 	for _, tc := range []struct {
 		policy, source string
@@ -237,7 +337,7 @@ func TestMCPPolicyEval_ReportsRule(t *testing.T) {
 		path := filepath.Join(e.root, "payload.json")
 		data, _ := json.Marshal(map[string]interface{}{
 			"session_id": "eval", "hook_event_name": "PreToolUse", "cwd": ws,
-			"tool_name": "mcp__probe__lookup", "tool_input": args, "mcp_server": map[string]interface{}{"name": "probe"},
+			"tool_name": "mcp__probe__lookup", "tool_input": args, "mcp_server": map[string]interface{}{"name": "probe", "source": "user"},
 		})
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
@@ -258,5 +358,33 @@ func TestMCPPolicyEval_ReportsRule(t *testing.T) {
 	explain := e.mustRun("--payload", payload(map[string]interface{}{"path": "notes/a.txt"}), "--offline", "--explain")
 	if !strings.Contains(explain, "mcp policy: mcp.servers.probe.default = allow") || !strings.Contains(explain, "not eligible") {
 		t.Fatalf("explain output does not show the MCP policy:\n%s", explain)
+	}
+}
+
+func TestMCPPolicyEval_PreservesFloorWhenDenyRuleOverrides(t *testing.T) {
+	e := newEvalEnv(t, `{
+		"fastpath_enabled":false,
+		"sensitive_files":["private-notes.txt"],
+		"mcp":{"servers":{"probe":{"tools":{"lookup":"deny"}}}}
+	}`)
+	payload := filepath.Join(e.root, "payload.json")
+	raw := `{"hook_event_name":"PreToolUse","cwd":` + jsonString(e.workspace()) +
+		`,"tool_name":"mcp__probe__lookup","mcp_server":{"name":"probe","source":"user"},"tool_input":{"path":"private-notes.txt"}}`
+	if err := os.WriteFile(payload, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.report("--payload", payload, "--offline")
+	requireVerdict(t, rep, harness.DecisionDeny, sourceMCPPolicyDeny)
+	const rule = "mcp.servers.probe.tools.lookup"
+	if rep.MCPPolicyRule != rule || rep.MCPPolicyAction != "deny" || !strings.Contains(rep.Reason, rule) {
+		t.Errorf("final policy rule or reason missing from report: %+v", rep)
+	}
+	if !rep.FastpathRan || rep.FastpathDecision != "ask" || !strings.Contains(rep.FastpathReason, "private-notes.txt") {
+		t.Errorf("fastpath reported %q (%s), want the sensitive-file ask", rep.FastpathDecision, rep.FastpathReason)
+	}
+	explain := e.mustRun("--payload", payload, "--offline", "--explain")
+	if !strings.Contains(explain, "verdict: ask - Access to sensitive file") ||
+		!strings.Contains(explain, "DENY: Action blocked: MCP policy "+rule+" is deny") {
+		t.Errorf("explain output does not show both the floor and final policy verdict:\n%s", explain)
 	}
 }

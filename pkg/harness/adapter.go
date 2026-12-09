@@ -125,10 +125,12 @@ func normalizeClaudePayload(payload *ClaudePayload, expected HarnessType) *Norma
 	return call
 }
 
-// decodeClaudeMCPServer reads mcp_server.name. Any other shape names no server.
+// decodeClaudeMCPServer reads the server name and provenance supplied by Claude Code.
 func decodeClaudeMCPServer(raw json.RawMessage) *claudeMCPServer {
 	var server struct {
-		Name interface{} `json:"name"`
+		Name    interface{} `json:"name"`
+		Source  interface{} `json:"source"`
+		BuiltIn interface{} `json:"built_in"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &server) != nil {
 		return nil
@@ -137,7 +139,9 @@ func decodeClaudeMCPServer(raw json.RawMessage) *claudeMCPServer {
 	if !ok {
 		return nil
 	}
-	return &claudeMCPServer{Name: name}
+	source, _ := server.Source.(string)
+	builtIn, _ := server.BuiltIn.(bool)
+	return &claudeMCPServer{Name: name, Source: source, BuiltIn: builtIn}
 }
 
 // ParseIngestPayload parses prompt-bearing hook payloads or explicit ingest JSON.

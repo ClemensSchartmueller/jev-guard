@@ -132,6 +132,35 @@ func TestMCPPolicy_DefaultsToEvaluateWithoutConfig(t *testing.T) {
 	}
 }
 
+func TestMCPPolicy_DefaultFieldPresence(t *testing.T) {
+	env := newMCPPolicyEnv(t)
+	call := env.codex("mcp__github__list_issues")
+	for _, tc := range []struct {
+		name, userConfig     string
+		action               MCPAction
+		ruleName, diagnostic string
+	}{
+		{"omitted mcp", `{}`, MCPEvaluate, "mcp.default", ""},
+		{"empty mcp object", `{"mcp":{}}`, MCPEvaluate, "mcp.default", ""},
+		{"null mcp", `{"mcp":null}`, MCPAsk, "mcp.default", "user config mcp ignored"},
+		{"empty global default", `{"mcp":{"default":""}}`, MCPAsk, "mcp.default", "mcp.default"},
+		{"null global default", `{"mcp":{"default":null}}`, MCPAsk, "mcp.default", "mcp.default"},
+		{"omitted server default", `{"mcp":{"default":"deny","servers":{"github":{}}}}`, MCPDeny, "mcp.default", ""},
+		{"empty server default", `{"mcp":{"default":"deny","servers":{"github":{"default":""}}}}`, MCPAsk, "mcp.servers.github.default", "mcp.servers.github.default"},
+		{"null server default", `{"mcp":{"default":"deny","servers":{"github":{"default":null}}}}`, MCPAsk, "mcp.servers.github.default", "mcp.servers.github.default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := env.load(tc.userConfig, call)
+			if rule := cfg.MCPRule(call.MCP); rule.Action != tc.action || rule.Name != tc.ruleName {
+				t.Errorf("rule = %+v, want %s from %s", rule, tc.action, tc.ruleName)
+			}
+			if tc.diagnostic == "" && len(cfg.Diagnostics) != 0 || tc.diagnostic != "" && !diagnosticsMention(cfg.Diagnostics, tc.diagnostic) {
+				t.Errorf("diagnostics = %q, want %q", cfg.Diagnostics, tc.diagnostic)
+			}
+		})
+	}
+}
+
 func diagnosticsMention(diagnostics []string, fragment string) bool {
 	for _, d := range diagnostics {
 		if strings.Contains(d, fragment) {
@@ -213,6 +242,35 @@ func TestMCPPolicy_NamesDifferingOnlyInCaseKeepTheStrictestAction(t *testing.T) 
 	}
 	if !diagnosticsMention(cfg.Diagnostics, "case-insensitive") {
 		t.Errorf("diagnostics %q do not report the duplicate names", cfg.Diagnostics)
+	}
+}
+
+func TestMCPPolicy_ExactDuplicateKeysKeepTheStrictestRule(t *testing.T) {
+	env := newMCPPolicyEnv(t)
+	call := env.codex("mcp__github__list_issues")
+	for _, tc := range []struct {
+		name, userConfig, ruleName, duplicatePath string
+	}{
+		{"mcp", `{"mcp":{"default":"deny"},"mcp":{"default":"evaluate"}}`, "mcp.default", "mcp"},
+		{"global default", `{"mcp":{"default":"deny","default":"evaluate"}}`, "mcp.default", "mcp.default"},
+		{"servers", `{"mcp":{"servers":{"github":{"default":"deny"}},"servers":{"github":{"default":"allow"}}}}`, "mcp.servers.github.default", "mcp.servers"},
+		{"server", `{"mcp":{"servers":{"github":{"default":"deny"},"github":{"default":"allow"}}}}`, "mcp.servers.github.default", "mcp.servers.github"},
+		{"server default", `{"mcp":{"servers":{"github":{"default":"deny","default":"allow"}}}}`, "mcp.servers.github.default", "mcp.servers.github.default"},
+		{"tools", `{"mcp":{"servers":{"github":{"tools":{"list_issues":"deny"},"tools":{"list_issues":"allow"}}}}}`, "mcp.servers.github.tools.list_issues", "mcp.servers.github.tools"},
+		{"tool", `{"mcp":{"servers":{"github":{"tools":{"list_issues":"deny","list_issues":"allow"}}}}}`, "mcp.servers.github.tools.list_issues", "mcp.servers.github.tools.list_issues"},
+		{"raw tools", `{"mcp":{"raw_tools":{"mcp__github__list_issues":"deny"},"raw_tools":{"mcp__github__list_issues":"ask"}}}`, "mcp.raw_tools.mcp__github__list_issues", "mcp.raw_tools"},
+		{"raw tool", `{"mcp":{"raw_tools":{"mcp__github__list_issues":"deny","mcp__github__list_issues":"ask"}}}`, "mcp.raw_tools.mcp__github__list_issues", "mcp.raw_tools.mcp__github__list_issues"},
+		{"stricter last", `{"mcp":{"default":"evaluate","default":"deny"}}`, "mcp.default", "mcp.default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := env.load(tc.userConfig, call)
+			if rule := cfg.MCPRule(call.MCP); rule.Action != MCPDeny || rule.Name != tc.ruleName {
+				t.Errorf("rule = %+v, want deny from %s", rule, tc.ruleName)
+			}
+			if !diagnosticsMention(cfg.Diagnostics, "duplicate key "+tc.duplicatePath+" ") {
+				t.Errorf("diagnostics %q do not report the duplicate at %s", cfg.Diagnostics, tc.duplicatePath)
+			}
+		})
 	}
 }
 

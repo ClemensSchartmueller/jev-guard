@@ -81,7 +81,7 @@ func TestClaudeMCPFixtureNormalizesVerified(t *testing.T) {
 	call := parseFixture(t, claudeMCPFixtures, "direct_pre_tool_use.json", HarnessUnknown)
 	requireMCP(t, call, MCPCall{
 		Client: HarnessClaudeCode, Server: "probe", Tool: "delete_record", RawToolName: "mcp__probe__delete_record",
-		Kind: MCPKindTool, IdentityVerified: true, Arguments: map[string]interface{}{"id": "a1"},
+		Kind: MCPKindTool, IdentityVerified: true, ServerSource: "dynamic", Arguments: map[string]interface{}{"id": "a1"},
 	})
 }
 

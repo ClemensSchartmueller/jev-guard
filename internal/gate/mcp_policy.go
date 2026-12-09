@@ -15,17 +15,15 @@ const (
 	sourceMCPPolicyDeny  = "mcp_policy_deny"
 )
 
-// mcpAllowSkipsJudge decides whether a call that matched a user MCP `allow` rule is allowed
-// without System One. It returns true only for a verified MCP identity whose arguments pass
-// fastpath.MCPAllowEligibility, a best-effort syntactic guard; otherwise it returns the
-// reason, and the call goes to the judge exactly as under `evaluate`. The deterministic
-// floors have already run when it is called.
-//
-// This is the single switch for what an allow rule means: to make allow rules never skip
-// the judge, return false here.
+// mcpAllowSkipsJudge runs after the deterministic floors. It requires verified identity,
+// user scope on Claude Code, and arguments that pass the syntactic eligibility check.
+// A matched allow rule that fails this check continues to the judge as under evaluate.
 func mcpAllowSkipsJudge(call *harness.NormalizedToolCall, filter *fastpath.Filter) (bool, string) {
 	if call.MCP == nil || !call.MCP.IdentityVerified {
 		return false, "MCP identity is not verified"
+	}
+	if call.MCP.Client == harness.HarnessClaudeCode && call.MCP.ServerSource != "user" {
+		return false, "Claude Code did not report a user-scoped MCP server"
 	}
 	return filter.MCPAllowEligibility(call)
 }
