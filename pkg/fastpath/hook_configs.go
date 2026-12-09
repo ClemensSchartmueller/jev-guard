@@ -56,9 +56,12 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		if command, ok := raw.(string); ok {
 			commands = append(commands, command)
 		} else {
+			// An argument list is read as the shell text that runs exactly those words, and an
+			// interpreter's inline script in it is read from the list itself.
 			words := stringValues(raw)
-			commands = append(commands, strings.Join(words, " "))
+			commands = append(commands, harness.QuoteArgv(words))
 			commands = append(commands, reader.CommandPayloads(words)...)
+			targets = append(targets, hookArgvLiteralTargets(words, reader)...)
 		}
 	}
 	bash := call.Harness.UsesBash(call.ToolName)
@@ -524,4 +527,18 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// hookArgvLiteralTargets returns the literals of an inline interpreter script in an argument
+// list (see hookInterpreterLiterals), as targets the server may write or remove.
+func hookArgvLiteralTargets(words []string, reader *shell.Reader) []string {
+	words = hookUnwrap(words, reader)
+	if len(words) == 0 {
+		return nil
+	}
+	var targets []string
+	for _, literal := range hookInterpreterLiterals(shell.ProgramName(words[0]), words) {
+		targets = append(targets, "\x00d"+literal)
+	}
+	return targets
 }

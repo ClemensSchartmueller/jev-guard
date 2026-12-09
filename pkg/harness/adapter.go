@@ -341,9 +341,19 @@ func joinArgv(val interface{}) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		words = append(words, quoteWord(word))
+		words = append(words, word)
 	}
-	return strings.Join(words, " "), true
+	return QuoteArgv(words), true
+}
+
+// QuoteArgv returns the shell text that runs exactly the argument list words: each word that
+// is not plainly safe is single-quoted, as Python's shlex.join does.
+func QuoteArgv(words []string) string {
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		quoted[i] = quoteWord(word)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func quoteWord(word string) string {
