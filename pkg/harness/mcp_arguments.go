@@ -1,10 +1,12 @@
 package harness
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -182,7 +184,8 @@ func isRegexPatternKey(key string) bool {
 // sibling argument list (see commandWithArgs). A call over it is marked ArgumentsUnverified.
 const maxMCPCommandCombinations = 256
 
-// stringList returns the words of a non-empty list of strings.
+// stringList returns the words of a non-empty list of strings. A number or boolean in the list
+// is the word a server passes for it ("1", "true"); any other item makes it not a list of words.
 func stringList(value interface{}) ([]string, bool) {
 	list, ok := value.([]interface{})
 	if !ok || len(list) == 0 {
@@ -190,22 +193,20 @@ func stringList(value interface{}) ([]string, bool) {
 	}
 	words := make([]string, 0, len(list))
 	for _, item := range list {
-		word, ok := item.(string)
-		if !ok {
+		switch v := item.(type) {
+		case string:
+			words = append(words, v)
+		case float64:
+			words = append(words, strconv.FormatFloat(v, 'f', -1, 64))
+		case json.Number:
+			words = append(words, v.String())
+		case bool:
+			words = append(words, strconv.FormatBool(v))
+		default:
 			return nil, false
 		}
-		words = append(words, word)
 	}
 	return words, true
-}
-
-// commandWords returns a command-like key's value as the leading words of an argument list:
-// a string is one word, a list of strings its words.
-func commandWords(value interface{}) ([]string, bool) {
-	if text, ok := value.(string); ok {
-		return []string{text}, true
-	}
-	return stringList(value)
 }
 
 // mcpArgumentString holds the context in which the scanner read a key or value.
@@ -321,13 +322,11 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				scan.Strings = append(scan.Strings, MCPArgumentString{PathKey: true})
 			}
 			keys := sortedKeys(v)
-			for _, argv := range commandWithArgs(v, keys) {
-				if combinations++; combinations > maxMCPCommandCombinations {
-					scan.Unverified = true
-					break
-				}
-				scan.Commands = append(scan.Commands, argv)
-			}
+			joined, complete := commandWithArgs(v, keys, maxMCPCommandCombinations-combinations)
+			combinations += len(joined)
+			scan.Commands = append(scan.Commands, joined...)
+			scan.Unverified = scan.Unverified || !complete
+			commandSibling := hasCommandKey(keys)
 			for _, key := range keys {
 				if full || !count() {
 					return
@@ -340,6 +339,8 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 				})
 				commandKey := IsCommandArgKey(key)
 				scan.CommandKey = scan.CommandKey || commandKey
+				// The argument list of a sibling command is command material too.
+				commandKey = commandKey || commandSibling && isArgsKey(key) && !envelopeKey
 				patternKey := IsPatternArgKey(key)
 				regex := ctx.inRegex
 				if patternKey {
@@ -368,34 +369,58 @@ func scanMCPArguments(args map[string]interface{}, bases []string, envelope map[
 }
 
 // commandWithArgs joins each command-like key of an object that holds a string or a list of
-// strings with each sibling argument list ("args", "argv", "arguments"): a server may run
-// them as one argument list.
-func commandWithArgs(object map[string]interface{}, keys []string) [][]interface{} {
-	var joined [][]interface{}
+// words with each sibling argument value ("args", "argv", "arguments"): a server may run them
+// as one command. A string of arguments joins the command as one command string; a list of
+// arguments joins it as one argument list, a command string split into its words. It builds
+// at most budget joined commands and reports complete false when there are more.
+func commandWithArgs(object map[string]interface{}, keys []string, budget int) (joined []interface{}, complete bool) {
 	for _, commandKey := range keys {
 		if !IsCommandArgKey(commandKey) || isArgsKey(commandKey) {
 			continue
 		}
-		command, ok := commandWords(object[commandKey])
-		if !ok {
+		text, isText := object[commandKey].(string)
+		words, isList := stringList(object[commandKey])
+		if !isText && !isList {
 			continue
+		}
+		if isText {
+			words = strings.Fields(text)
+		} else {
+			text = QuoteArgv(words)
 		}
 		for _, argsKey := range keys {
 			if !isArgsKey(argsKey) {
 				continue
 			}
-			args, ok := stringList(object[argsKey])
-			if !ok {
+			var command interface{}
+			if argsText, ok := object[argsKey].(string); ok {
+				command = text + " " + argsText
+			} else if args, ok := stringList(object[argsKey]); ok {
+				argv := make([]interface{}, 0, len(words)+len(args))
+				for _, word := range append(append([]string{}, words...), args...) {
+					argv = append(argv, word)
+				}
+				command = argv
+			} else {
 				continue
 			}
-			argv := make([]interface{}, 0, len(command)+len(args))
-			for _, word := range append(append([]string{}, command...), args...) {
-				argv = append(argv, word)
+			if len(joined) >= budget {
+				return joined, false
 			}
-			joined = append(joined, argv)
+			joined = append(joined, command)
 		}
 	}
-	return joined
+	return joined, true
+}
+
+// hasCommandKey reports whether an object has a command-like key other than an argument list.
+func hasCommandKey(keys []string) bool {
+	for _, key := range keys {
+		if IsCommandArgKey(key) && !isArgsKey(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (scan *mcpArgumentScan) collectFormsAndTargets(values []mcpArgumentString, dirs []string, lookups *mcpArgumentLookups) {

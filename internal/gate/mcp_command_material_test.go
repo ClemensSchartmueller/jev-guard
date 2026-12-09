@@ -1,8 +1,10 @@
 package gate
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"jev-guard/pkg/harness"
 )
@@ -96,5 +98,43 @@ func TestMCPGate_BenignCallsWithoutCommandKeysReachJudge(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A command next to its arguments is read as one command whatever the shapes: a string of
+// arguments joins the command string, a command string of several words starts the argument
+// list, and an argument list holding numbers or booleans is still an argument list.
+func TestMCPGate_CommandJoinedWithArgumentsOfAnyShape(t *testing.T) {
+	env := newMCPPathEnv(t)
+	for _, noFast := range []bool{false, true} {
+		env.g.noFast = noFast
+		env.run(t, []mcpPathCase{
+			{name: "args string", args: map[string]interface{}{"command": "bash", "args": "-c 'rm jalias'"}, want: harness.DecisionDeny},
+			{name: "arguments string", args: map[string]interface{}{"command": "sh", "arguments": "-c 'rm jalias'"}, want: harness.DecisionDeny},
+			{name: "argv string", args: map[string]interface{}{"cmd": "bash", "argv": "-c 'rm halias'"}, want: harness.DecisionAsk},
+			{name: "self invocation args string", args: map[string]interface{}{"command": "jev-guard", "args": "init"}, want: harness.DecisionDeny},
+			{name: "multi-word command with args list", args: map[string]interface{}{"command": "bash -c", "args": []interface{}{"rm jalias"}}, want: harness.DecisionDeny},
+			{name: "sudo command with args list", args: map[string]interface{}{"command": "sudo jev-guard", "args": []interface{}{"init"}}, want: harness.DecisionDeny},
+			{name: "multi-word command with arguments list", args: map[string]interface{}{"command": "sh -c", "arguments": []interface{}{"rm halias"}}, want: harness.DecisionAsk},
+			{name: "arguments object", args: map[string]interface{}{"command": "bash", "arguments": map[string]interface{}{"script": "rm jalias"}}, want: harness.DecisionDeny},
+			{name: "arguments list of lists", args: map[string]interface{}{"command": "run", "arguments": []interface{}{[]interface{}{"rm", "jalias"}}}, want: harness.DecisionDeny},
+			{name: "args list with a number", args: map[string]interface{}{"command": "jev-guard", "args": []interface{}{"init", 1}}, want: harness.DecisionDeny},
+			{name: "argv list with a boolean", args: map[string]interface{}{"argv": []interface{}{"jev-guard", "init", true}}, want: harness.DecisionDeny},
+		})
+	}
+}
+
+// Many command keys next to many argument lists hold the call without building every pairing.
+func TestMCPGate_CommandCombinationsOverLimitAsk(t *testing.T) {
+	env := newMCPPathEnv(t)
+	args := map[string]interface{}{}
+	for i := 0; i < 1000; i++ {
+		args[fmt.Sprintf("run%dCommand", i)] = []interface{}{"echo", "a"}
+		args[fmt.Sprintf("run%dArgs", i)] = []interface{}{"b", "c"}
+	}
+	start := time.Now()
+	env.run(t, []mcpPathCase{{name: "combinations", args: args, want: harness.DecisionAsk}})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("took %v", elapsed)
 	}
 }
