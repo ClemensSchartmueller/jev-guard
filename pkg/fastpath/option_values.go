@@ -26,7 +26,7 @@ const (
 	valueFilterText
 	// valueFilterChar is one filter text character, such as a field delimiter.
 	valueFilterChar
-	// valueFieldList is one field, character or byte position or range of cut: 2, 2-, 2-5.
+	// valueFieldList is one field, character or byte position or range for cut: 2, -2, 2-, 2-5.
 	valueFieldList
 	// valueSortKey is one sort key without a comma: a field, an optional .character and
 	// ordering letters, such as 2, 2n or 1.3r.
@@ -114,9 +114,12 @@ func (o valueOption) accepts(value string) bool {
 	case valueFilterText:
 		return isFilterText(value)
 	case valueFilterChar:
-		return len(value) == 1 && isFilterText(value)
+		return value == "=" || len(value) == 1 && isFilterText(value)
 	case valueFieldList:
 		start, end, ranged := strings.Cut(value, "-")
+		if ranged && start == "" {
+			return isUint(end)
+		}
 		return isUint(start) && (!ranged || end == "" || isUint(end))
 	case valueSortKey:
 		return isSortKey(value)

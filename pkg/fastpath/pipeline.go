@@ -1,6 +1,8 @@
 package fastpath
 
 import (
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -50,15 +52,16 @@ func (e *Evaluation) pipelineStages(text string) (stages []string, ok bool) {
 	// A backslash escapes in POSIX shells, is literal in PowerShell, and changes which
 	// quotes a Windows program reads after cmd.exe has read them its own way. Where a
 	// stage ends must not depend on it.
-	if strings.ContainsRune(text, '\\') {
+	if len(text) > shell.MaxCommandBytes || containsUntrustedShellBytes(text) || strings.ContainsRune(text, '\\') {
 		return nil, false
 	}
-	stages = strings.Split(text, "|")
+	stages = strings.SplitN(text, "|", maxPipelineStages+1)
 	if len(stages) < 2 || len(stages) > maxPipelineStages {
 		return nil, false
 	}
 	for i, stage := range stages {
-		if stages[i] = strings.Trim(stage, " \t"); stages[i] == "" {
+		stages[i] = strings.Trim(stage, " \t")
+		if stages[i] == "" || !pipelineQuotesBalanced(stages[i]) {
 			return nil, false
 		}
 	}
@@ -74,6 +77,24 @@ func (e *Evaluation) pipelineStages(text string) (stages []string, ok bool) {
 		}
 	}
 	return stages, true
+}
+
+// POSIX and PowerShell honor both quote kinds. cmd.exe only honors double quotes.
+// The lexers retain words from unterminated quotes for the invariant checks, so check
+// explicitly that each raw stage closes its quotes before trusting it.
+func pipelineQuotesBalanced(stage string) bool {
+	if strings.Count(stage, `"`)%2 != 0 {
+		return false
+	}
+	var quote byte
+	for i := 0; i < len(stage); i++ {
+		if c := stage[i]; c == quote {
+			quote = 0
+		} else if quote == 0 && (c == '\'' || c == '"') {
+			quote = c
+		}
+	}
+	return quote == 0
 }
 
 // stdinFilter is the argument policy of a filter stage. Its file operands are never
@@ -109,7 +130,7 @@ var stdinFilters = map[string]stdinFilter{
 		values: append(append(
 			valueOptions(valueFilterChar, "-d", "--delimiter"),
 			valueOptions(valueFieldList, "-f", "--fields", "-c", "--characters", "-b", "--bytes")...),
-			valueOption{name: "--output-delimiter", kind: valueSafeString}),
+			valueOption{name: "--output-delimiter", kind: valueFilterText}),
 	}},
 	"tr": {
 		trustedCommandSpec: trustedCommandSpec{
@@ -120,7 +141,7 @@ var stdinFilters = map[string]stdinFilter{
 		minOperands: 1, maxOperands: 2,
 	},
 	"grep": grepFilter("ivcnowxFEq", "--extended-regexp"),
-	"rg":   grepFilter("ivcnowxFqSNh", "--smart-case", "--no-line-number", "--no-filename"),
+	"rg":   grepFilter("ivcnowxFqSNh", "--smart-case", "--no-line-number", "--no-filename", "--no-config"),
 }
 
 // headTailFilter is head and tail reading stdin: their file-reader options without operands.
@@ -198,19 +219,23 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 	if !ok {
 		return false, nil
 	}
+	// Windows sort uses slash options and can take a bare argument as an input file.
+	if runtime.GOOS == "windows" && name == "sort" && args != "" {
+		return false, nil
+	}
+	usesRGConfig := name == "rg" && os.Getenv("RIPGREP_CONFIG_PATH") != ""
 	for _, modes := range pipelineLexModes {
 		words := e.Lex(stage, modes[1]).Words
 		if len(words) == 0 || words[0] != name {
 			return false, nil
 		}
-		readings := [][]string{words[1:]}
-		if modes[1] == shell.LexPowerShell {
-			readings = append(readings, powerShellArrayElements(words[1:]))
+		argv := words[1:]
+		if !filter.accepts(argv) {
+			return false, nil
 		}
-		for _, reading := range readings {
-			if !filter.accepts(reading) {
-				return false, nil
-			}
+		// Ripgrep can load additional arguments from a configuration file.
+		if usesRGConfig && !slices.Contains(argv, "--no-config") {
+			return false, nil
 		}
 	}
 	if args == "" {
@@ -273,32 +298,30 @@ func isSortKey(value string) bool {
 	return isUint(field) && (!dotted || isUint(char))
 }
 
-// commandStagesSpelling returns command with each control operator character replaced by a
-// space, so that every command and pipeline stage in it reads as separate words, whatever
-// the quoting around the operator. It is an extra reading for the sensitive-file checks,
-// never a replacement for the command.
-func commandStagesSpelling(command string) string {
-	if !strings.ContainsAny(command, controlOperatorBytes) {
-		return command
+// sensitivePipelineStages retains each shell's stage arguments, including when only one
+// shell sees a pipeline. The sensitive-file checks also inspect the whole command.
+func (e *Evaluation) sensitivePipelineStages(command string) (stages [][]string) {
+	if len(command) > shell.MaxCommandBytes || !strings.ContainsRune(command, '|') {
+		return nil
 	}
-	return strings.Map(func(r rune) rune {
-		if strings.ContainsRune(controlOperatorBytes, r) {
-			return ' '
+	var readings [][]string
+	for _, modes := range pipelineLexModes {
+		words := e.Lex(command, modes[0]).Words
+		if slices.ContainsFunc(readings, func(previous []string) bool { return slices.Equal(previous, words) }) {
+			continue
 		}
-		return r
-	}, command)
+		readings = append(readings, words)
+		if read, ok := shell.PipelineStages(words); ok && len(read) > 1 {
+			stages = append(stages, read...)
+		}
+	}
+	return stages
 }
 
-// controlOperatorBytes are the characters that end a command, a pipeline stage or a word in
-// some shell: pipes, chains, redirections and groups.
-const controlOperatorBytes = "|&;<>()"
-
-// sensitiveWords returns the words of command (see Evaluation.read) followed by those of
-// each command and pipeline stage in it read on its own (see commandStagesSpelling).
-func (e *Evaluation) sensitiveWords(command string) []string {
+// sensitiveWords combines the whole command and stage words for lexical and resolved checks.
+func (e *Evaluation) sensitiveWords(command string, stages [][]string) []string {
 	words := e.read(command).words
-	staged := commandStagesSpelling(command)
-	if staged == command {
+	if len(stages) == 0 {
 		return words
 	}
 	seen := make(map[string]bool, len(words))
@@ -306,10 +329,12 @@ func (e *Evaluation) sensitiveWords(command string) []string {
 		seen[word] = true
 	}
 	words = slices.Clone(words)
-	for _, word := range e.read(staged).words {
-		if !seen[word] {
-			seen[word] = true
-			words = append(words, word)
+	for _, stage := range stages {
+		for _, word := range stage {
+			if !seen[word] {
+				seen[word] = true
+				words = append(words, word)
+			}
 		}
 	}
 	return words

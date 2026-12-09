@@ -3,6 +3,7 @@ package fastpath
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"jev-guard/pkg/config"
@@ -10,11 +11,11 @@ import (
 
 func TestReadOnlyPipelinesFastPath(t *testing.T) {
 	ws, _ := inspectionWorkspace(t)
+	t.Setenv("RIPGREP_CONFIG_PATH", "")
 	requireTrustedCommands(t, ws, []string{
 		"cat notes.txt | wc -l",
 		"cat notes.txt|wc -l",
 		"cat notes.txt | grep ordinary | wc -l",
-		"head -n 20 notes.txt | sort -r | uniq -c | sort -n",
 		"git status --short | wc -l",
 		"git log --oneline | head -n 20",
 		"git log -p -- src/main.go | grep -c TODO",
@@ -27,8 +28,7 @@ func TestReadOnlyPipelinesFastPath(t *testing.T) {
 		"cat notes.txt | rg -iSN ordinary",
 		"cat notes.txt | head -5 | tail -n +2",
 		"cat notes.txt | wc -lwcmL",
-		"cat notes.txt | sort -k 2 -t x -rnufVhsbc",
-		"cat notes.txt | sort -k2n | uniq -f 1 -s 2 -w 3 -cdDui",
+		"cat notes.txt | uniq -f 1 -s 2 -w 3 -cdDui",
 		"cat notes.txt | cut -d \" \" -f 2",
 		"cat notes.txt | cut -dx -f1-3 -s --complement",
 		"cat notes.txt | cut -c 1- --output-delimiter=x",
@@ -39,6 +39,20 @@ func TestReadOnlyPipelinesFastPath(t *testing.T) {
 		"echo version=1 | grep version=",
 		"uname -a | tr a-z A-Z",
 	}, nil)
+}
+
+func TestPipelineSortOptions(t *testing.T) {
+	ws, _ := inspectionWorkspace(t)
+	commands := []string{
+		"head -n 20 notes.txt | sort -r | uniq -c | sort -n",
+		"cat notes.txt | sort -k 2 -t x -rnufVhsbc",
+		"cat notes.txt | sort -k2n",
+	}
+	if runtime.GOOS == "windows" {
+		requireTrustedCommands(t, ws, nil, commands)
+	} else {
+		requireTrustedCommands(t, ws, commands, nil)
+	}
 }
 
 func TestPipelinesDeferUnlessEveryShellSplitsTheSameStages(t *testing.T) {
@@ -113,7 +127,7 @@ func TestPipelineFiltersReadOnlyStdin(t *testing.T) {
 		"uniq -c out", "tr -x a b", "tr a b c",
 		// Values: typed, never a comma (PowerShell reads an array), quote or pattern.
 		"cut -f 1,2", "cut -f1,2", "cut -d , -f 1", "cut -d, -f1", "sort -k 2,2", "sort -k2,2n", "sort -t , -k 2",
-		"grep a,b", "grep -e a,b", "tr a,b c", "cut -f x", "cut -f -3", "sort -k x", "uniq -f x", "grep -m x a", "grep -m -1 a",
+		"grep a,b", "grep -e a,b", "tr a,b c", "cut -f x", "cut -f -", "sort -k x", "uniq -f x", "grep -m x a", "grep -m -1 a",
 		"head -n x", "cut -d xy -f 1", "cut -d \"\" -f 1",
 		"grep *", "grep x*", "grep [a]", "grep a?", "tr [:upper:] x", "grep ~", "grep ~/x", "grep /etc/passwd", "grep ../x",
 		"grep C:x", "grep a:b", "grep -e=x", "grep =x", "grep \"\"", "grep 'a b'",
@@ -164,4 +178,3 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 		assertSensitiveAsk(t, xdgFilter, command, call)
 	}
 }
-
