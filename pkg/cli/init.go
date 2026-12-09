@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"jev-guard/pkg/hookconfig"
@@ -141,7 +144,11 @@ func (r *Runner) handleInit(args []string) (Action, int) {
 		}
 		fmt.Fprintf(r.Stdout, "%s: %s (%s)\n", name, status, path)
 		for _, k := range kept {
-			fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged; the matcher this version installs also selects %s. Add them to the matcher to have jev-guard check those tools.\n", name, k.event, k.matcher, path, strings.Join(k.missing, ", "))
+			if k.coverage.unverified {
+				fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged. init cannot check which tools it selects: Go regular expressions cannot compile it. Check that it selects %s.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.alternatives, ", "))
+				continue
+			}
+			fmt.Fprintf(r.Stdout, "%s: %s matcher %q in %s was not installed by jev-guard, so init left it unchanged; the matcher this version installs also selects %s. Add them to the matcher to have jev-guard check those tools.\n", name, k.event, k.matcher, path, strings.Join(k.coverage.missing, ", "))
 		}
 	}
 	if codexChanged {
@@ -462,20 +469,22 @@ func childObject(root map[string]interface{}, key string) (map[string]interface{
 }
 
 // keptMatcher is a jev-guard hook whose matcher init left alone because no
-// jev-guard version installed it, with the tools the matcher init installs
-// would add.
+// jev-guard version installed it, with what it selects of the matcher init
+// installs.
 type keptMatcher struct {
 	event, matcher string
-	missing        []string
+	coverage       hookCoverage
 }
 
 // ensureHook makes event run hook. It upgrades every jev-guard handler with
 // the same role in place, whatever form an older init wrote it in, and adds
 // one when there is none. A handler's matcher is replaced only when it is one
 // an earlier version installed (see shippedMatchers); a matcher set up by
-// hand is kept and returned when it skips tools matcher selects. Of several
-// handlers under earlier versions' matchers, one is upgraded and the others
-// are removed, so the hook does not run twice for one call.
+// hand is kept and returned when init cannot show that it selects every tool
+// matcher selects. A handler under an earlier version's matcher is removed
+// only when another jev-guard handler under matcher runs for every call it
+// ran for (see coverageKey), so the hook does not run twice for one call;
+// otherwise it moves to matcher.
 func ensureHook(section map[string]interface{}, event, matcher string, hook managedHook, configure func(map[string]interface{}) bool) (bool, []keptMatcher, error) {
 	var entries []interface{}
 	if value, ok := section[event]; ok {
@@ -508,13 +517,29 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 		}
 		return nil
 	}
-	current := false
+	isCurrent := func(item map[string]interface{}) bool {
+		currentMatcher, isString := item["matcher"].(string)
+		_, present := item["matcher"]
+		return currentMatcher == matcher && (isString || !present)
+	}
+	// First check every handler, so that a refusal leaves the file as it was,
+	// and note what the handlers already under matcher run for.
+	current := map[string]bool{}
 	err := handlers(func(_ handlerAt, item, obj map[string]interface{}) error {
-		if field, mixed := foreignCommandField(obj, hook.agent); mixed && field == "command" {
-			return mixedHandlerError(event, field)
+		if field, mixed := foreignCommandField(obj, hook.agent); mixed {
+			if field == "command" {
+				return mixedHandlerError(event, field, "init cannot update it without changing that program")
+			}
+			// Codex applies the handler's other fields on every platform.
+			if changed := sharedFieldChanges(obj, configure); len(changed) > 0 {
+				return mixedHandlerError(event, field, fmt.Sprintf("init would change its %s, which also apply to that program", strings.Join(changed, " and ")))
+			}
+			if m, _ := item["matcher"].(string); !isCurrent(item) && isShippedMatcher(hook.agent, event, m) {
+				return mixedHandlerError(event, field, "init would move or remove it together with that program")
+			}
 		}
-		if m, _ := item["matcher"].(string); m == matcher {
-			current = true
+		if isCurrent(item) {
+			current[coverageKey(obj, hook, configure)] = true
 		}
 		return nil
 	})
@@ -527,6 +552,7 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 	stale := map[handlerAt]bool{}
 	err = handlers(func(at handlerAt, item, obj map[string]interface{}) error {
 		found = true
+		key := coverageKey(obj, hook, configure)
 		if configure != nil && configure(obj) {
 			changed = true
 		}
@@ -536,40 +562,34 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 		currentMatcher, isString := item["matcher"].(string)
 		_, present := item["matcher"]
 		switch {
-		case currentMatcher == matcher && (isString || !present):
+		case isCurrent(item):
 			return nil
 		case !isString && present, !isShippedMatcher(hook.agent, event, currentMatcher):
-			if missing := missingFromMatcher(hook.agent, event, currentMatcher); isString && len(missing) > 0 {
-				kept = append(kept, keptMatcher{event: event, matcher: currentMatcher, missing: missing})
+			if coverage := matcherCoverage(hook.agent, event, currentMatcher); isString && !coverage.complete() {
+				kept = append(kept, keptMatcher{event: event, matcher: currentMatcher, coverage: coverage})
 			}
 			return nil
 		}
-		// The handler moves to a new matcher or goes away: another program
-		// in it would move or go with it.
-		if field, mixed := foreignCommandField(obj, hook.agent); mixed {
-			return mixedHandlerError(event, field)
-		}
-		switch {
-		case current:
+		changed = true
+		if current[key] {
+			// A handler under matcher already runs for every call this one did.
 			stale[at] = true
-		default:
-			current = true
-			changed = true
-			if hooks := item["hooks"].([]interface{}); len(hooks) == 1 {
-				setMatcher(item, matcher)
-				return nil
-			}
-			// Keep the shared matcher's behavior for unrelated handlers.
-			stale[at] = true
-			split = append(split, newHookEntry(matcher, obj))
+			return nil
 		}
+		current[key] = true
+		if hooks := item["hooks"].([]interface{}); len(hooks) == 1 {
+			setMatcher(item, matcher)
+			return nil
+		}
+		// Keep the shared matcher's behavior for unrelated handlers.
+		stale[at] = true
+		split = append(split, newHookEntry(matcher, obj))
 		return nil
 	})
 	if err != nil {
 		return false, nil, err
 	}
 	if len(stale) > 0 {
-		changed = true
 		entries = removeHandlers(entries, stale)
 	}
 	if len(split) > 0 || len(stale) > 0 {
@@ -588,10 +608,52 @@ func ensureHook(section map[string]interface{}, event, matcher string, hook mana
 	return true, nil, nil
 }
 
+// coverageKey describes which calls a jev-guard handler runs for once init
+// has upgraded it: every field except those init writes. Two handlers with
+// the same key under one matcher run for the same calls, so one of them is
+// redundant. Any other difference, such as a Claude Code "if" filter, a
+// status message or a failure policy init does not set, gives a different
+// key, and both handlers stay.
+func coverageKey(obj map[string]interface{}, hook managedHook, configure func(map[string]interface{}) bool) string {
+	upgraded := maps.Clone(obj)
+	hook.writeTo(upgraded)
+	if configure != nil {
+		configure(upgraded)
+		// configure keeps any timeout at or above its minimum, so timeouts
+		// may still differ; they do not change which calls run the hook.
+		delete(upgraded, "timeout")
+	}
+	data, err := json.Marshal(upgraded)
+	if err != nil {
+		// Not expected for decoded JSON; a unique key keeps the handler.
+		return fmt.Sprintf("%p", obj)
+	}
+	return string(data)
+}
+
+// sharedFieldChanges names the fields configure would change in a handler,
+// such as "timeout" and "onFailure".
+func sharedFieldChanges(obj map[string]interface{}, configure func(map[string]interface{}) bool) []string {
+	if configure == nil {
+		return nil
+	}
+	upgraded := maps.Clone(obj)
+	if !configure(upgraded) {
+		return nil
+	}
+	var changed []string
+	for _, key := range slices.Sorted(maps.Keys(upgraded)) {
+		if !reflect.DeepEqual(obj[key], upgraded[key]) {
+			changed = append(changed, key)
+		}
+	}
+	return changed
+}
+
 // mixedHandlerError explains why init refuses a Codex handler that also runs
 // another program through field.
-func mixedHandlerError(event, field string) error {
-	return fmt.Errorf("a %s handler runs jev-guard on one platform and another program through %q on the other; init cannot update it without changing that program, so the file was left unchanged. Move the other program into a handler of its own and run init again", event, field)
+func mixedHandlerError(event, field, reason string) error {
+	return fmt.Errorf("a %s handler runs jev-guard on one platform and another program through %q on the other; %s, so the file was left unchanged. Move the other program into a handler of its own and run init again", event, field, reason)
 }
 
 // handlerAt is the position of a hook handler: its group's index in the

@@ -304,8 +304,8 @@ func initCommand(agent, scope string) string {
 // reportStaleMatcher checks the matchers of the jev-guard hooks for event in
 // one scope, and reports whether it warned. A matcher an earlier version
 // installed is stale until init runs again. A matcher set up by hand, which
-// init leaves alone, warns only when it skips tools this version's matcher
-// selects, and names them.
+// init leaves alone, warns when it skips tools this version's matcher
+// selects, naming them, and when doctor cannot read it.
 func reportStaleMatcher(report func(level, format string, a ...interface{}), label, agent, event string, scope hookScope, entries []hookEntry) bool {
 	want := managedMatchers[agent][event]
 	reapprove := ""
@@ -317,17 +317,20 @@ func reportStaleMatcher(report func(level, format string, a ...interface{}), lab
 		if entry.matcher == want {
 			continue
 		}
+		coverage := matcherCoverage(agent, event, entry.matcher)
 		mcp := ""
-		if missesMCP(agent, entry.matcher) {
+		if coverage.missesMCP(agent) {
 			mcp = ", and it does not cover MCP calls"
 		}
-		if isShippedMatcher(agent, event, entry.matcher) {
+		switch {
+		case isShippedMatcher(agent, event, entry.matcher):
 			report(doctorWarn, "%s (%s): %s matcher in %s scope (%s) is from an earlier jev-guard version and differs from the one this version installs%s; run `%s`%s", label, agent, event, scope.name, scope.path, mcp, initCommand(agent, scope.name), reapprove)
 			warned = true
-			continue
-		}
-		if missing := missingFromMatcher(agent, event, entry.matcher); len(missing) > 0 {
-			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; it does not select %s, which this version's matcher covers%s. Add them to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(missing, ", "), mcp, reapprove)
+		case coverage.unverified:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; its coverage is unverified because doctor reads matchers with Go regular expressions, which cannot compile this one. Check that it selects %s%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.alternatives, ", "), reapprove)
+			warned = true
+		case len(coverage.missing) > 0:
+			report(doctorWarn, "%s (%s): %s matcher %q in %s scope (%s) was set up by hand, so init leaves it unchanged; it does not select %s, which this version's matcher covers%s. Add them to the matcher%s", label, agent, event, entry.matcher, scope.name, scope.path, strings.Join(coverage.missing, ", "), mcp, reapprove)
 			warned = true
 		}
 	}
