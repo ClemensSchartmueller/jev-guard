@@ -51,15 +51,24 @@ func ExecuteGate(expectedHarness harness.HarnessType) int {
 	return runGate(ctx, expectedHarness, nil, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
-const postToolUseProtocol harness.HarnessType = "post_tool_use"
+// Reply protocols of post-tool events. A post event that cannot finish still
+// replies in its harness's post protocol: nothing for Claude Code (the reason
+// goes to stderr) and the empty object for Antigravity.
+const (
+	postToolUseProtocol            harness.HarnessType = "post_tool_use"
+	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
+)
 
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, initialize func() error, streams hookStreams) (code int) {
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
 		current := protocol.Load().(harness.HarnessType)
-		if current == postToolUseProtocol {
+		switch current {
+		case postToolUseProtocol:
 			return hookReply{diagnostic: reason}
+		case antigravityPostToolUseProtocol:
+			return hookReply{output: []byte("{}\n"), diagnostic: reason}
 		}
 		return formatHookReply(&harness.NormalizedToolCall{Harness: current}, harness.EvaluationResult{
 			Decision: harness.DecisionAsk,
@@ -80,51 +89,99 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, initializ
 }
 
 func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func() error, protocol *atomic.Value, failure func(string) hookReply) hookReply {
-	input, err := readStandardInput(streams.input)
-	if err != nil {
-		return failure("Failed to read standard input: " + err.Error())
-	}
-
 	expected := protocol.Load().(harness.HarnessType)
-	call, post, err := harness.ParseGatePayload(input, expected)
-	if err != nil {
-		return failure("Failed to parse tool call payload: " + err.Error())
+	input, err := readStandardInput(streams.input)
+	var call *harness.NormalizedToolCall
+	var post bool
+	var readFailure string
+	oversized := errors.Is(err, errHookInputTooLarge)
+	switch {
+	case oversized:
+		call, post = harness.ParseTruncatedGatePayload(input, expected)
+		if call == nil {
+			return failure("Failed to read standard input: " + err.Error())
+		}
+		if !post {
+			readFailure = "Failed to read standard input: " + err.Error()
+		}
+	case err != nil:
+		return failure("Failed to read standard input: " + err.Error())
+	default:
+		call, post, err = harness.ParseGatePayload(input, expected)
+		if err != nil {
+			return failure("Failed to parse tool call payload: " + err.Error())
+		}
 	}
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
-	if post {
+	switch {
+	case post && call.Harness == harness.HarnessAntigravity:
+		protocol.Store(antigravityPostToolUseProtocol)
+	case post:
 		protocol.Store(postToolUseProtocol)
-	} else {
+	case readFailure == "":
 		protocol.Store(call.Harness)
+	}
+
+	if post || readFailure != "" {
+		reply := evaluateTaintHook(call, post, oversized, initialize, streams.stderr)
+		if readFailure != "" {
+			return failure(readFailure)
+		}
+		return reply
 	}
 
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if initialize == nil {
-		cfg, err = config.LoadHookConfig(call, lookups, post)
-	} else {
-		// In-process tests provide startup and profile seams.
-		err = initialize()
-		if err == nil || post {
-			cfg = gateLoadConfig(call)
-		}
+		cfg, err = config.LoadHookConfig(call, lookups, false)
+	} else if err = initialize(); err == nil {
+		cfg = gateLoadConfig(call)
 	}
 	if err != nil {
-		if !post {
-			return failure("Cannot initialize user config: " + err.Error())
-		}
-		fmt.Fprintf(streams.stderr, "jev-guard: cannot initialize user config: %v\n", err)
+		return failure("Cannot initialize user config: " + err.Error())
 	}
-	for _, diagnostic := range cfg.Diagnostics {
-		fmt.Fprintf(streams.stderr, "jev-guard: %s\n", diagnostic)
+	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+}
+
+func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, initialize func() error, stderr io.Writer) hookReply {
+	var cfg *config.Config
+	var err error
+	if initialize == nil {
+		cfg, err = config.LoadHookConfig(call, nil, true)
+	} else {
+		// In-process tests supply settings independently of startup.
+		cfg = gateLoadConfig(call)
 	}
+
+	// Publish taint before sending optional diagnostics or preparing a hold.
+	var reply hookReply
 	if post {
 		var output bytes.Buffer
-		code := runPostToolUse(call, cfg, &output, streams.stderr)
-		return hookReply{exitCode: code, output: output.Bytes()}
+		code := runPostToolUse(call, cfg, &output, stderr)
+		reply = hookReply{exitCode: code, output: output.Bytes()}
+	} else {
+		markToolTaint(call, cfg, stderr)
 	}
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+	if initialize != nil {
+		err = initialize()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "jev-guard: cannot load user taint settings: %v\n", err)
+	}
+	if oversized && post {
+		fmt.Fprintf(stderr, "jev-guard: %v; read the post-tool event from its start\n", errHookInputTooLarge)
+	}
+	writeHookDiagnostics(stderr, cfg.Diagnostics)
+	return reply
+}
+
+func writeHookDiagnostics(stderr io.Writer, diagnostics []string) {
+	for _, diagnostic := range diagnostics {
+		fmt.Fprintf(stderr, "jev-guard: %s\n", diagnostic)
+	}
 }
 
 func deliverHookReply(streams hookStreams, reply hookReply) int {
@@ -302,13 +359,17 @@ func applyTranscriptIntent(call *harness.NormalizedToolCall, cfg *config.Config,
 	return false
 }
 
+var errHookInputTooLarge = fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+
+// readStandardInput reads the hook payload. A payload over maxHookInput
+// returns its first maxHookInput bytes with errHookInputTooLarge.
 func readStandardInput(input io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(input, maxHookInput+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxHookInput {
-		return nil, fmt.Errorf("hook payload exceeds %d bytes", maxHookInput)
+		return data[:maxHookInput], errHookInputTooLarge
 	}
 	return data, nil
 }

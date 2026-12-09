@@ -233,23 +233,39 @@ func loadConfigForCallWithPaths(call *harness.NormalizedToolCall, userConfigPath
 	return finishCallConfig(cfg, call, trustRegistryPath, nil)
 }
 
-// LoadHookConfig initializes and loads user policy from the same validated file.
-// PostToolUse continues with enforcing defaults if user policy is unavailable.
-func LoadHookConfig(call *harness.NormalizedToolCall, lookups *boundary.PathLookups, postToolUse bool) (*Config, error) {
-	return loadHookConfigAt(call, UserConfigPath(), TrustRegistryPath(), lookups, postToolUse)
+// LoadHookConfig initializes and loads user policy from the same validated file
+// for pending calls. The taint-only path reads the user's existing session
+// settings and falls back to defaults if user policy is unavailable.
+func LoadHookConfig(call *harness.NormalizedToolCall, lookups *boundary.PathLookups, taintOnly bool) (*Config, error) {
+	var registryPath string
+	if !taintOnly {
+		registryPath = TrustRegistryPath()
+	}
+	return loadHookConfigAt(call, UserConfigPath(), registryPath, lookups, taintOnly)
 }
 
-func loadHookConfigAt(call *harness.NormalizedToolCall, userPath, registryPath string, lookups *boundary.PathLookups, postToolUse bool) (*Config, error) {
+func loadHookConfigAt(call *harness.NormalizedToolCall, userPath, registryPath string, lookups *boundary.PathLookups, taintOnly bool) (*Config, error) {
 	cfg := DefaultConfig()
 	cfg.UserConfigPath = userPath
+	if taintOnly {
+		if userPath == "" {
+			return cfg, ErrAccountHomeUnavailable
+		}
+		user, err := readValidatedUserConfig(userPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
+		if err == nil {
+			applySessionConfig(cfg, user)
+		}
+		return cfg, err
+	}
 	user, err := initializeUserConfigAt(userPath)
-	if err != nil && !postToolUse {
+	if err != nil {
 		return nil, err
 	}
-	if err == nil {
-		applyUserFileConfig(cfg, user, filepath.Dir(userPath))
-	}
-	return finishCallConfig(cfg, call, registryPath, lookups), err
+	applyUserFileConfig(cfg, user, filepath.Dir(userPath))
+	return finishCallConfig(cfg, call, registryPath, lookups), nil
 }
 
 func finishCallConfig(cfg *Config, call *harness.NormalizedToolCall, trustRegistryPath string, lookups *boundary.PathLookups) *Config {
@@ -1105,30 +1121,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
 	}
-	if fileCfg.ContextAwarenessEnabled != nil {
-		cfg.ContextAwarenessEnabled = fileCfg.ContextAwarenessEnabled
-		cfg.Sources["context_awareness_enabled"] = "user config"
-	}
-	if fileCfg.IntentTTLMinutes != nil {
-		if minutes := *fileCfg.IntentTTLMinutes; minutes >= 1 && minutes <= MaxIntentTTLMinutes {
-			cfg.IntentTTLMinutes = &minutes
-			cfg.Sources["intent_ttl_minutes"] = "user config"
-		} else {
-			cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config intent_ttl_minutes ignored: expected an integer from 1 to %d, using default %d", MaxIntentTTLMinutes, DefaultIntentTTLMinutes))
-		}
-	}
-	if fileCfg.TaintMode != "" {
-		switch mode := strings.ToLower(strings.TrimSpace(fileCfg.TaintMode)); mode {
-		case TaintModeOff, TaintModeAudit, TaintModeEnforce:
-			cfg.TaintMode = mode
-			cfg.Sources["taint_mode"] = "user config"
-		default:
-			// An unrecognized value fails toward the stricter mode.
-			cfg.TaintMode = TaintModeEnforce
-			cfg.Sources["taint_mode"] = "safe fallback after invalid user config"
-			cfg.Diagnostics = append(cfg.Diagnostics, "user config taint_mode ignored: expected off, audit or enforce, using enforce")
-		}
-	}
+	applySessionConfig(cfg, fileCfg)
 	if raw := bytes.TrimSpace(fileCfg.AntigravityTranscriptIntentRaw); len(raw) > 0 && string(raw) != "null" {
 		var enabled bool
 		if err := json.Unmarshal(raw, &enabled); err == nil {
@@ -1152,6 +1145,33 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 	if invalid {
 		cfg.Mode = "enforcing"
 		cfg.Sources["mode"] = "safe fallback after invalid user config"
+	}
+}
+
+func applySessionConfig(cfg *Config, fileCfg *Config) {
+	if fileCfg.ContextAwarenessEnabled != nil {
+		cfg.ContextAwarenessEnabled = fileCfg.ContextAwarenessEnabled
+		cfg.Sources["context_awareness_enabled"] = "user config"
+	}
+	if fileCfg.IntentTTLMinutes != nil {
+		if minutes := *fileCfg.IntentTTLMinutes; minutes >= 1 && minutes <= MaxIntentTTLMinutes {
+			cfg.IntentTTLMinutes = &minutes
+			cfg.Sources["intent_ttl_minutes"] = "user config"
+		} else {
+			cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config intent_ttl_minutes ignored: expected an integer from 1 to %d, using default %d", MaxIntentTTLMinutes, DefaultIntentTTLMinutes))
+		}
+	}
+	if fileCfg.TaintMode != "" {
+		switch mode := strings.ToLower(strings.TrimSpace(fileCfg.TaintMode)); mode {
+		case TaintModeOff, TaintModeAudit, TaintModeEnforce:
+			cfg.TaintMode = mode
+			cfg.Sources["taint_mode"] = "user config"
+		default:
+			// An unrecognized value fails toward the stricter mode.
+			cfg.TaintMode = TaintModeEnforce
+			cfg.Sources["taint_mode"] = "safe fallback after invalid user config"
+			cfg.Diagnostics = append(cfg.Diagnostics, "user config taint_mode ignored: expected off, audit or enforce, using enforce")
+		}
 	}
 }
 

@@ -100,7 +100,8 @@ type SessionState struct {
 	Aborted      bool      `json:"aborted,omitempty"`
 	// Tainted is set by a PostToolUse hook after an untrusted tool (WebFetch,
 	// WebSearch, MCP) returned content into the agent's context. It lasts until
-	// end-turn clears the session or ingest records the next prompt.
+	// end-turn clears the session, ingest records the next prompt, or no taint
+	// event has arrived for the session TTL (each one refreshes TaintSource.At).
 	Tainted     bool         `json:"tainted,omitempty"`
 	TaintSource *TaintSource `json:"taint_source,omitempty"`
 }
@@ -358,10 +359,30 @@ func readSessionFile(path string) (*SessionState, bool, error) {
 		return nil, false, err
 	}
 
-	if !state.UpdatedAt.IsZero() && time.Since(state.UpdatedAt) > sessionTTL {
-		return nil, true, nil
+	if isStale(state.UpdatedAt) {
+		if !state.Tainted || state.TaintSource == nil || state.TaintSource.At.IsZero() || isStale(state.TaintSource.At) {
+			return nil, true, nil
+		}
+		// A later taint keeps the session alive; the prompt and turn
+		// recorded at UpdatedAt have expired.
+		state.Prompt, state.TurnID, state.TurnKey, state.TurnUnusable = "", 0, "", false
 	}
 	return state, false, nil
+}
+
+// isStale reports whether a non-zero time is older than the session TTL.
+func isStale(t time.Time) bool {
+	return !t.IsZero() && time.Since(t) > sessionTTL
+}
+
+// lastActivity is the later of the session's UpdatedAt and its taint time.
+// Each taint event refreshes the taint time, so a session that keeps receiving
+// untrusted output stays tainted while its prompt expires on schedule.
+func (s *SessionState) lastActivity() time.Time {
+	if s.Tainted && s.TaintSource != nil && s.TaintSource.At.After(s.UpdatedAt) {
+		return s.TaintSource.At
+	}
+	return s.UpdatedAt
 }
 
 // decodeSession parses the content of a session file.
@@ -453,7 +474,9 @@ func mergeTaint(sessionID string, src TaintSource, marker string) error {
 			state = &SessionState{SessionID: sessionID}
 		}
 		state.Tainted = true
-		state.TaintSource = &src
+		if state.TaintSource == nil || !state.TaintSource.At.After(src.At) {
+			state.TaintSource = &src // the newest taint sets the taint's lifetime
+		}
 		if err := saveSessionLocked(state); err != nil {
 			return err
 		}
