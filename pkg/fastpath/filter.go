@@ -202,19 +202,23 @@ func (f *Filter) SensitiveReasonWith(call *harness.NormalizedToolCall, e *Evalua
 // checkSensitive returns a sensitive-file reason, or an error wrapping
 // boundary.ErrResolutionLimit when a path could not be resolved to check it.
 func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
-	arguments := sensitiveCommandArguments(call.Command)
-	if reason := f.checkResolvedXDGConfig(call, arguments); reason != "" {
-		return reason, nil
+	segments := e.sensitiveCommandSegments(call.Command)
+	arguments := append([][]string{sensitiveCommandArguments(call.Command)}, segments...)
+	for _, argv := range arguments {
+		if reason := f.checkResolvedXDGConfig(call, argv); reason != "" {
+			return reason, nil
+		}
 	}
 
 	if reason := f.checkSensitiveFilters(call); reason != "" {
 		return reason, nil
 	}
 
+	words := e.sensitiveWords(call.Command, segments)
 	targets := call.Targets()
 	if len(targets) == 0 {
 		// The command's arguments are still checked against the sensitive patterns.
-		return f.checkSensitiveTarget(call, "", arguments, e)
+		return f.checkSensitiveTarget(call, "", arguments, words, e)
 	}
 	for _, target := range targets {
 		paths, ok := LocalTargetPaths(target)
@@ -222,7 +226,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 			return unverifiableTargetReason, nil
 		}
 		for _, targetRaw := range paths {
-			if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, e); reason != "" || err != nil {
+			if reason, err := f.checkSensitiveTarget(call, targetRaw, arguments, words, e); reason != "" || err != nil {
 				return reason, err
 			}
 		}
@@ -232,11 +236,14 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 
 // checkSensitiveTarget applies the sensitive patterns to one local spelling of the target
 // (see LocalTargetPaths) and to the command's arguments.
-func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string, arguments []string, e *Evaluation) (string, error) {
+func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRaw string, arguments [][]string, words []string, e *Evaluation) (string, error) {
 	target := strings.ToLower(normalizePathSeparators(targetRaw))
-	cmd := strings.ToLower(normalizePathSeparators(strings.Join(e.read(call.Command).words, " ")))
+	cmd := strings.ToLower(normalizePathSeparators(strings.Join(words, " ")))
 	baseName := strings.ToLower(path.Base(target))
 	cmdTokens := strings.Fields(cmd)
+	if len(arguments) > 1 {
+		cmdTokens = append(cmdTokens, words...)
+	}
 
 	for _, pattern := range f.sensitiveFiles {
 		lowerPattern := pattern.normalized
@@ -274,10 +281,12 @@ func (f *Filter) checkSensitiveTarget(call *harness.NormalizedToolCall, targetRa
 			}
 		}
 	}
-	if reason := checkRepoGitConfig(targetRaw, arguments, call.Cwd); reason != "" {
-		return reason, nil
+	for _, argv := range arguments {
+		if reason := checkRepoGitConfig(targetRaw, argv, call.Cwd); reason != "" {
+			return reason, nil
+		}
 	}
-	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, e.read(call.Command).words, e.Paths)
+	return f.checkResolvedSensitiveWords(targetRaw, call.Cwd, words, e.Paths)
 }
 
 // targetGlobMatches reports whether a lower-case, slash-separated target or
@@ -718,36 +727,52 @@ func (f *Filter) isTrustedOperation(call *harness.NormalizedToolCall, e *Evaluat
 }
 
 func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
-	rawCmd := strings.TrimSpace(call.Command)
-	trimmedCmd := strings.ToLower(rawCmd)
+	if strings.Contains(call.Command, "|") {
+		return f.isTrustedPipeline(call.Command, call, e)
+	}
+	return f.isTrustedSimpleCommand(call.Command, call, e, false)
+}
+
+// isTrustedSimpleCommand reports whether rawCmd, a command without pipes, starts with a
+// configured trusted prefix and passes its argument policy. With builtInOnly set, only
+// prefixes that name a built-in command spec count: a user-only prefix admits any
+// arguments, which is too loose for the producer of a pipeline.
+func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedToolCall, e *Evaluation, builtInOnly bool) (bool, error) {
+	trimmedCmd := strings.ToLower(strings.TrimSpace(rawCmd))
 	if trimmedCmd == "" {
 		return false, nil
 	}
 
-	chainText := call.Command
+	chainText := rawCmd
 	if strings.HasPrefix(trimmedCmd, "git diff ") || strings.HasPrefix(trimmedCmd, "git log ") {
 		chainText = gitReflogReference.ReplaceAllString(chainText, "reflog")
 	}
 	if e.containsUntrustedShellSyntax(chainText) {
 		return false, nil
 	}
+	rawCmd = strings.Trim(rawCmd, " \t")
 
 	for _, trusted := range f.trustedCommands {
 		if len(rawCmd) < len(trusted) || !strings.EqualFold(rawCmd[:len(trusted)], trusted) {
 			continue
 		}
 		suffix := rawCmd[len(trusted):]
-		if suffix != "" && suffix[0] != ' ' || isRetiredTrustedPrefix(trusted) {
+		if suffix != "" && suffix[0] != ' ' && suffix[0] != '\t' || isRetiredTrustedPrefix(trusted) {
 			continue
 		}
 		prefix, builtIn := builtInPrefix(trusted)
+		spelled := rawCmd[:len(trusted)]
+		// A POSIX shell may resolve a differently cased program to another executable.
+		if builtInOnly && (!builtIn || spelled != prefix) {
+			continue
+		}
 		if !builtIn {
 			prefix = trusted
-		} else if !prefixFlagsMatch(rawCmd[:len(trusted)], prefix) {
+		} else if !prefixFlagsMatch(spelled, prefix) {
 			continue
 		}
 		args := strings.TrimSpace(suffix)
-		e.RememberSuffix(rawCmd, rawCmd[:len(trusted)], args)
+		e.RememberSuffix(rawCmd, spelled, args)
 		contained, err := f.areCommandArgsContained(args, prefix, call, e)
 		if err != nil || !contained {
 			return false, err
@@ -1023,21 +1048,57 @@ var gitReflogReference = regexp.MustCompile(`@\{(?:-?[0-9]+|u|upstream|push)\}`)
 
 // containsUntrustedShellSyntax checks raw text before lexing. Commas, non-ASCII bytes,
 // and control bytes other than tab defer because shells can disagree on their meaning,
-// including inside quotes or at the edges of a command.
+// including inside quotes or at the edges of a command. So does quoting that does not span
+// a whole argument (see quoteJoinsText).
 func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
-	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#,") {
+	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#") || containsUntrustedShellBytes(cmd) || quoteJoinsText(cmd) {
 		return true
-	}
-	for i := 0; i < len(cmd); i++ {
-		if c := cmd[i]; c < ' ' && c != '\t' || c >= 0x7f {
-			return true
-		}
 	}
 	if strings.Contains(cmd, "@") {
 		for _, word := range e.Lex(cmd, shell.LexPowerShell).Words {
 			if strings.HasPrefix(word, "@") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// quoteJoinsText reports whether a quote in text is not a whole space-separated argument:
+// a quote touches a character other than a space or tab outside its own quoted span, as in
+// "a"b, a"b", ""b, "a""b" or 'a'b, or the quotes do not close. POSIX shells join such text
+// into one argument, while PowerShell ends a word that starts with a quote where the quote
+// closes and keeps the rest as another argument. A backslash next to a quote or before the
+// separating space, and a double quote inside single quotes, which cmd.exe reads as a quote,
+// count too, as does a quoted word starting with a dash: an option for POSIX programs but a
+// positional argument for PowerShell cmdlets. Callers have already deferred non-ASCII text, so the quotes and spaces that
+// PowerShell also reads in Unicode do not occur.
+func quoteJoinsText(text string) bool {
+	separated := func(i int) bool {
+		return i < 0 || i >= len(text) || (text[i] == ' ' || text[i] == '\t') && (i == 0 || text[i-1] != '\\')
+	}
+	for i := 0; i < len(text); i++ {
+		quote := text[i]
+		if quote != '"' && quote != '\'' {
+			continue
+		}
+		end := strings.IndexByte(text[i+1:], quote)
+		if end < 0 || !separated(i-1) {
+			return true
+		}
+		span := text[i+1 : i+1+end]
+		i += end + 1
+		if strings.HasSuffix(span, "\\") || strings.HasPrefix(span, "-") || quote == '\'' && strings.ContainsRune(span, '"') || !separated(i+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsUntrustedShellBytes(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; c < ' ' && c != '\t' || c >= 0x7f || c == ',' {
+			return true
 		}
 	}
 	return false
