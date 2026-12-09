@@ -64,6 +64,7 @@ func TestMCPPolicyGate_ClaudeAllowRequiresUserProvenance(t *testing.T) {
 		{"user", "user", false},
 		{"project", "project", true},
 		{"local", "local", true},
+		{"case-sensitive scope", "User", true},
 		{"dynamic", "dynamic", true},
 		{"unknown", "future-scope", true},
 		{"missing", nil, true},
@@ -87,6 +88,85 @@ func TestMCPPolicyGate_ClaudeAllowRequiresUserProvenance(t *testing.T) {
 				if !strings.Contains(note, "user-scoped") {
 					t.Fatalf("audit note %q does not explain the provenance requirement", note)
 				}
+			}
+		})
+	}
+}
+
+func TestMCPPolicyGate_AllowsRequireExactServerProvenanceWhenPresent(t *testing.T) {
+	const userServer = `{"name":"probe","source":"user"}`
+	const projectServer = `{"name":"probe","source":"project"}`
+	const exactField = `"mcp_server":`
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+	for _, tc := range []struct {
+		name        string
+		wireHarness harness.HarnessType
+		provenance  string
+		judged      bool
+	}{
+		{"case variant of source key", harness.HarnessClaudeCode, exactField + `{"name":"probe","Source":"user"}`, true},
+		{"case variants of source key", harness.HarnessClaudeCode, exactField + `{"name":"probe","source":"user","Source":"user"}`, true},
+		{"case variant of name key", harness.HarnessClaudeCode, exactField + `{"Name":"probe","source":"user"}`, true},
+		{"duplicate source key", harness.HarnessClaudeCode, exactField + `{"name":"probe","source":"user","source":"user"}`, true},
+		{"duplicate name key", harness.HarnessClaudeCode, exactField + `{"name":"probe","name":"probe","source":"user"}`, true},
+		{"case variant of envelope key", harness.HarnessClaudeCode, `"MCP_SERVER":` + userServer, true},
+		{"duplicate envelope key", harness.HarnessClaudeCode, exactField + userServer + "," + exactField + userServer, true},
+		{"case variants of envelope key", harness.HarnessClaudeCode, exactField + userServer + `,"MCP_Server":` + userServer, true},
+		{"turn payload with user scope", harness.HarnessCodex, exactField + userServer, false},
+		{"turn payload with project scope", harness.HarnessCodex, exactField + projectServer, true},
+		{"turn payload with null provenance", harness.HarnessCodex, exactField + "null", true},
+		{"Antigravity payload with project scope", harness.HarnessAntigravity, exactField + projectServer, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]interface{}{}
+			var payload map[string]interface{}
+			switch tc.wireHarness {
+			case harness.HarnessCodex:
+				payload = g.codexPayload("mcp__probe__lookup", args)
+			case harness.HarnessAntigravity:
+				payload = g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": args})
+			default:
+				payload = g.claudePayload("mcp__probe__lookup", "", args)
+			}
+			data, err := json.Marshal(freshSession(payload, strings.ReplaceAll(t.Name(), "/", "-")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := strings.TrimSuffix(string(data), "}") + "," + tc.provenance + "}"
+			before := len(g.judgeRequests())
+			requireMCPAllowed(t, tc.wireHarness, g.runRaw(harness.HarnessUnknown, []byte(raw)))
+			if judged := len(g.judgeRequests()) > before; judged != tc.judged {
+				t.Fatalf("reached judge = %t, want %t", judged, tc.judged)
+			}
+			if tc.judged && tc.wireHarness != harness.HarnessClaudeCode {
+				note, _ := g.lastAudit()["mcp_policy"].(string)
+				if !strings.Contains(note, "user-scoped") {
+					t.Fatalf("audit note %q does not explain the provenance requirement", note)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPPolicyGate_RepeatedProvenanceKeepsDenyForAnAgreedServerName(t *testing.T) {
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"default":"deny"}}}`
+	const server = `"mcp_server":{"name":"probe","source":"user"}`
+	for _, tc := range []struct{ name, fields string }{
+		{"repeated server object", server + "," + server},
+		{"repeated server name", `"mcp_server":{"name":"probe","name":"probe","source":"user"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := g.claudePayload("mcp__probe__lookup", "", map[string]interface{}{})
+			data, err := json.Marshal(freshSession(payload, strings.ReplaceAll(t.Name(), "/", "-")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := strings.TrimSuffix(string(data), "}") + "," + tc.fields + "}"
+			requireMCPBlocked(t, harness.HarnessClaudeCode, g.runRaw(harness.HarnessClaudeCode, []byte(raw)), "deny")
+			if entry := g.lastAudit(); entry["source"] != sourceMCPPolicyDeny {
+				t.Fatalf("audit entry %v, want the server deny", entry)
 			}
 		})
 	}
@@ -153,6 +233,74 @@ func TestMCPPolicyGate_ClaudeAndCodexAllowRequireAnArgumentObject(t *testing.T) 
 	}
 }
 
+func TestMCPPolicyGate_CodexChecksProjectConfigBeforeSkippingJudge(t *testing.T) {
+	const serverTable = "[mcp_servers.probe]\n"
+	for _, tc := range []struct {
+		name, layer, contents, note string
+	}{
+		{name: "no project config"},
+		{name: "unrelated settings", layer: "session", contents: "model = 'example'\n[features]\nexample = true # mcp_servers\n"},
+		{name: "above repository", layer: "parent", contents: serverTable},
+		{name: "repository root", layer: "repo", contents: serverTable, note: "defines mcp_servers"},
+		{name: "session root", layer: "session", contents: serverTable, note: "defines mcp_servers"},
+		{name: "intermediate directory", layer: "sub", contents: serverTable, note: "defines mcp_servers"},
+		{name: "call directory", layer: "cwd", contents: serverTable, note: "defines mcp_servers"},
+		{name: "dotted key", layer: "repo", contents: "mcp_servers.probe.enabled = false\n", note: "defines mcp_servers"},
+		{name: "quoted inline table key", layer: "repo", contents: `"mcp_servers" = { probe = { enabled = false } }`, note: "defines mcp_servers"},
+		{name: "malformed settings", layer: "repo", contents: "model = [\n", note: "could not verify"},
+		{name: "duplicate key", layer: "repo", contents: "model = 'one'\nmodel = 'two'\n", note: "could not verify"},
+		{name: "unreadable config", layer: "repo", note: "could not read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newMCPGate(t)
+			g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
+
+			parent := g.workspace
+			repo := filepath.Join(parent, "repo")
+			sessionDir := filepath.Join(repo, "session")
+			sub := filepath.Join(sessionDir, "sub")
+			cwd := filepath.Join(sub, "cwd")
+			for _, dir := range []string{cwd, filepath.Join(repo, ".git")} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chdirForTest(t, sessionDir)
+			if tc.layer != "" {
+				layers := map[string]string{"parent": parent, "repo": repo, "session": sessionDir, "sub": sub, "cwd": cwd}
+				path := filepath.Join(layers[tc.layer], ".codex", "config.toml")
+				if tc.contents == "" {
+					if err := os.MkdirAll(path, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			payload := g.codexPayload("mcp__probe__lookup", map[string]interface{}{})
+			payload["cwd"] = cwd
+			requireMCPAllowed(t, harness.HarnessCodex, g.runFresh(t, harness.HarnessCodex, payload))
+			if judged := len(g.judgeRequests()) == 1; judged != (tc.note != "") {
+				t.Fatalf("reached judge = %t, want %t", judged, tc.note != "")
+			}
+			entry := g.lastAudit()
+			note, _ := entry["mcp_policy"].(string)
+			if tc.note == "" {
+				if entry["source"] != sourceMCPPolicyAllow || note != "" {
+					t.Fatalf("audit entry %v, want an eligible policy allow", entry)
+				}
+			} else if !strings.Contains(note, ".codex/config.toml") || !strings.Contains(note, tc.note) {
+				t.Fatalf("audit note %q, want .codex/config.toml and %q", note, tc.note)
+			}
+		})
+	}
+}
+
 func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 	for _, tc := range []struct {
 		policy, source string
@@ -177,6 +325,30 @@ func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMCPPolicyGate_ResourceRulesCanTightenSameNamedCallableTools(t *testing.T) {
+	g := newMCPGate(t)
+	g.mcpPolicy = `{"servers":{"probe":{"default":"allow","tools":{"read_resource":"deny","List_Resources":"ask"}}}}`
+	for _, tc := range []struct {
+		tool, source, reply string
+		decision            harness.Decision
+	}{
+		{"read_resource", sourceMCPPolicyDeny, "deny", harness.DecisionDeny},
+		{"list_resources", sourceMCPPolicyAsk, "force_ask", harness.DecisionAsk},
+	} {
+		for _, hc := range g.harnessCasesForTool(tc.tool) {
+			t.Run(hc.name+"/"+tc.tool, func(t *testing.T) {
+				requireMCPBlocked(t, hc.expected, g.runFresh(t, hc.expected, hc.payload(map[string]interface{}{})), tc.reply)
+				if entry := g.lastAudit(); entry["source"] != tc.source || entry["decision"] != string(tc.decision) {
+					t.Fatalf("audit entry %v, want %s from %s", entry, tc.decision, tc.source)
+				}
+			})
+		}
+	}
+	if len(g.judgeRequests()) != 0 {
+		t.Fatal("a deny or ask rule sent a callable tool to the judge")
 	}
 }
 

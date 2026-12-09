@@ -81,7 +81,8 @@ func stricterMCPAction(a, b MCPAction) MCPAction {
 
 // MCPRule returns the user policy for an MCP call (nil for a built-in tool, which gets the
 // zero rule). A verified call uses the most specific of mcp.servers.<server>.tools.<tool>,
-// mcp.servers.<server>.default and mcp.default. A call whose identity is not verified never
+// mcp.servers.<server>.default and mcp.default. A tool rule for a different kind
+// applies only when it tightens the fallback. A call whose identity is not verified never
 // matches a server or tool rule, so it only gets mcp.default, which cannot be allow. Names
 // match case-insensitively and exactly. An mcp.raw_tools rule for the call's raw tool name
 // (ask or deny) applies to every call and wins when it is stricter.
@@ -97,11 +98,13 @@ func (c *Config) MCPRule(call *harness.MCPCall) MCPRule {
 	if call.IdentityVerified && call.Server != "" && call.Tool != "" {
 		server := mcpName(call.Server)
 		if s := p.servers[server]; s != nil {
+			serverPath := "mcp.servers." + server
+			if s.defaultAction != "" {
+				rule = MCPRule{Action: s.defaultAction, Name: serverPath + ".default"}
+			}
 			tool := mcpName(call.Tool)
-			if action, ok := s.tools[tool]; ok && mcpToolRuleKind(tool) == call.Kind {
-				rule = MCPRule{Action: action, Name: "mcp.servers." + server + ".tools." + tool}
-			} else if s.defaultAction != "" {
-				rule = MCPRule{Action: s.defaultAction, Name: "mcp.servers." + server + ".default"}
+			if action, ok := s.tools[tool]; ok && (mcpToolRuleKind(tool) == call.Kind || mcpActionRank(action) > mcpActionRank(rule.Action)) {
+				rule = MCPRule{Action: action, Name: serverPath + ".tools." + tool}
 			}
 		}
 	}
@@ -112,8 +115,7 @@ func (c *Config) MCPRule(call *harness.MCPCall) MCPRule {
 	return rule
 }
 
-// The resource operation names in tools are reserved for Antigravity resource calls.
-// A callable tool with either name uses the server or global default.
+// The resource operation names in tools select Antigravity resource calls.
 func mcpToolRuleKind(name string) harness.MCPKind {
 	switch name {
 	case "list_resources", "read_resource":

@@ -198,7 +198,9 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 		if err != nil {
 			return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
 		}
-		return normalizeAntigravityPayload(&payload), nil
+		call := normalizeAntigravityPayload(&payload)
+		call.MCP.setServerProvenance(p.mcpServer())
+		return call, nil
 	}
 	if p.field("tool_name") != nil {
 		var payload ClaudePayload
@@ -209,14 +211,87 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 			hookDestination{"session_id", &payload.SessionID},
 			hookDestination{"turn_id", &payload.TurnID},
 			hookDestination{"hook_event_name", &payload.HookEvent},
-			hookDestination{"mcp_server", &payload.MCPServer},
 		)
 		if err != nil {
 			return nil, fmt.Errorf("invalid claude/codex payload structure: %w", err)
 		}
-		return normalizeClaudePayload(&payload, expected), nil
+		return normalizeClaudePayload(&payload, expected, p.mcpServer()), nil
 	}
 	return nil, ErrUnknownPayload
+}
+
+// mcpServer keeps presence distinct from validity. Only the exact wire key
+// supplies provenance. Repeated keys and case variants make it unusable.
+func (p *hookPayload) mcpServer() *claudeMCPServer {
+	const key = "mcp_server"
+	var server *claudeMCPServer
+	ambiguous := false
+	for _, field := range p.fields {
+		switch {
+		case field.name == key:
+			next := decodeMCPServer(field.raw)
+			if server == nil {
+				server = &next
+			} else {
+				ambiguous = true
+				if server.Name != next.Name {
+					server.Name = ""
+				}
+			}
+		case strings.EqualFold(field.name, key):
+			ambiguous = true
+		}
+	}
+	if server == nil {
+		if ambiguous {
+			return &claudeMCPServer{}
+		}
+		return nil
+	}
+	if ambiguous {
+		server.Source, server.BuiltIn = "", false
+	}
+	return server
+}
+
+func decodeMCPServer(raw json.RawMessage) claudeMCPServer {
+	var object hookPayload
+	if json.Unmarshal(raw, &object) != nil {
+		return claudeMCPServer{}
+	}
+	var server claudeMCPServer
+	seen := make(map[string]bool)
+	ambiguous := false
+	for _, field := range object.fields {
+		if seen[field.name] {
+			ambiguous = true
+			if field.name == "name" {
+				var name string
+				_ = json.Unmarshal(field.raw, &name)
+				if server.Name != name {
+					server.Name = ""
+				}
+			}
+			continue
+		}
+		seen[field.name] = true
+		switch field.name {
+		case "name":
+			_ = json.Unmarshal(field.raw, &server.Name)
+		case "source":
+			_ = json.Unmarshal(field.raw, &server.Source)
+		case "built_in":
+			_ = json.Unmarshal(field.raw, &server.BuiltIn)
+		default:
+			if strings.EqualFold(field.name, "name") || strings.EqualFold(field.name, "source") || strings.EqualFold(field.name, "built_in") {
+				ambiguous = true
+			}
+		}
+	}
+	if ambiguous {
+		server.Source, server.BuiltIn = "", false
+	}
+	return server
 }
 
 type hookDestination struct {

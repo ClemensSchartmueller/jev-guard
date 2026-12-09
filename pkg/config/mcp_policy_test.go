@@ -132,6 +132,29 @@ func TestMCPPolicy_DefaultsToEvaluateWithoutConfig(t *testing.T) {
 	}
 }
 
+func TestMCPPolicy_MismatchedKindCanOnlyTightenFallback(t *testing.T) {
+	env := newMCPPolicyEnv(t)
+	call := env.codex("mcp__probe__read_resource")
+	const toolRule = "mcp.servers.probe.tools.read_resource"
+	for _, tc := range []struct {
+		name, policy string
+		want         MCPRule
+	}{
+		{"deny over server allow", `{"servers":{"probe":{"default":"allow","tools":{"read_resource":"deny"}}}}`, MCPRule{MCPDeny, toolRule}},
+		{"ask over global evaluate", `{"servers":{"probe":{"tools":{"read_resource":"ask"}}}}`, MCPRule{MCPAsk, toolRule}},
+		{"evaluate over server allow", `{"servers":{"probe":{"default":"allow","tools":{"read_resource":"evaluate"}}}}`, MCPRule{MCPEvaluate, toolRule}},
+		{"retain server deny", `{"servers":{"probe":{"default":"deny","tools":{"read_resource":"ask"}}}}`, MCPRule{MCPDeny, "mcp.servers.probe.default"}},
+		{"retain global evaluate", `{"servers":{"probe":{"tools":{"read_resource":"allow"}}}}`, MCPRule{MCPEvaluate, "mcp.default"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := env.load(`{"mcp":`+tc.policy+`}`, call)
+			if got := cfg.MCPRule(call.MCP); got != tc.want {
+				t.Errorf("rule = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMCPPolicy_DefaultFieldPresence(t *testing.T) {
 	env := newMCPPolicyEnv(t)
 	call := env.codex("mcp__github__list_issues")

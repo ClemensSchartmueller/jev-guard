@@ -28,6 +28,8 @@ type MCPCall struct {
 	// Claude Code reports the scope or provider of the resolved server definition.
 	ServerSource  string
 	ServerBuiltIn bool
+	// ServerProvenancePresent includes malformed or ambiguous mcp_server fields.
+	ServerProvenancePresent bool
 	// ArgumentsUnverified means the argument scan reached one of its work limits.
 	ArgumentsUnverified bool
 	// ArgumentForms holds the original strings and candidate spellings of every argument
@@ -107,6 +109,16 @@ type claudeMCPServer struct {
 	BuiltIn bool
 }
 
+func (mcp *MCPCall) setServerProvenance(server *claudeMCPServer) {
+	if mcp == nil || server == nil {
+		return
+	}
+	mcp.ServerProvenancePresent = true
+	if mcp.IdentityVerified && mcp.Server == server.Name {
+		mcp.ServerSource, mcp.ServerBuiltIn = server.Source, server.BuiltIn
+	}
+}
+
 // normalizeClaudeMCP returns the MCP block of a Claude Code or Codex call, or nil when the
 // tool is not an MCP tool. Claude Code names the server in mcp_server; Codex only in the
 // tool name, so a Codex name is trusted only when it splits one way.
@@ -132,7 +144,6 @@ func normalizeClaudeMCP(h HarnessType, toolName string, args map[string]interfac
 		}
 		if tool, ok := strings.CutPrefix(rest, server.Name+"__"); ok && isIdentityName(tool) {
 			mcp.Server, mcp.Tool, mcp.IdentityVerified = server.Name, tool, true
-			mcp.ServerSource, mcp.ServerBuiltIn = server.Source, server.BuiltIn
 		}
 	case HarnessCodex:
 		name, tool, ok := strings.Cut(rest, "__")

@@ -110,6 +110,11 @@ func (g *mcpGate) run(expected harness.HarnessType, payload map[string]interface
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	return g.runRaw(expected, raw)
+}
+
+func (g *mcpGate) runRaw(expected harness.HarnessType, raw []byte) mcpGateResult {
+	g.t.Helper()
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
@@ -176,15 +181,19 @@ type harnessCase struct {
 }
 
 func (g *mcpGate) harnessCases() []harnessCase {
+	return g.harnessCasesForTool("lookup")
+}
+
+func (g *mcpGate) harnessCasesForTool(tool string) []harnessCase {
 	return []harnessCase{
 		{"claude", harness.HarnessClaudeCode, func(args map[string]interface{}) map[string]interface{} {
-			return g.claudePayload("mcp__probe__lookup", "probe", args)
+			return g.claudePayload("mcp__probe__"+tool, "probe", args)
 		}},
 		{"codex", harness.HarnessCodex, func(args map[string]interface{}) map[string]interface{} {
-			return g.codexPayload("mcp__probe__lookup", args)
+			return g.codexPayload("mcp__probe__"+tool, args)
 		}},
 		{"antigravity", harness.HarnessAntigravity, func(args map[string]interface{}) map[string]interface{} {
-			return g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": args})
+			return g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": tool, "Arguments": args})
 		}},
 	}
 }

@@ -15,15 +15,20 @@ const (
 	sourceMCPPolicyDeny  = "mcp_policy_deny"
 )
 
-// mcpAllowSkipsJudge runs after the deterministic floors. It requires verified identity,
-// user scope on Claude Code, and arguments that pass the syntactic eligibility check.
+// mcpAllowSkipsJudge runs after the deterministic floors. It checks identity,
+// server provenance and argument eligibility.
 // A matched allow rule that fails this check continues to the judge as under evaluate.
 func mcpAllowSkipsJudge(call *harness.NormalizedToolCall, filter *fastpath.Filter) (bool, string) {
 	if call.MCP == nil || !call.MCP.IdentityVerified {
 		return false, "MCP identity is not verified"
 	}
-	if call.MCP.Client == harness.HarnessClaudeCode && call.MCP.ServerSource != "user" {
-		return false, "Claude Code did not report a user-scoped MCP server"
+	if (call.MCP.Client == harness.HarnessClaudeCode || call.MCP.ServerProvenancePresent) && call.MCP.ServerSource != "user" {
+		return false, "MCP server provenance does not identify a user-scoped server"
+	}
+	if call.MCP.Client == harness.HarnessCodex {
+		if reason := config.CodexProjectMCPConcern(call.Cwd, call.RootBase()); reason != "" {
+			return false, reason
+		}
 	}
 	return filter.MCPAllowEligibility(call)
 }
