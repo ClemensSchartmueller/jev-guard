@@ -1,6 +1,7 @@
 package boundary
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,20 @@ func TestIsPathContained_DriveRootedPathUsesWorkingDirectoryDrive(t *testing.T) 
 		}
 		if contained, _ := resolver.IsPathContained(target, `\\server\share\repo`); contained {
 			t.Errorf("IsPathContained(%q) under a UNC working directory = true; want false", target)
+		}
+	}
+}
+
+func TestIsPathContained_NamespaceWithDotComponentIsUnverifiable(t *testing.T) {
+	ws := realTempDir(t)
+	resolver, err := NewResolver([]string{ws}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{`\??\`, "/??/", `/??\`, `\??/`, `\\?\`, `\\.\`} {
+		target := prefix + ws + `\.\notes.txt`
+		if contained, err := resolver.IsPathContained(target, ws); contained || !errors.Is(err, ErrUnverifiablePath) {
+			t.Errorf("namespace prefix %q: contained=%t, err=%v; want ErrUnverifiablePath", prefix, contained, err)
 		}
 	}
 }

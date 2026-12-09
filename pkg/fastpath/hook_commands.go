@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"jev-guard/internal/shell"
+	"jev-guard/pkg/boundary"
 )
 
 // Split only unquoted shell control operators; preserve quoted interpreter payloads.
@@ -313,7 +314,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 					}
 					dir = ""
 				}
-				target := joinCwd(hookExpandPath(word, dir), dir)
+				target := boundary.JoinPath(dir, hookExpandPath(word, dir))
 				if strings.ContainsAny(target, "*?[{") {
 					target = filepath.Clean(target)
 				}
@@ -384,7 +385,7 @@ func hookCommandTargetsMode(command string, dirs []string, reader *shell.Reader,
 						next = []string{hookUnknownDir}
 						break
 					}
-					candidate := filepath.Clean(joinCwd(hookExpandPath(operand, dir), dir))
+					candidate := filepath.Clean(boundary.JoinPath(dir, hookExpandPath(operand, dir)))
 					if !reader.Spend(len(candidate)+len(next)+1, 1) {
 						return targets
 					}

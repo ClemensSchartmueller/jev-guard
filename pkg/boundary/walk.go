@@ -236,17 +236,24 @@ func absInput(path string) (string, error) {
 // or device namespace (\\?\, \\.\ or \??\, with either slash) and has a "." or ".."
 // component after the prefix. Windows does not collapse those components in such a path.
 func hasNamespaceDotComponent(p string) bool {
-	if len(p) < 4 {
-		return false
-	}
-	prefix := strings.ReplaceAll(p[:4], "/", `\`)
-	if prefix != `\\?\` && prefix != `\\.\` && prefix != `\??\` {
+	if !hasWindowsNamespacePrefix(p) {
 		return false
 	}
 	for _, c := range strings.FieldsFunc(p[4:], func(r rune) bool { return r == '/' || r == '\\' }) {
 		if c == "." || c == ".." {
 			return true
 		}
+	}
+	return false
+}
+
+func hasWindowsNamespacePrefix(p string) bool {
+	if len(p) < 4 {
+		return false
+	}
+	switch strings.ReplaceAll(p[:4], "/", `\`) {
+	case `\\?\`, `\\.\`, `\??\`:
+		return true
 	}
 	return false
 }
