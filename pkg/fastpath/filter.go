@@ -330,13 +330,21 @@ func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string,
 			if v == "" || isCustomURI(v) {
 				continue
 			}
-			if _, err := os.Lstat(joinCwd(v, cwd)); err == nil {
+			candidate, ok := joinCwd(v, cwd)
+			if !ok {
+				return "The working directory drive for a rooted path is unknown", nil
+			}
+			if _, err := os.Lstat(candidate); err == nil {
 				candidates = append(candidates, v)
 			}
 		}
 	}
 	for _, c := range candidates {
-		resolved, err := lookups.CanonicalizePath(joinCwd(c, cwd))
+		candidate, ok := joinCwd(c, cwd)
+		if !ok {
+			return "The working directory drive for a rooted path is unknown", nil
+		}
+		resolved, err := lookups.CanonicalizePath(candidate)
 		if errors.Is(err, boundary.ErrResolutionLimit) {
 			return "", err
 		}
@@ -361,13 +369,12 @@ func (f *Filter) checkResolvedSensitiveWords(target, cwd string, words []string,
 	return "", nil
 }
 
-// joinCwd makes a relative path absolute against cwd (or the process
-// directory when cwd is empty).
-func joinCwd(p, cwd string) string {
-	if filepath.IsAbs(p) || strings.TrimSpace(cwd) == "" {
-		return p
+// joinCwd resolves a path against the call's working directory.
+func joinCwd(p, cwd string) (string, bool) {
+	if strings.TrimSpace(cwd) == "" {
+		cwd = ""
 	}
-	return boundary.JoinPath(cwd, p) // not cleaned: ".." applies after symlinks, as in the OS
+	return boundary.JoinWorkingPath(p, cwd)
 }
 
 // repoGitConfigReason is reported for Git config files inside a repository's Git directory
@@ -712,7 +719,7 @@ func (f *Filter) isTrustedCommand(call *harness.NormalizedToolCall, e *Evaluatio
 		return false, nil
 	}
 
-	chainText := trimmedCmd
+	chainText := call.Command
 	if strings.HasPrefix(trimmedCmd, "git diff ") || strings.HasPrefix(trimmedCmd, "git log ") {
 		chainText = gitReflogReference.ReplaceAllString(chainText, "reflog")
 	}
@@ -783,47 +790,8 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 	if argsStr == "" {
 		return true, nil
 	}
-	// --no-index compares directories recursively, including sensitive descendants
-	// absent from the command text. Defer even file operands: their type can change.
-	if trustedPrefix == "git diff" {
-		// Inspect the union of shell readings, preserving filesystem case. Git can
-		// implicitly compare paths regardless of repository metadata or environment.
-		existing := map[string]struct{}{}
-		// Read the operands twice: once with reflog selectors masked, so alternate
-		// shell forms cannot split one revision into several filesystem operands,
-		// and once unmasked, so a real directory whose name contains a selector
-		// (for example "x@{1}") is still counted. Extra fragments only matter if
-		// they exist on disk, which makes the second pass fail toward deferral.
-		for _, pathArgs := range []string{gitReflogReference.ReplaceAllString(argsStr, "\x00"), argsStr} {
-			pathsOnly := false
-			for _, arg := range e.read(pathArgs).words {
-				if strings.ContainsRune(arg, 0) {
-					continue
-				}
-				if arg == "--no-index" || strings.HasPrefix(arg, "--no-index=") {
-					return false, nil
-				}
-				// Only the first "--" separates; git reads a later one as a path. The union
-				// of readings holds each word once, so "--" is also counted as a path.
-				if arg == "--" {
-					pathsOnly = true
-				}
-				if !pathsOnly && strings.HasPrefix(arg, "-") {
-					continue
-				}
-				candidate := arg
-				if !filepath.IsAbs(candidate) {
-					candidate = filepath.Join(call.Cwd, candidate)
-				}
-				if gitOperandMayExist(candidate) {
-					existing[filepath.Clean(candidate)] = struct{}{}
-				}
-			}
-		}
-		paths := len(existing)
-		if paths >= 2 {
-			return false, nil
-		}
+	if trustedPrefix == "git diff" && e.gitDiffMayComparePaths(argsStr, call.Cwd) {
+		return false, nil
 	}
 	if !trustedInspectionCommands[trustedPrefix].nameOnly && readMayExpand(e.read(argsStr)) {
 		return false, nil
@@ -888,6 +856,39 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 	}
 
 	return true, nil
+}
+
+// gitDiffMayComparePaths holds explicit and implicit no-index comparisons, which can
+// read directory descendants. Count paths within a single reading so argument order and
+// the separator are interpreted together.
+func (e *Evaluation) gitDiffMayComparePaths(args, cwd string) bool {
+	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
+		pathsOnly := false
+		existing := 0
+		for _, arg := range e.Lex(args, mode).Words {
+			if !pathsOnly && arg == "--" {
+				pathsOnly = true
+				continue
+			}
+			if !pathsOnly && strings.HasPrefix(arg, "-") {
+				if arg == "--no-index" || strings.HasPrefix(arg, "--no-index=") {
+					return true
+				}
+				continue
+			}
+			candidate, ok := joinCwd(arg, cwd)
+			if !ok {
+				return true
+			}
+			if gitOperandMayExist(candidate) {
+				existing++
+				if existing == 2 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // gitOperandMayExist reports whether a git diff operand names something other
@@ -1015,16 +1016,15 @@ func hasUnambiguousReadTarget(call *harness.NormalizedToolCall) bool {
 // Git reflog selectors are literal arguments, rather than shell brace syntax.
 var gitReflogReference = regexp.MustCompile(`@\{(?:-?[0-9]+|u|upstream|push)\}`)
 
-// containsUntrustedShellSyntax reports whether a command holds syntax a trusted command
-// never needs: chaining, redirection, expansion, a "#" that can start a comment and drop the
-// words after it, or a control character other than tab, which PowerShell may read as a word
-// separator (vertical tab, form feed) where other shells do not.
+// containsUntrustedShellSyntax checks raw text before lexing. Commas, non-ASCII bytes,
+// and control bytes other than tab defer because shells can disagree on their meaning,
+// including inside quotes or at the edges of a command.
 func (e *Evaluation) containsUntrustedShellSyntax(cmd string) bool {
-	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#") {
+	if strings.ContainsAny(cmd, ";&|><`$(){}%!^#,") {
 		return true
 	}
 	for i := 0; i < len(cmd); i++ {
-		if c := cmd[i]; c < ' ' && c != '\t' || c == 0x7f {
+		if c := cmd[i]; c < ' ' && c != '\t' || c >= 0x7f {
 			return true
 		}
 	}

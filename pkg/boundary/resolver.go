@@ -67,18 +67,13 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 		// D:x resolves against the current directory of drive D, which is not known here.
 		return false, nil
 	}
-	baseDir := cwd
-	if baseDir == "" {
-		baseDir, _ = os.Getwd()
-	}
 	absPath := targetPath
-	if onDrive, rooted, ok := driveRootedTargetForOS(targetPath, baseDir, runtime.GOOS); rooted {
+	if !isWindowsDriveAbs(targetPath) {
+		var ok bool
+		absPath, ok = JoinWorkingPath(targetPath, cwd)
 		if !ok {
-			return false, nil // the drive the path is rooted on is not known
+			return false, nil
 		}
-		absPath = onDrive
-	} else if !isAbsPath(targetPath) {
-		absPath = joinPaths(baseDir, targetPath)
 	}
 
 	cleanTarget, err := r.lookups.CanonicalizePath(absPath)
@@ -98,6 +93,19 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 	return false, nil
 }
 
+// JoinWorkingPath joins a relative path to cwd without cleaning it. On Windows,
+// a path rooted without a drive uses cwd's drive. If that drive is unknown, ok
+// is false. Namespace and UNC paths retain their original spelling.
+func JoinWorkingPath(p, cwd string) (joined string, ok bool) {
+	if onDrive, rooted, ok := driveRootedTargetForOS(p, cwd, runtime.GOOS); rooted {
+		return onDrive, ok
+	}
+	if isSlashRoot(p) {
+		return p, true
+	}
+	return JoinPath(cwd, p), true
+}
+
 // driveRootedTargetForOS handles a target that, on goos, is rooted without naming a drive: on
 // Windows, \x or /x with a single leading separator. Such a path is relative to the root of
 // the drive the working directory base is on, so rooted is true and the result is the target
@@ -107,23 +115,13 @@ func (r *Resolver) IsPathContained(targetPath string, cwd string) (bool, error) 
 // is not rooted in this sense.
 func driveRootedTargetForOS(target, base, goos string) (onDrive string, rooted, ok bool) {
 	isSep := func(c byte) bool { return c == '/' || c == '\\' }
-	if goos != "windows" || target == "" || !isSep(target[0]) || len(target) > 1 && isSep(target[1]) {
+	if goos != "windows" || target == "" || !isSep(target[0]) || len(target) > 1 && isSep(target[1]) || hasWindowsNamespacePrefix(target) {
 		return "", false, true
 	}
 	if !isWindowsDriveAbs(base) {
 		return "", true, false
 	}
 	return base[:2] + target, true, true
-}
-
-func isAbsPath(p string) bool {
-	if filepath.IsAbs(p) || isSlashRoot(p) {
-		return true
-	}
-	if isWindowsDriveAbs(p) {
-		return true
-	}
-	return false
 }
 
 func isSlashRoot(p string) bool {
@@ -147,16 +145,6 @@ func isDriveLetter(c byte) bool {
 
 func normalizeSeparators(p string) string {
 	return strings.ReplaceAll(p, "\\", "/")
-}
-
-// joinPaths joins rel to base without cleaning: the walk applies ".." where the OS does, after
-// the symlink before it is followed. Backslashes are rewritten only on Windows, where they are
-// separators; elsewhere they are part of a file name, and "d\\x" names one entry, not d/x.
-func joinPaths(base, rel string) string {
-	if runtime.GOOS == "windows" {
-		return JoinPath(normalizeSeparators(base), normalizeSeparators(rel))
-	}
-	return JoinPath(base, rel)
 }
 
 // CanonicalizePath canonicalizes a path, evaluating symlinks and cleaning separators.
