@@ -36,6 +36,9 @@ type trustedCommandSpec struct {
 	// run from files in the working directory or its ancestors (see versionManagerFiles).
 	versionManaged bool
 	extraOption    func(string) bool
+	// arguments, when set, checks the order and number of the words of one shell reading
+	// whose options the spec allows.
+	arguments func(spec trustedCommandSpec, words []string) bool
 }
 
 var defaultTrustedPrefixes = config.DefaultTrustedCommands()
@@ -54,15 +57,26 @@ func isRetiredTrustedPrefix(trusted string) bool {
 
 var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"git status": {
-		options:       []string{"-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2"},
+		options: []string{
+			"-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long",
+			"-u", "-uno", "-unormal", "-uall", "--untracked-files", "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all",
+		},
 		allowOperands: true, allowSeparator: true,
 	},
 	"git diff": {
-		options:       []string{"-p", "--patch", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--cached", "--staged", "--no-ext-diff", "--no-textconv"},
+		options: []string{
+			"-p", "--patch", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--cached", "--staged", "--no-ext-diff",
+			"--no-textconv", "-w", "--ignore-all-space", "-b", "--ignore-space-change", "-U", "--word-diff", "--summary", "--no-color", "--check",
+		},
+		values:        gitDiffValues,
 		allowOperands: true, allowSeparator: true, pathOperands: true,
 	},
 	"git log": {
-		options:       []string{"-p", "--patch", "--oneline", "--stat", "--name-only", "--name-status", "--graph", "--decorate", "--no-decorate", "--all", "--no-ext-diff", "--no-textconv"},
+		options: []string{
+			"-p", "--patch", "--oneline", "--stat", "--name-only", "--name-status", "--graph", "--decorate", "--no-decorate", "--all",
+			"--no-ext-diff", "--no-textconv", "--reverse", "--no-merges", "--merges", "--first-parent",
+		},
+		values:        gitLogValues,
 		allowOperands: true, allowSeparator: true, pathOperands: true, extraOption: dashCountOption,
 	},
 	"git branch": {
@@ -72,6 +86,52 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"git show": {
 		options:       []string{"-p", "--patch", "--oneline", "--stat", "--name-only", "--name-status", "--no-ext-diff", "--no-textconv"},
 		allowOperands: true, allowSeparator: true, pathOperands: true,
+	},
+	"git rev-parse": {
+		options: []string{
+			"--abbrev-ref", "--short", "--show-toplevel", "--show-prefix", "--show-cdup", "--is-inside-work-tree", "--is-bare-repository",
+			"--git-dir", "--git-common-dir", "--verify", "-q", "--quiet", "--symbolic", "--symbolic-full-name",
+		},
+		values:        []valueOption{{name: "--short", kind: valueUint, forms: formEquals}},
+		allowOperands: true, pathOperands: true,
+	},
+	"git describe": {
+		options: []string{
+			"--tags", "--all", "--long", "--always", "--dirty", "--broken", "--exact-match", "--contains", "--first-parent",
+		},
+		values: []valueOption{
+			{name: "--abbrev", kind: valueUint, forms: formEquals},
+			{name: "--candidates", kind: valueUint},
+		},
+		allowOperands: true, pathOperands: true,
+	},
+	"git merge-base": {
+		options:       []string{"--is-ancestor", "--fork-point", "--all", "--octopus", "--independent"},
+		allowOperands: true, pathOperands: true,
+	},
+	"git ls-files": {
+		// Exclude files (--exclude-from, -X, --exclude-per-directory) are not allowed.
+		options: []string{
+			"-c", "--cached", "-m", "--modified", "-d", "--deleted", "-o", "--others", "-u", "--unmerged", "-s", "--stage",
+			"--exclude-standard", "-z", "--error-unmatch", "--full-name",
+		},
+		bundle:        "cmdousz",
+		allowOperands: true, allowSeparator: true, pathOperands: true,
+	},
+	"git tag": {
+		// A tag name operand creates a tag, so operands need an explicit list flag.
+		options:       []string{"-l", "--list", "-n"},
+		values:        []valueOption{{name: "-n", kind: valueUint, forms: formAttached}},
+		allowOperands: true, pathOperands: true, extraOption: gitTagSortOption, arguments: gitTagArguments,
+	},
+	"git blame": {
+		// Revision lists (-S), other contents (--contents) and ignore lists (--ignore-revs-file)
+		// are not allowed.
+		options: []string{
+			"-n", "--show-number", "-e", "--show-email", "-w", "-s", "-f", "--show-name", "-c", "-l", "-t", "--line-porcelain", "--porcelain",
+		},
+		values:        gitBlameValues,
+		allowOperands: true, allowSeparator: true, pathOperands: true, arguments: gitBlameArguments,
 	},
 	"cat": fileReader(trustedCommandSpec{
 		options: []string{"--number", "--number-nonblank", "--squeeze-blank", "--show-all", "--show-ends", "--show-tabs", "--show-nonprinting"},
@@ -286,6 +346,9 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 			operands = append(operands, words[i:i+n]...)
 		}
 		i += n - 1
+	}
+	if s.arguments != nil && !s.arguments(s, words) {
+		return nil, false
 	}
 	return operands, len(operands) >= s.minOperands
 }
