@@ -266,7 +266,9 @@ func (scan *mcpArgumentScan) argumentDirs(values []mcpArgumentString, bases []st
 				add(form)
 			} else {
 				for _, base := range bases {
-					add(boundary.JoinPath(base, form))
+					if dir, ok := boundary.JoinWorkingPath(form, base); ok {
+						add(dir)
+					}
 				}
 			}
 		}
@@ -296,8 +298,7 @@ func (scan *mcpArgumentScan) argumentDirs(values []mcpArgumentString, bases []st
 				if lookups.exhausted {
 					return dirs
 				}
-				dir := boundary.JoinPath(base, form)
-				if lookups.isDirectory(dir) {
+				if dir, ok := boundary.JoinWorkingPath(form, base); ok && lookups.isDirectory(dir) {
 					add(dir)
 				}
 			}
@@ -653,6 +654,9 @@ func (c *NormalizedToolCall) mcpBaseDirs() []string {
 		}
 	}
 	add(c.Cwd)
+	if trimmed := strings.TrimSpace(c.Cwd); trimmed != "" {
+		add(trimmed)
+	}
 	add(c.RootBase())
 	for _, root := range c.WorkspaceRoots {
 		if root != "" {

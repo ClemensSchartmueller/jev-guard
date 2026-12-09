@@ -763,9 +763,9 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 			return true
 		}
 		for _, dir := range dirs {
-			joined := joinCwd(target, dir)
-			if session.IsJevguardPathWithLookups(joined, e.Paths) ||
-				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths) {
+			joined, ok := joinCwd(target, dir)
+			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths) ||
+				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths)) {
 				return true
 			}
 		}

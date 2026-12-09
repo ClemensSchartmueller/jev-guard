@@ -150,7 +150,7 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 				if candidate == "" {
 					continue
 				}
-				candidate = joinCwd(candidate, dir)
+				candidate = boundary.JoinPath(dir, candidate)
 				// Check both spellings: replacing a symlink changes the named config,
 				// while writing through an alias changes its resolved destination.
 				if hookConfigName(candidate, directoryOps) {
