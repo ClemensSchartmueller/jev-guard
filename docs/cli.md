@@ -130,6 +130,10 @@ A command too large for anti-tampering to read word by word is not denied: `tamp
 
 Self-invocation of read/evaluation CLI commands also sets an ASK floor. The fast path, judge (unless offline), and policy still run; a stricter verdict wins. When the floor wins, JSON reports `source: "fastpath_self_invocation"`; `--explain` shows `floor: ask - ...` in the Anti-tampering stage. State-changing self-invocations short-circuit with DENY and the same source.
 
+### MCP policy fields in `--json` output
+
+For an MCP call, `mcp_policy_rule` and `mcp_policy_action` name the [MCP policy](configuration.md#mcp-policy) rule that applies, such as `mcp.servers.github.tools.list_issues` and `allow` (`mcp.default` and `evaluate` without an `mcp` object). `mcp_policy_note` is set when an `allow` rule matched but the call was not eligible to skip the judge, and gives the reason. `--explain` shows these as `mcp policy:` and `mcp policy note:` lines in the Normalized tool call stage. The fields are omitted for built-in tools.
+
 ### Model field in `--json` output
 
 `typesafe_model` is the model id exactly as TypeSafe reported it in the response, after a charset check (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents that this is the versioned id that answered, even when a floating alias such as `jev-latest` is configured; jev-guard records the reported value as is and does not verify it. To fix which version is requested, pin a version in the user config (see [Model pinning](configuration.md#model-pinning)). The field is omitted when TypeSafe was not consulted (the fast path decided, `--offline`, or the request failed) or when the response did not report a model. `--explain` prints it as `model:` in the TypeSafe stage. `jev-guard doctor` shows the *configured* model.

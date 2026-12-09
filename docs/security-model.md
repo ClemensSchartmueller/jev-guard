@@ -43,7 +43,15 @@ A value under a path-like, directory-like or URL key, such as `path`, `file`, `c
 
 Allow eligibility is a best-effort syntactic guard over local names, not a semantic safety proof: a server may still read a plain word as a query, a name relative to its own directory, or a host that resolves to a local address.
 
-Use `allow` only for MCP servers you trust. Harness identity verifies which server handles a call. A trusted server must also honor the workspace and protected-file policy for implicit targets and files selected through server state. Keep arbitrary or untrusted servers on `evaluate`. Calls that clear the floors and have no eligible user allow rule go through ordinary judge evaluation.
+**User MCP policy.** The user config's [`mcp` object](configuration.md#mcp-policy) applies after the deterministic floors and before the judge, in this order:
+
+1. Anti-tampering, then the sensitive-file, workspace-boundary and argument-limit floors. A floor's `DENY` or `ASK` stands; an `allow` rule cannot weaken it, and a `deny` rule overrides a floor's `ASK`.
+2. The MCP policy rule: `deny` blocks the call (source `mcp_policy_deny`), `ask` requires confirmation (`mcp_policy_ask`), and an `allow` rule allows the call (`mcp_policy_allow`) only when the identity is verified and the call passes allow eligibility. An `allow` rule for an ineligible call sends it to the judge, and the audit entry records the rule and the reason in `mcp_policy`.
+3. The judge, for `evaluate` and for ineligible `allow`.
+
+Taint escalation applies to every verdict, including a rule's `ALLOW`: every MCP call counts as network egress, so in `taint_mode: enforce` a tainted session asks. A call whose identity is not verified never matches a server or tool rule. Only `mcp.raw_tools` (`ask` or `deny`) and `mcp.default` (which cannot be `allow`) apply to it. The policy comes only from the user config, never from a project config.
+
+Use `allow` only for MCP servers you trust. Harness identity verifies which server handles a call. A trusted server must also honor the workspace and protected-file policy for implicit targets and files selected through server state. Keep arbitrary or untrusted servers on `evaluate`, so the judge sees each call. Allow eligibility is a best-effort syntactic guard and does not make an untrusted server safe to allow. Calls that clear the floors and have no eligible user allow rule go through ordinary judge evaluation.
 
 `read_resource` is an MCP resource read, not a built-in read: it is never allowed by the fast path. The judge receives an `mcp` object (`client`, `server`, `tool`, `kind`, `identity_verified`) with the raw arguments, and audit entries of verified calls carry `mcp_server` and `mcp_tool`.
 

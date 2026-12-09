@@ -37,6 +37,9 @@ type mcpGate struct {
 	noFast    bool
 	// transcript turns on the Antigravity transcript intent opt-in and its guard.
 	transcript bool
+	// mcpPolicy is the user config `mcp` object, loaded through the user config file.
+	mcpPolicy string
+	mode      string
 
 	mu       sync.Mutex
 	requests []map[string]interface{}
@@ -70,6 +73,20 @@ func newMCPGate(t *testing.T) *mcpGate {
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
+		if g.mcpPolicy != "" {
+			dir := t.TempDir()
+			userConfig := filepath.Join(dir, ".jevguard.json")
+			if err := os.WriteFile(userConfig, []byte(`{"mcp": `+g.mcpPolicy+`}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg = config.LoadConfigWithPaths(nil, userConfig, filepath.Join(dir, "trusted-project-configs.json"))
+			if len(cfg.Diagnostics) > 0 {
+				t.Fatalf("test MCP policy diagnostics: %v", cfg.Diagnostics)
+			}
+		}
+		if g.mode != "" {
+			cfg.Mode = g.mode
+		}
 		cfg.APIKey, cfg.BaseURL = "test-key", g.judgeURL
 		cfg.AuditLogPath = g.auditLog
 		cfg.TaintMode = g.taintMode

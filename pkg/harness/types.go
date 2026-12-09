@@ -208,4 +208,7 @@ type EvaluationResult struct {
 	// TaintNote is set when a tainted session changed (enforce) or would have
 	// changed (audit) this decision; it is written to the audit log.
 	TaintNote string
+	// MCPPolicyNote records a user MCP policy rule that matched without deciding the call
+	// (an allow rule for a call not eligible to skip the judge); it is written to the audit log.
+	MCPPolicyNote string
 }

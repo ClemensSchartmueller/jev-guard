@@ -48,21 +48,26 @@ type evalReport struct {
 	Cwd                   string               `json:"cwd,omitempty"`
 	WorkspaceRoots        []string             `json:"workspace_roots,omitempty"`
 	MCP                   *harness.MCPMetadata `json:"mcp,omitempty"`
-	BoundaryStatus        string               `json:"boundary_status"`
-	Contained             *bool                `json:"boundary_contained"`
-	TamperingDenied       bool                 `json:"tampering_denied"`
-	FastpathRan           bool                 `json:"fastpath_ran"`
-	FastpathDecision      string               `json:"fastpath_decision,omitempty"`
-	FastpathReason        string               `json:"fastpath_reason,omitempty"`
-	TypeSafeRan           bool                 `json:"typesafe_ran"`
-	Judgments             any                  `json:"typesafe_judgments,omitempty"`
-	TypeSafeModel         string               `json:"typesafe_model,omitempty"`
-	TypeSafeError         string               `json:"typesafe_error,omitempty"`
-	HarnessOutput         string               `json:"harness_output,omitempty"`
-	HookExitCode          *int                 `json:"hook_exit_code,omitempty"`
-	Intent                string               `json:"intent,omitempty"`
-	IntentApplied         bool                 `json:"intent_applied"`
-	IntentNote            string               `json:"intent_note,omitempty"`
+	// MCPPolicyRule and MCPPolicyAction name the user MCP policy rule for an MCP call;
+	// MCPPolicyNote records an allow rule that matched a call not eligible to skip the judge.
+	MCPPolicyRule    string `json:"mcp_policy_rule,omitempty"`
+	MCPPolicyAction  string `json:"mcp_policy_action,omitempty"`
+	MCPPolicyNote    string `json:"mcp_policy_note,omitempty"`
+	BoundaryStatus   string `json:"boundary_status"`
+	Contained        *bool  `json:"boundary_contained"`
+	TamperingDenied  bool   `json:"tampering_denied"`
+	FastpathRan      bool   `json:"fastpath_ran"`
+	FastpathDecision string `json:"fastpath_decision,omitempty"`
+	FastpathReason   string `json:"fastpath_reason,omitempty"`
+	TypeSafeRan      bool   `json:"typesafe_ran"`
+	Judgments        any    `json:"typesafe_judgments,omitempty"`
+	TypeSafeModel    string `json:"typesafe_model,omitempty"`
+	TypeSafeError    string `json:"typesafe_error,omitempty"`
+	HarnessOutput    string `json:"harness_output,omitempty"`
+	HookExitCode     *int   `json:"hook_exit_code,omitempty"`
+	Intent           string `json:"intent,omitempty"`
+	IntentApplied    bool   `json:"intent_applied"`
+	IntentNote       string `json:"intent_note,omitempty"`
 	// AntigravityTranscriptIntent reports the opt-in. eval itself never reads the transcript.
 	AntigravityTranscriptIntent bool `json:"antigravity_transcript_intent"`
 }
@@ -339,6 +344,9 @@ func buildEvalReport(call *harness.NormalizedToolCall, cfg *config.Config, t *ga
 		WouldSendToJudge:            t.WouldSendToJudge,
 		BoundaryStatus:              boundaryStatus(call, t),
 		AntigravityTranscriptIntent: cfg.IsAntigravityTranscriptIntentEnabled(),
+		MCPPolicyRule:               t.MCPRule.Name,
+		MCPPolicyAction:             string(t.MCPRule.Action),
+		MCPPolicyNote:               t.MCPPolicyNote,
 	}
 	if t.BoundaryRan {
 		rep.Contained = &t.Contained
@@ -420,6 +428,10 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 			fmt.Fprintf(w, ", server %q, tool %q", m.Server, m.Tool)
 		}
 		fmt.Fprintln(w)
+		fmt.Fprintf(w, "    mcp policy: %s = %s (%s)\n", t.MCPRule.Name, t.MCPRule.Action, cfg.Sources["mcp"])
+		if t.MCPPolicyNote != "" {
+			fmt.Fprintf(w, "    mcp policy note: %s\n", t.MCPPolicyNote)
+		}
 	}
 	hdr("Intent")
 	switch {
