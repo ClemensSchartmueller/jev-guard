@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,17 +14,50 @@ import (
 // openShared opens path the way readSharedFile does and keeps it open.
 func openShared(t *testing.T, path string) *os.File {
 	t.Helper()
-	p, err := syscall.UTF16PtrFromString(path)
+	f, err := openSharedFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, shareReadWriteDelete, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := os.NewFile(uintptr(h), path)
 	t.Cleanup(func() { f.Close() })
 	return f
+}
+
+func TestReplaceFile_LongPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("d", 120), strings.Repeat("e", 120))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "session.json")
+	src := dst + ".tmp"
+	if len(src) < 260 {
+		t.Fatalf("fixture path too short to exceed MAX_PATH: %d", len(src))
+	}
+	if err := os.WriteFile(dst, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader := openShared(t, dst)
+	if err := os.WriteFile(src, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(src, dst); err != nil {
+		t.Fatalf("replaceFile on a long path: %v", err)
+	}
+	if got, err := readSharedFile(dst); err != nil || string(got) != "new" {
+		t.Fatalf("readSharedFile(long dst) = %q, %v", got, err)
+	}
+	if old, err := io.ReadAll(reader); err != nil || string(old) != "old" {
+		t.Fatalf("open reader read %q, %v", old, err)
+	}
+}
+
+func TestReadSharedFile_DirectoryFailsWithoutRetry(t *testing.T) {
+	_, err := readSharedFile(t.TempDir())
+	if err == nil {
+		t.Fatal("readSharedFile(directory) succeeded")
+	}
+	if isTransientFSError(err) {
+		t.Fatalf("readSharedFile(directory) = %v, a transient error that would be retried", err)
+	}
 }
 
 func TestReplaceFile_SucceedsWhileSharedReaderHoldsTarget(t *testing.T) {

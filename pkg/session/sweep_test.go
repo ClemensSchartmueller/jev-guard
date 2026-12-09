@@ -786,7 +786,7 @@ func countVisitCalls(t *testing.T) *int {
 		}
 	}
 	oldOpenLock, oldStatLock := openLockFile, statLockPath
-	oldLstat, oldOpen, oldRemove := sweepLstat, sweepOpen, sweepRemove
+	oldLstat, oldOpen, oldOpenFile, oldRemove := sweepLstat, sweepOpen, sweepOpenFile, sweepRemove
 	openLockFile = func(p string, flag int, perm os.FileMode) (*os.File, error) {
 		visiting = true // the first lock acquisition ends the listing
 		count()
@@ -801,10 +801,11 @@ func countVisitCalls(t *testing.T) *int {
 		count()
 		return oldOpen(p)
 	}
+	sweepOpenFile = func(p string) (*os.File, error) { count(); return oldOpenFile(p) }
 	sweepRemove = func(p string) error { count(); return oldRemove(p) }
 	t.Cleanup(func() {
 		openLockFile, statLockPath = oldOpenLock, oldStatLock
-		sweepLstat, sweepOpen, sweepRemove = oldLstat, oldOpen, oldRemove
+		sweepLstat, sweepOpen, sweepOpenFile, sweepRemove = oldLstat, oldOpen, oldOpenFile, oldRemove
 	})
 	return &calls
 }
@@ -861,11 +862,11 @@ func TestSweep_OversizedSessionFileKept(t *testing.T) {
 	path := SessionFilePath("big")
 	writeAged(t, path, data, ancient)
 	writeAged(t, sessionLockPath("big"), nil, ancient)
-	oldCap, oldOpen, oldLstat := sweepMaxSessionFile, sweepOpen, sweepLstat
+	oldCap, oldOpen, oldLstat := sweepMaxSessionFile, sweepOpenFile, sweepLstat
 	sweepMaxSessionFile = 64
-	t.Cleanup(func() { sweepMaxSessionFile, sweepOpen, sweepLstat = oldCap, oldOpen, oldLstat })
+	t.Cleanup(func() { sweepMaxSessionFile, sweepOpenFile, sweepLstat = oldCap, oldOpen, oldLstat })
 	opens := 0
-	sweepOpen = func(p string) (*os.File, error) {
+	sweepOpenFile = func(p string) (*os.File, error) {
 		if p == path {
 			opens++
 		}

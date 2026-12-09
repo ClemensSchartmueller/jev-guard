@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -18,6 +19,8 @@ import (
 // readSharedFile and replaceFile remove that conflict: readers share delete
 // access, and the replacement uses POSIX semantics, which unlinks the old
 // file even while it is open. A reader keeps reading the content it opened.
+// Readers that do not share delete access (older binaries, scanners) can
+// still cause transient errors, which retryTransient handles as before.
 
 var procSetFileInformationByHandle = kernel32.NewProc("SetFileInformationByHandle")
 
@@ -28,10 +31,8 @@ const (
 	fileRenameFlagPOSIXSemantics  = 0x00000002
 
 	accessDelete               = 0x00010000 // DELETE
+	fileFlagBackupSemantics    = 0x02000000
 	fileFlagOpenReparsePoint   = 0x00200000
-	errorInvalidFunction       = syscall.Errno(1)
-	errorInvalidParameter      = syscall.Errno(87)
-	errorNotSupported          = syscall.Errno(50)
 	shareReadWriteDelete       = syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE | syscall.FILE_SHARE_DELETE
 	fileRenameInfoNameOffset   = unsafe.Offsetof(fileRenameInfo{}.FileName)
 	fileRenameInfoMinimumBytes = unsafe.Sizeof(fileRenameInfo{})
@@ -45,51 +46,74 @@ type fileRenameInfo struct {
 	FileName       [1]uint16
 }
 
-// readSharedFile is os.ReadFile, except that it opens the file with
-// FILE_SHARE_DELETE so a concurrent replaceFile over it does not fail.
+// openSharedFile is os.Open, except that it opens the file with
+// FILE_SHARE_DELETE so a concurrent replaceFile or removal does not fail.
+func openSharedFile(path string) (*os.File, error) {
+	p, err := syscall.UTF16PtrFromString(longPath(path))
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	// Backup semantics, as in os.Open, so a directory fails on read with a
+	// permanent error instead of a retried access-denied open.
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, shareReadWriteDelete, nil, syscall.OPEN_EXISTING, fileFlagBackupSemantics, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// readSharedFile is os.ReadFile through openSharedFile.
 func readSharedFile(path string) ([]byte, error) {
-	p, err := syscall.UTF16PtrFromString(path)
+	f, err := openSharedFile(path)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, err
 	}
-	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, shareReadWriteDelete, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	f := os.NewFile(uintptr(h), path)
 	defer f.Close()
 	return io.ReadAll(f)
 }
 
 // replaceFile renames src over dst. It first tries a POSIX-semantics rename,
-// which succeeds while readers that share delete access have dst open. Where
-// the filesystem or Windows version does not support it (FAT, Windows before
-// 10 1709), it falls back to os.Rename.
+// which succeeds while readers that share delete access have dst open. On any
+// failure other than a missing file it falls back to os.Rename, so the old
+// behaviour is the floor wherever POSIX semantics are unsupported (FAT,
+// Windows before 10 1709, some network filesystems and filter drivers).
 func replaceFile(src, dst string) error {
 	err := posixRename(src, dst)
 	if err == nil {
 		return nil
 	}
-	var errno syscall.Errno
-	if errors.As(err, &errno) && (errno == errorInvalidParameter || errno == errorNotSupported || errno == errorInvalidFunction) {
-		return os.Rename(src, dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
 	}
-	return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
+	return os.Rename(src, dst)
+}
+
+// longPath returns path in a form CreateFile and FILE_RENAME_INFO accept
+// beyond MAX_PATH: an absolute path, with the \\?\ prefix when it is long,
+// as os does internally.
+func longPath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if len(abs) < 248 || strings.HasPrefix(abs, `\\?\`) || strings.HasPrefix(abs, `\\.\`) {
+		return abs
+	}
+	if strings.HasPrefix(abs, `\\`) {
+		return `\\?\UNC\` + abs[2:]
+	}
+	return `\\?\` + abs
 }
 
 func posixRename(src, dst string) error {
 	if err := procSetFileInformationByHandle.Find(); err != nil {
-		return errorNotSupported
+		return err
 	}
-	absDst, err := filepath.Abs(dst)
+	name, err := syscall.UTF16FromString(longPath(dst))
 	if err != nil {
 		return err
 	}
-	name, err := syscall.UTF16FromString(absDst)
-	if err != nil {
-		return err
-	}
-	srcPtr, err := syscall.UTF16PtrFromString(src)
+	srcPtr, err := syscall.UTF16PtrFromString(longPath(src))
 	if err != nil {
 		return err
 	}
