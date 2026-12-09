@@ -174,16 +174,17 @@ var trustedInspectionCommands = map[string]trustedCommandSpec{
 	"python3 -V":        {nameOnly: true, versionManaged: true},
 }
 
-// versionManagerFiles are the files version managers such as asdf, mise (formerly rtx),
-// proto, vfox, pyenv, nodenv, goenv, nvm, volta (package.json) and rustup read to select the
-// program a shim runs. Such a file can name a program inside the workspace, so a version
-// query defers when one exists in the working directory or an ancestor. Paths use "/" and
-// are converted for the OS.
+// versionManagerFiles are configuration entries for asdf, mise (formerly rtx), proto, vfox,
+// pyenv, nodenv, goenv, nvm, volta (package.json) and rustup. A version query defers when one
+// exists in the working directory or an ancestor, since it can select a workspace program.
+// Paths use "/" and are converted for the OS.
 var versionManagerFiles = []string{
 	".tool-versions", ".python-version", ".node-version", ".nvmrc", ".go-version",
 	"rust-toolchain", "rust-toolchain.toml", "package.json", ".prototools", ".vfox.toml",
 	"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".rtx.toml", ".rtx.local.toml",
 	".mise/config.toml", "mise/config.toml", ".config/mise.toml", ".config/mise/config.toml",
+	".mise/config.local.toml", "mise/config.local.toml", ".config/mise.local.toml", ".config/mise/config.local.toml",
+	".mise/conf.d", "mise/conf.d", ".config/mise/conf.d",
 }
 
 // maxVersionManagerDirs bounds the directories versionManagerFileInScope looks in.
@@ -285,15 +286,8 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 		// Preserve user opt-ins, and require an explicit policy for every default.
 		return nil, !slices.Contains(defaultTrustedPrefixes, key)
 	}
-	var readings [][]string
 	for _, mode := range []shell.LexMode{shell.LexPOSIX, shell.LexPowerShell, shell.LexCmd} {
 		words := e.Lex(args, mode).Words
-		readings = append(readings, words)
-		if mode == shell.LexPowerShell {
-			readings = append(readings, powerShellArrayElements(words))
-		}
-	}
-	for _, words := range readings {
 		found, ok := spec.operands(words)
 		if !ok {
 			return nil, false
@@ -305,18 +299,6 @@ func (e *Evaluation) trustedOperands(key, args string) (operands []string, ok bo
 		}
 	}
 	return operands, true
-}
-
-// powerShellArrayElements splits words at commas. PowerShell reads an unquoted comma as an
-// array separator and passes each element to a native program as its own argument. The
-// lexed words no longer show which commas were quoted, so the PowerShell reading is checked
-// both split at every comma and unsplit: a quoted comma keeps the whole word one argument.
-func powerShellArrayElements(words []string) []string {
-	var elements []string
-	for _, word := range words {
-		elements = append(elements, strings.Split(word, ",")...)
-	}
-	return elements
 }
 
 // operands reads one shell reading of the arguments. Every word after a "--" separator or
@@ -332,7 +314,7 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 			// Only the first "--" separates; a later one is a path to git.
 			separated = true
 			continue
-		case !looksLikeOption(word):
+		case !strings.HasPrefix(word, "-"):
 			if !s.allowOperands {
 				return nil, false
 			}
@@ -354,21 +336,8 @@ func (s trustedCommandSpec) operands(words []string) (operands []string, ok bool
 	return operands, len(operands) >= s.minOperands
 }
 
-// looksLikeOption reports whether a word starts with "-" or with a dash PowerShell also
-// takes as a parameter prefix: an en dash, em dash or horizontal bar. Only ASCII options are
-// ever allowed, so the others defer.
-func looksLikeOption(word string) bool {
-	for _, dash := range []string{"-", "\u2013", "\u2014", "\u2015"} {
-		if strings.HasPrefix(word, dash) {
-			return true
-		}
-	}
-	return false
-}
-
 // optionWords returns how many words, starting at words[i], spell one allowed option and
-// its value: 1 or 2, or 0 when words[i] is not an allowed option. Only options spelled with
-// an ASCII "-" are ever allowed; the other dashes looksLikeOption admits always defer.
+// its value: 1 or 2, or 0 when words[i] is not an allowed option.
 func (s trustedCommandSpec) optionWords(words []string, i int) int {
 	word := words[i]
 	if len(word) < 2 || word[0] != '-' {
