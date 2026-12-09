@@ -228,7 +228,7 @@ func (f *Filter) checkSensitive(call *harness.NormalizedToolCall, e *Evaluation)
 		return f.checkSensitiveTarget(call, "", call.Cwd, arguments, e)
 	}
 	for _, target := range targets {
-		paths, ok := LocalTargetPaths(target)
+		paths, ok := TargetPaths(call, target)
 		if !ok {
 			return unverifiableTargetReason, nil
 		}
@@ -694,7 +694,7 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 		if call.MCP == nil && isURL(raw) {
 			continue
 		}
-		targets, ok := LocalTargetPaths(raw)
+		targets, ok := TargetPaths(call, raw)
 		if !ok {
 			return unverifiableTargetReason, nil
 		}

@@ -498,7 +498,7 @@ func targetContained(call *harness.NormalizedToolCall, target string, checker fa
 	}
 	// Check every path the tool may open, as the fast path does: a file URI is decoded, and a
 	// target that cannot be tied to one local path is never contained.
-	paths, ok := fastpath.LocalTargetPaths(target)
+	paths, ok := fastpath.TargetPaths(call, target)
 	if !ok {
 		return false
 	}

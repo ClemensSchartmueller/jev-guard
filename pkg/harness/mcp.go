@@ -207,20 +207,77 @@ var cwdArgKeySet = func() map[string]bool {
 	return set
 }()
 
-// pathKeySuffixes mark further path-like keys, such as "output_path" or "configFile".
-var pathKeySuffixes = []string{"path", "paths", "file", "files", "dir", "directory", "folder", "uri", "filename"}
+// pathKeyWords are the last words of further path-like keys, such as "output_path",
+// "configFile" or "source-dirs". A key is split into words (see keyWords), so "profile" or
+// "xpath" is not one.
+var pathKeyWords = wordSet("path", "paths", "file", "files", "filename", "filenames", "filepath", "filepaths",
+	"pathname", "pathnames", "uri", "uris")
 
-func isPathLikeKey(key string) bool {
-	lower := strings.ToLower(key)
-	if pathArgKeySet[lower] {
-		return true
+// dirKeyWords are the last words of keys that name a directory, such as "base_dir",
+// "workingDirectory" or "root". A directory argument is also a base for relative arguments.
+var dirKeyWords = wordSet("dir", "dirs", "dirname", "dirpath", "directory", "directories", "folder", "folders",
+	"root", "roots", "rootdir", "basedir", "workdir", "cwd", "wd", "workspace", "workspaces")
+
+// dirPathKeyWords are first words that make a "..._path" key name a directory, as in
+// "repo_path" or "projectPath".
+var dirPathKeyWords = wordSet("repo", "repository", "project", "workspace", "base", "root", "working", "work")
+
+func wordSet(words ...string) map[string]bool {
+	set := map[string]bool{}
+	for _, word := range words {
+		set[word] = true
 	}
-	for _, suffix := range pathKeySuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return true
+	return set
+}
+
+// keyWords splits an argument key into lower-case words at "_", "-", ".", spaces and camelCase
+// boundaries: "outputFilePath" is output, file, path; "XMLDir" is xml, dir.
+func keyWords(key string) []string {
+	var words []string
+	var word []rune
+	runes := []rune(key)
+	flush := func() {
+		if len(word) > 0 {
+			words = append(words, strings.ToLower(string(word)))
+			word = word[:0]
 		}
 	}
-	return false
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if unicode.IsUpper(r) && i > 0 {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || unicode.IsUpper(prev) && nextLower {
+				flush()
+			}
+		}
+		word = append(word, r)
+	}
+	flush()
+	return words
+}
+
+func isDirKey(key string) bool {
+	if cwdArgKeySet[strings.ToLower(key)] {
+		return true
+	}
+	words := keyWords(key)
+	if len(words) == 0 {
+		return false
+	}
+	last := words[len(words)-1]
+	return dirKeyWords[last] || last == "path" && len(words) > 1 && dirPathKeyWords[words[0]]
+}
+
+func isPathLikeKey(key string) bool {
+	if pathArgKeySet[strings.ToLower(key)] || isDirKey(key) {
+		return true
+	}
+	words := keyWords(key)
+	return len(words) > 0 && pathKeyWords[words[len(words)-1]]
 }
 
 // mcpArgumentString is one string the walk read, with whether it sits under a path-like key.
@@ -231,9 +288,9 @@ type mcpArgumentString struct {
 
 // scanMCPArguments walks args up to maxMCPArgumentDepth levels and maxMCPArgumentNodes
 // values. It collects every string, object keys included, and as targets every one that may
-// name a local path (see localPathTarget). Relative names are looked up from cwd and from
-// every working directory the arguments name.
-func scanMCPArguments(args map[string]interface{}, cwd string) mcpArgumentScan {
+// name a local path (see localPathTarget). Relative names are looked up from each base and
+// from every working directory the arguments name.
+func scanMCPArguments(args map[string]interface{}, bases []string) mcpArgumentScan {
 	var scan mcpArgumentScan
 	var values []mcpArgumentString
 	var dirArgs []string
@@ -263,20 +320,14 @@ func scanMCPArguments(args map[string]interface{}, cwd string) mcpArgumentScan {
 				// A key is read in the context of its object: under a path-like key it is
 				// a path as much as a value would be.
 				values = append(values, mcpArgumentString{key, pathKey})
-				walk(v[key], isPathLikeKey(key), cwdArgKeySet[strings.ToLower(key)], depth+1)
+				walk(v[key], isPathLikeKey(key), isDirKey(key), depth+1)
 			}
 		}
 	}
 	walk(args, false, false, 0)
 
-	bases := []string{cwd}
-	if cwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			bases[0] = wd
-		}
-	}
-	scan.Dirs = mcpArgumentDirs(dirArgs, bases[0])
-	dirs := append(bases, scan.Dirs...)
+	scan.Dirs = mcpArgumentDirs(dirArgs, bases)
+	dirs := append(append([]string(nil), bases...), scan.Dirs...)
 	seen := map[string]bool{}
 	for _, item := range values {
 		scan.Strings = append(scan.Strings, item.value)
@@ -288,22 +339,87 @@ func scanMCPArguments(args map[string]interface{}, cwd string) mcpArgumentScan {
 	return scan
 }
 
-// mcpArgumentDirs makes the working directories named in the arguments absolute against
-// base, without cleaning, so ".." applies after the symlink before it.
-func mcpArgumentDirs(values []string, base string) []string {
+// mcpArgumentDirs makes the working directories named in the arguments absolute against each
+// base, without cleaning, so ".." applies after the symlink before it. A file URI names its
+// decoded path.
+func mcpArgumentDirs(values []string, bases []string) []string {
 	var dirs []string
 	seen := map[string]bool{}
-	for _, value := range values {
-		dir := expandHomePrefix(value)
-		if !filepath.IsAbs(dir) && base != "" {
-			dir = joinUncleaned(base, dir)
-		}
-		if !seen[dir] {
+	add := func(dir string) {
+		if dir != "" && !seen[dir] {
 			seen[dir] = true
 			dirs = append(dirs, dir)
 		}
 	}
+	for _, value := range values {
+		dir := value
+		if path, ok := fileURIDirectory(value); ok {
+			dir = path
+		}
+		if filepath.IsAbs(dir) {
+			add(dir)
+			continue
+		}
+		for _, base := range bases {
+			if base != "" {
+				add(joinUncleaned(base, dir))
+			}
+		}
+	}
 	return dirs
+}
+
+// fileURIDirectory returns the path of a "file://" URI, leniently: the host is dropped, as are
+// the query and fragment, and each valid escape is decoded.
+func fileURIDirectory(value string) (string, bool) {
+	if len(value) < len("file://") || !strings.EqualFold(value[:len("file://")], "file://") {
+		return "", false
+	}
+	rest := value[len("file://"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if i := strings.IndexByte(rest, '/'); i > 0 {
+		rest = rest[i:]
+	}
+	rest = percentDecodeLenient(rest)
+	// "/C:/x" names a Windows drive path.
+	if len(rest) >= 3 && rest[0] == '/' && isASCIILetter(rest[1]) && rest[2] == ':' {
+		rest = rest[1:]
+	}
+	return filepath.FromSlash(rest), rest != ""
+}
+
+// percentDecodeLenient decodes every valid "%XX" escape and keeps any other "%" as written.
+func percentDecodeLenient(value string) string {
+	if !strings.Contains(value, "%") {
+		return value
+	}
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && i+2 < len(value) && isHex(value[i+1]) && isHex(value[i+2]) {
+			b.WriteByte(unhex(value[i+1])<<4 | unhex(value[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
 }
 
 // networkURL matches a URL with a scheme other than file. Under a path-like key it is still a
@@ -314,7 +430,6 @@ var networkURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+://`)
 // localPathTarget reports whether value may name a local path, and the path to check. The
 // value is judged with surrounding whitespace removed; when it had any and looks like a path,
 // the value is returned as given, which no local check can verify, so the call is asked about.
-// A leading ~/ is expanded to the home directory, since that is the path a tool opens.
 func localPathTarget(value string, pathKey bool, dirs []string) (string, bool) {
 	if value == "" {
 		return "", false
@@ -343,16 +458,12 @@ func trimmedPathTarget(value string, pathKey bool, dirs []string) (string, bool)
 		if firstSegmentExists(value, dirs) {
 			return value, true
 		}
-		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || !hasDotDotSegment(value) {
-			return "", false
-		}
-		return value, true
+		// Any URL with a ".." segment is a target, which the checks cannot verify.
+		return value, hasDotDotSegment(value)
 	}
-	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
-		return expandHomePrefix(value), true
-	}
-	if strings.HasPrefix(value, "~") && (pathKey || strings.ContainsAny(value, `/\`)) {
-		// Another user's home directory: returned as given, it cannot be verified here.
+	if value == "~" || strings.HasPrefix(value, "~") && (pathKey || strings.ContainsAny(value, `/\`)) {
+		// A home-relative name: a server may expand "~" or open it as a relative name, so it
+		// is returned as given and cannot be verified here.
 		return value, true
 	}
 	if pathKey {
@@ -362,20 +473,6 @@ func trimmedPathTarget(value string, pathKey bool, dirs []string) (string, bool)
 		return "", false
 	}
 	return value, isPathShaped(value, dirs)
-}
-
-// expandHomePrefix replaces a leading "~" or "~/" with the home directory, joined without
-// cleaning so ".." applies after the symlink before it. It returns value unchanged when the
-// home directory is unknown or value names another user's home.
-func expandHomePrefix(value string) string {
-	if value != "~" && !strings.HasPrefix(value, "~/") && !strings.HasPrefix(value, `~\`) {
-		return value
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return value
-	}
-	return joinUncleaned(home, strings.TrimLeft(value[1:], `/\`))
 }
 
 // joinUncleaned joins rel to base, keeping ".." and "." components.
@@ -481,10 +578,49 @@ func (c *NormalizedToolCall) applyMCP(mcp *MCPCall) {
 	}
 	c.MCP = mcp
 	c.Command, c.ConflictingCommands = "", false
-	scan := scanMCPArguments(c.RawArgs, c.Cwd)
+	scan := scanMCPArguments(c.RawArgs, c.mcpBaseDirs())
 	mcp.ArgumentsUnverified, mcp.ArgumentStrings, mcp.ArgumentDirs = scan.Unverified, scan.Strings, scan.Dirs
 	c.TargetPath, c.AdditionalTargets = "", nil
 	if len(scan.Targets) > 0 {
 		c.TargetPath, c.AdditionalTargets = scan.Targets[0], scan.Targets[1:]
 	}
+}
+
+// mcpBaseDirs returns the directories an MCP server may resolve a relative argument against:
+// the call's directory, each workspace root, and the directory the harness reported (the hook
+// process directory when it reported none).
+func (c *NormalizedToolCall) mcpBaseDirs() []string {
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" {
+			if wd, err := os.Getwd(); err == nil {
+				dir = wd
+			}
+		}
+		for _, existing := range dirs {
+			if existing == dir {
+				return
+			}
+		}
+		if dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	add(c.Cwd)
+	for _, root := range c.WorkspaceRoots {
+		if root != "" {
+			add(root)
+		}
+	}
+	add(c.RootBase())
+	return dirs
+}
+
+// MCPBaseDirs returns the directories an MCP call's relative arguments are resolved against:
+// see mcpBaseDirs. It is empty for a built-in call.
+func (c *NormalizedToolCall) MCPBaseDirs() []string {
+	if c.MCP == nil {
+		return nil
+	}
+	return c.mcpBaseDirs()
 }

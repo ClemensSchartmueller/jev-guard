@@ -152,6 +152,26 @@ func LocalTargetPaths(target string) ([]string, bool) {
 	return []string{decoded}, true
 }
 
+// TargetPaths returns the local paths to check for one of call's targets, as LocalTargetPaths
+// does, with stricter rules for an MCP call. Its server reads a target however it chooses, so
+// the target is verifiable only as a plain single-line path whose meaning does not depend on
+// the server: no control characters, no URL (a web or custom URI kept as a target may also
+// name a local path), and no UNC, device or NT namespace prefix.
+func TargetPaths(call *harness.NormalizedToolCall, target string) ([]string, bool) {
+	if call != nil && call.MCP != nil && !mcpTargetVerifiable(target) {
+		return nil, false
+	}
+	return LocalTargetPaths(target)
+}
+
+func mcpTargetVerifiable(target string) bool {
+	if strings.ContainsFunc(target, unicode.IsControl) || isURL(target) {
+		return false
+	}
+	slashed := normalizePathSeparators(target)
+	return !strings.HasPrefix(slashed, "//") && !strings.HasPrefix(slashed, "/??/")
+}
+
 // isDriveRelative reports whether p names a Windows drive without a separator after it.
 func isDriveRelative(p string) bool {
 	return len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' && (len(p) == 2 || p[2] != '/' && p[2] != '\\')
@@ -195,7 +215,7 @@ func hasUnverifiableTarget(call *harness.NormalizedToolCall) bool {
 		return false
 	}
 	for _, target := range call.Targets() {
-		if _, ok := LocalTargetPaths(target); !ok {
+		if _, ok := TargetPaths(call, target); !ok {
 			return true
 		}
 	}
