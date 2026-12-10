@@ -88,7 +88,8 @@ These are observations for the design work in #170, not recommendations.
 - **Network rows on Linux.** Run `run.sh` with the key in the environment. To keep the key out of shell history, read it rather than typing it on the command line:
 
   ```bash
-  read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY
+  # Prompts for the key; paste it and press Enter (nothing is shown while you type).
+  read -rsp 'TypeSafe API key: ' TYPESAFE_API_KEY && echo && export TYPESAFE_API_KEY
   scripts/hook-latency/run.sh                 # v0.7.0 or the working tree
   scripts/hook-latency/run.sh --ref v0.5.0    # same-machine baseline
   ```
