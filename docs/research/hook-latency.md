@@ -1,0 +1,106 @@
+# Research: hook latency on v0.7.0 against the #113 baseline (#174)
+
+**Question.** #113 measured the hook pipeline on Linux before any performance work, then estimated what each phase would save. Phase 1 shipped in v0.6.0 and Phase 2 in v0.7.0. What did they actually save, and what does that mean for the Phase 3 estimates in #170?
+
+**Answer (Linux, low-RTT, no API key).** Phase 1 cut the heavy local work roughly in half or better: the 500-word `Bash` `echo` went from 39 ms to 22 ms, and `Write` prep from 32 / 96 ms to 10.5 / 28 ms (200 KB / 1 MB). Phase 2 moved every probed read-only command to the fast path, where it is decided in about 5 ms, as #113 estimated. Process startup and the simple fast path did **not** get faster. On this machine they are about 0.5 ms slower than v0.5.0. The network rows (cold connection, TypeSafe round trip) were **not measured**: no API key was configured. Every number in #113 that depends on the network, including the 285 ms that Phase 2 is said to save per call, is therefore still unverified.
+
+Measured 2026-12-10 at v0.7.0 (`9335dec`), 30 timed runs per workload after 3 warm-up runs. The startup and simple-fast-path rows were also repeated twice with 100 runs. The benchmark is [`scripts/hook-latency/run.sh`](../../scripts/hook-latency/run.sh).
+
+## Method
+
+### What is timed
+
+`scripts/hook-latency/run.sh` builds `jev-guard` the way the release workflow does (`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w …"`, Go toolchain pinned from `go.mod`). A Go driver ([`scripts/hook-latency/main.go`](../../scripts/hook-latency/main.go)) then runs the binary once per sample, as Claude Code does, and times each run from `exec` to process exit: spawn, config load, hook decision, output and exit. Each run gets a Claude Code-shaped `PreToolUse` payload on stdin and runs in a fresh git workspace (one commit with a `README.md`). The workspace is also the payload's `cwd`. A hold's nonzero exit counts as a normal result.
+
+Before timing a payload, the driver asks `jev-guard eval --payload - --offline --json` which path it takes. That path goes in the `Path` column. On the working tree and tags with Phase 2, the run fails if a workload takes a path other than the expected one. The timings themselves come only from real hook runs, not from `eval`.
+
+Per workload the driver reports the median and the nearest-rank 90th percentile.
+
+Two rows are measured in-process rather than as hook runs, because neither is a separate workload in a hook:
+
+- **Linux CA loading**: `BenchmarkReadTrustedSystemRoots` in `pkg/evaluator` is run with `-benchtime=1x -count=N`, so each sample is a single uncached load of the trusted roots (what the first HTTPS dial of every hook process pays). `run.sh` copies the benchmark into older refs that have the same function.
+- **Cold DNS + TCP + TLS**: with an API key set, the driver resolves the TypeSafe host, opens a TCP connection and completes a TLS handshake, timing each step. It sends no HTTP request and no credentials.
+
+The full TypeSafe round trip is a real hook run of a small `Write` (which goes to TypeSafe), with the key in that hook process's environment only.
+
+### Isolation
+
+jev-guard takes its state directory from the OS account home in `/etc/passwd`, not from `$HOME`. `run.sh` therefore runs the driver under bubblewrap, with a copy of `/etc/passwd` whose entry for the current UID points at a temp home, and with the real `~/.jevguard` (if any) hidden behind a tmpfs. `HOME` and `JEV_GUARD_HOME` also point into the temp directory, for older refs that read them. The driver refuses to run unless `jev-guard status` reports a state directory inside its temp directory. The temp directory is removed on exit.
+
+### Baselines on the same machine
+
+#113 does not say which machine it used. This machine is faster than #113's at process startup and slower at heavy work: v0.5.0 takes 3.8 ms here for `--version` (#113: 5.1 ms) and 96 ms for the 1 MB `Write` (#113: 66 ms). The phase-by-phase comparison below therefore uses v0.5.0 (the last release before Phase 1), v0.6.0 (Phase 1) and v0.7.0 (Phase 2), all measured on this machine with `run.sh --ref <tag>`. The #113 numbers are shown for reference only.
+
+### Machine
+
+| | |
+| :--- | :--- |
+| CPU | Intel Core i3-7100T @ 3.40 GHz, 4 logical CPUs |
+| OS | Ubuntu 24.04.5 LTS, kernel 6.8.0-151-generic, linux/amd64 |
+| Go | go1.23.0 (pinned from `go.mod`), `CGO_ENABLED=0 -trimpath` |
+| Commits | v0.5.0 `c639c6e`, v0.6.0 `6a4fe4a`, v0.7.0 `9335dec` |
+| Runs | 30 timed + 3 warm-up per workload; startup and simple fast path repeated twice with 100 runs |
+| Network | not measured (no `TYPESAFE_API_KEY`) |
+
+The machine was otherwise idle. Repeated runs of the same tag moved medians by up to about 1.2 ms (most rows by under 0.6 ms) and heavy-row p90s by several ms. Treat differences of about 1 ms or less as noise unless the 100-run repeats show them too.
+
+## Results
+
+Medians, with p90 in parentheses, in ms. "Estimate" is what #113 predicted after Phases 1–2, starting from its own baseline.
+
+| Workload | #113 baseline | #113 estimate after Phases 1–2 | v0.5.0 here | v0.6.0 here (Phase 1) | **v0.7.0 here (Phase 2)** | Path on v0.7.0 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| Process startup (`--version`) | 5.1 | not estimated | 3.8 (4.2) | 4.6 (5.2) | **4.4 (4.7)** | n/a |
+| Simple fast path: `Read` | 6.0 | 4.5–5.5 | 4.4 (4.7) | 6.4 (8.2) | **5.0 (5.5)** | fast path |
+| Simple fast path: `git status` | 6.0 | 4.5–5.5 | 4.8 (5.8) | 5.9 (6.5) | **5.1 (5.8)** | fast path |
+| Heavy fast path: 500-word `Bash` `echo` | 41.7 | ~14 (11.7–16.7) | 38.8 (42.0) | 18.5 (24.4) | **21.7 (27.0)** | fast path |
+| Large `Write` prep: 200 KB | 26.0 | ~6 | 31.8 (36.1) | 13.0 (16.7) | **10.5 (11.7)** | TypeSafe (held, no key) |
+| Large `Write` prep: 1 MB | 66.4 | 1.4–46.4 | 96.2 (114.6) | 30.2 (34.7) | **28.4 (30.5)** | TypeSafe (held, no key) |
+| Phase 2: `git log --oneline -50 \| head -20` | ~285 (TypeSafe) | ~5.3 | 22.0 (27.6) † | 4.5 (4.8) † | **5.1 (5.4)** | **fast path** |
+| Phase 2: `git rev-parse HEAD` | ~285 (TypeSafe) | ~5.3 | 17.9 (20.0) † | 4.5 (5.8) † | **5.0 (5.5)** | **fast path** |
+| Phase 2: `cat README.md` | ~285 (TypeSafe) | ~5.3 | 17.6 (20.4) † | 4.4 (4.8) † | **5.9 (7.5)** | **fast path** |
+| Linux CA loading (one uncached load) | 11.3 | ~3.3, off the critical path | 8.2 (8.7) | 8.2 (13.1) | **6.4 (6.9)** | in-process |
+| Cold DNS + TCP + TLS | ~46 | ~46 (unchanged until 3A) | not measured | not measured | **not measured** | needs API key |
+| TypeSafe round trip (end-to-end hook) | ~200–600 | 11.3 ms CA + 10–40 ms less | not measured | not measured | **not measured** | needs API key |
+
+Notes:
+
+- **Rows with 100 runs.** For startup and the two simple fast-path rows, the v0.5.0 and v0.7.0 columns show the first of two 100-run repeats. The repeats agree within 0.2 ms. All other cells come from one 30-run pass per tag.
+- **† No key means no round trip.** Before Phase 2 these commands go to TypeSafe. Without a key they are held without a network call, so these cells measure local preparation plus the hold, not the ~285 ms round trip that #113 counts as Phase 2's saving. The same applies to both `Write` rows on every version: they measure the "offline prep" that #113 named, up to the point where TypeSafe would be called.
+- **Startup and the simple fast path got slower.** In both 100-run repeats v0.7.0 is 0.6 ms slower than v0.5.0 at startup (4.4 vs 3.8 ms) and 0.3–0.7 ms slower on the simple fast path. Both are still within #113's 4.5–5.5 ms estimate, but only because this machine starts processes faster than #113's. The cause was not investigated.
+- **Estimates for the `Write` rows.** #113 gives a single range for both sizes ("−20 to −65 ms"). The table applies −20 ms to 200 KB and the whole range to 1 MB. On this machine the measured savings against v0.5.0 are −21 ms (200 KB) and −68 ms (1 MB), at or just past the top of that range.
+- **Heavy fast path.** −17 ms (−44%) against v0.5.0 on this machine, short of #113's −25 to −30 ms. v0.7.0 is about 3 ms slower than v0.6.0 here, but both p90s are wide (24–27 ms), so one 30-run pass cannot settle whether that difference is real.
+- **CA loading.** Deduplication brought one load down from 8.2 to 6.4 ms here, not to the 3.3 ms #113 measured for the bundle alone. Since v0.6.0 the load runs during the TCP dial (`newJudgeTransport` in `pkg/evaluator/transport.go`), so its cost on the critical path only shows in a network measurement, which this run does not have.
+- **Phase 2 path check.** `eval --offline --json` reports all three Phase 2 commands as decided by the fast path on v0.7.0, and as sent to TypeSafe on v0.5.0 and v0.6.0.
+
+## What this implies for the Phase 3 estimates
+
+These are observations for the design work in #170, not recommendations.
+
+- **3A, fast-path calls.** On Linux, the floor of a one-shot hook process is now about 4.4 ms (startup) and a simple fast-path decision adds about 0.6 ms on top. #113's estimate of a 4.5–5 ms saving per fast-path call for a daemon is therefore the right size on this machine. Because startup grew by 0.6 ms between v0.5.0 and v0.7.0, the share a daemon could remove has grown slightly.
+- **3A, heavy local work.** The 500-word `echo` (22 ms) and `Write` prep (10.5 / 28 ms) are evaluation work, not startup. A daemon removes the spawn and the config load but not this work, unless the evaluation itself changes.
+- **3A, TypeSafe calls.** What 3A saves here is the cold connection (#113: ~46 ms) plus spawn. The connection cost has not been re-measured. CA loading (6.4 ms) now overlaps with the TCP dial, so it is no longer clear how much of it 3A would save.
+- **3B, judgment cache.** Its estimated saving (−230 to −280 ms per repeated call) is mostly the TypeSafe round trip, which has not been re-measured. A cache hit still runs the full local enforcement, which costs what the fast path does here: about 0.6 ms for a simple call, 22 ms for the heavy one, and more for a large `Write`.
+- **Session totals.** #113's 50-call session totals (9.52 s → 2.38 s) are about 90% TypeSafe time (30 of the 50 calls at ~285 ms), so this run cannot check them. On local work alone, Phases 1–2 saved what #113 expected, and more for large `Write`s.
+
+## Still missing
+
+- **Network rows on Linux.** Run `run.sh` with the key in the environment. To keep the key out of shell history, read it rather than typing it on the command line:
+
+  ```bash
+  read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY
+  scripts/hook-latency/run.sh                 # v0.7.0 or the working tree
+  scripts/hook-latency/run.sh --ref v0.5.0    # same-machine baseline
+  ```
+
+  The key goes only into the environment of the round-trip hook process. The driver never prints it, and the cold-connection probe sends no credentials. Each run makes `runs + warmup` (33 by default) real TypeSafe requests.
+
+- **High RTT.** Run the same commands from a host far from `api.typesafe.ai`, or add delay on a test machine (for example `tc qdisc add dev <iface> root netem delay 100ms`, removed afterwards with `tc qdisc del dev <iface> root`). Record the RTT (`ping` or the driver's TCP time) next to the results.
+
+- **Windows.** `run.sh` is Linux-only: it isolates the account home with bubblewrap and a replaced `/etc/passwd`. The driver itself builds and runs on Windows (`GOOS=windows go vet` is clean). On Windows, jev-guard takes the home from the user profile (`user.Current`), so isolation needs a disposable local account, not a sandbox trick:
+  1. Create a throwaway local user and start a shell as that user (`runas /user:bench cmd`).
+  2. As that user: `go build -trimpath -o jev-guard.exe .` and `go build -o hook-latency.exe ./scripts/hook-latency`.
+  3. `hook-latency.exe -bin jev-guard.exe -work %USERPROFILE%`. The driver checks that `jev-guard status` reports a state directory inside `-work`, which is true for the throwaway profile. The CA row reads "not measured", which is correct: Windows uses the native certificate verifier.
+  4. Record whether Defender real-time protection is on: it scans every spawned process and is the main reason #113 expected 30–100 ms startup on Windows. Delete the account afterwards.
+
+  A Windows version of `run.sh` would wrap these steps. A script cannot replace the account home in place on Windows, so it would need to create and later remove the account itself.
