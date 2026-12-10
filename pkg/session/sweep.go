@@ -124,8 +124,11 @@ var (
 	// Filesystem calls of the sweep, replaceable so tests can count them
 	// or simulate slow storage. Lock acquisition uses openLockFile and
 	// statLockPath (lock.go).
-	sweepLstat     = os.Lstat
-	sweepOpen      = os.Open
+	sweepLstat = os.Lstat
+	sweepOpen  = os.Open
+	// sweepOpenFile opens a session file to check it. On Windows it shares
+	// delete access, so a concurrent save's rename never fails on it.
+	sweepOpenFile  = openSharedFile
 	sweepRemove    = os.Remove
 	sweepReadNames = func(f *os.File, n int) ([]string, error) { return f.Readdirnames(n) }
 
@@ -603,7 +606,7 @@ func reapStaleSessionFile(path string, age time.Duration, step func() bool) bool
 	if !info.Mode().IsRegular() || time.Since(info.ModTime()) <= age || info.Size() > sweepMaxSessionFile || !step() {
 		return false
 	}
-	f, err := sweepOpen(path)
+	f, err := sweepOpenFile(path)
 	if err != nil {
 		return os.IsNotExist(err)
 	}

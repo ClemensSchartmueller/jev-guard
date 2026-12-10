@@ -250,8 +250,8 @@ var (
 	retryMaxSleep = 50 * time.Millisecond
 	retrySleep    = time.Sleep
 	retryable     = isTransientFSError
-	renameFunc    = os.Rename
-	readFileFunc  = os.ReadFile
+	renameFunc    = replaceFile
+	readFileFunc  = readSharedFile
 )
 
 // retryTransient runs fn until it succeeds, returns a non-transient error, or
@@ -273,16 +273,30 @@ func retryTransient(fn func() error) error {
 }
 
 // renameWithRetry replaces dst with src. The target is never removed first, so
-// concurrent readers always see either the old or the new file. Transient
-// failures (Windows sharing violations while a reader has dst open) are
-// retried with a short bounded backoff; other errors return immediately.
+// concurrent readers always see either the old or the new file. Readers in
+// this package share delete access on Windows and do not block it; transient
+// failures from other openers (older binaries, scanners) are retried with a
+// short bounded backoff; other errors return immediately.
 func renameWithRetry(src, dst string) error {
 	return retryTransient(func() error { return renameFunc(src, dst) })
 }
 
-// readFileWithRetry reads path, retrying transient errors (a Windows sharing
-// violation while a concurrent save is renaming over the file). Missing files
-// and other permanent errors are returned immediately.
+// statWithRetry stats path, retrying transient errors: on Windows without
+// POSIX delete semantics, a removed file that a reader still holds open stays
+// listed and reports access denied until the reader closes it.
+func statWithRetry(stat func(string) (os.FileInfo, error), path string) (os.FileInfo, error) {
+	var info os.FileInfo
+	err := retryTransient(func() error {
+		var err error
+		info, err = stat(path)
+		return err
+	})
+	return info, err
+}
+
+// readFileWithRetry reads path, retrying transient errors (on Windows, a file
+// pending deletion or one another process opened without sharing). Missing
+// files and other permanent errors are returned immediately.
 func readFileWithRetry(path string) ([]byte, error) {
 	var data []byte
 	err := retryTransient(func() error {

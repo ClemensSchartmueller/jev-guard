@@ -205,7 +205,7 @@ func markersFor(sessionID string) (*sessionMarkers, error) {
 				continue
 			}
 			path := filepath.Join(dir, name)
-			info, statErr := os.Lstat(path)
+			info, statErr := statWithRetry(os.Lstat, path)
 			if os.IsNotExist(statErr) || (statErr == nil && info.IsDir()) {
 				continue
 			}
@@ -238,7 +238,7 @@ func markersFor(sessionID string) (*sessionMarkers, error) {
 // statMarker reports whether a fresh marker exists at path. A stat failure
 // other than a missing file is returned so the gate fails closed.
 func statMarker(path string) (os.FileInfo, error) {
-	info, err := statMarkerFunc(path)
+	info, err := statWithRetry(statMarkerFunc, path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
