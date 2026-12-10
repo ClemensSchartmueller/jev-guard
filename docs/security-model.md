@@ -421,7 +421,7 @@ The same heuristic is used for the credential-egress cap and session taint. It i
 
 | Verdict | Antigravity | Claude Code | Codex CLI |
 | :--- | :--- | :--- | :--- |
-| **`ALLOW`** | Proceeds (`"allow"`) | Proceeds (`permissionDecision: "allow"`; MCP: no output) | Proceeds (`permissionDecision: "allow"`; MCP: no output) |
+| **`ALLOW`** | Proceeds (`"allow"`) | Proceeds (`permissionDecision: "allow"`; MCP: no output) | Proceeds (exit `0`, no output; Codex's approval policy decides) |
 | **`ASK`** / sensitive / escape | **Stops and prompts you** (`"force_ask"` overrides the cache) | **Blocks** (exit `2`, reason on stderr) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
 | **`DENY`** / catastrophic | **Blocks** (`"deny"`) | **Blocks** (exit `2`) | **Blocks** (`permissionDecision: "deny"`, exit `0`) |
 

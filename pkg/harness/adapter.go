@@ -363,7 +363,7 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 		harnessType = call.Harness
 	}
 
-	if deferToHarnessPermissions(call, result.Decision) {
+	if allowWithoutOutput(call, result.Decision) {
 		return 0, nil, nil
 	}
 
@@ -383,7 +383,8 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 	return holdOnFormatError(harnessType, code, output, err)
 }
 
-// deferToHarnessPermissions reports whether an ALLOW is answered with exit 0 and no output.
+// allowWithoutOutput reports whether an ALLOW is answered with exit 0 and no output,
+// which defers the call to the harness's own permission rules.
 // For MCP calls in Claude Code, "permissionDecision": "allow" would pre-approve a tool the user
 // never allowed; no output leaves the decision to the harness's own permission rules.
 // Antigravity's "allow" already defers to them (its "auto_approve" would not).
@@ -392,7 +393,7 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 // unsupported decision and marks the hook run failed, and from 0.176 a hook installed with
 // "onFailure": "block" then blocks the call. No output also leaves MCP calls to Codex's own
 // permission rules, as for Claude Code.
-func deferToHarnessPermissions(call *NormalizedToolCall, decision Decision) bool {
+func allowWithoutOutput(call *NormalizedToolCall, decision Decision) bool {
 	if call == nil || decision != DecisionAllow {
 		return false
 	}
@@ -494,7 +495,7 @@ const codexFallbackDenyReason = "Blocked by jev-guard"
 // formatCodexResponse blocks with a JSON deny on exit 0 rather than exit 2:
 // PowerShell, which runs Codex hooks on Windows, loses exit code 2 in older
 // Codex releases. Codex runs headless with no prompt to escalate to, so ASK
-// and FORCE_ASK deny too. ALLOW never reaches it (see deferToHarnessPermissions),
+// and FORCE_ASK deny too. ALLOW never reaches it (see allowWithoutOutput),
 // so every verdict it formats, including an unknown one, is a deny: jev-guard
 // never sends Codex "allow" or "ask".
 func formatCodexResponse(result EvaluationResult) (int, []byte, error) {
