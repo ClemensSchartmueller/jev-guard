@@ -85,16 +85,14 @@ These are observations for the design work in #170, not recommendations.
 
 ## Still missing
 
-- **Network rows on Linux.** Run `run.sh` with the key in the environment. To keep the key out of shell history, read it rather than typing it on the command line:
+- **Network rows on Linux.** If your `~/.jevguard/.jevguard.json` has an `api_key` (or `typesafe_api_key`), `run.sh` uses it, so no extra setup is needed:
 
   ```bash
-  # Prompts for the key; paste it and press Enter (nothing is shown while you type).
-  read -rsp 'TypeSafe API key: ' TYPESAFE_API_KEY && echo && export TYPESAFE_API_KEY
   scripts/hook-latency/run.sh                 # v0.7.0 or the working tree
   scripts/hook-latency/run.sh --ref v0.5.0    # same-machine baseline
   ```
 
-  The key goes only into the environment of the round-trip hook process. The driver never prints it, and the cold-connection probe sends no credentials. Each run makes `runs + warmup` (33 by default) real TypeSafe requests.
+  `TYPESAFE_API_KEY`, when set, takes precedence over the user config, as it does in jev-guard. The sandbox hides the real `~/.jevguard`, so `run.sh` opens the user config before entering it and passes the driver the open file descriptor. The driver keeps the key in memory and passes it only to the environment of the round-trip hook process. It never prints the key or writes it to disk, and the cold-connection probe sends no credentials. The output header says where the key came from. Only the key is taken from the user config; `base_url` and `model` stay at their defaults. Each run makes `runs + warmup` (33 by default) real TypeSafe requests.
 
 - **High RTT.** Run the same commands from a host far from `api.typesafe.ai`, or add delay on a test machine (for example `tc qdisc add dev <iface> root netem delay 100ms`, removed afterwards with `tc qdisc del dev <iface> root`). Record the RTT (`ping` or the driver's TCP time) next to the results.
 

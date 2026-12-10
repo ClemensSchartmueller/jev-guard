@@ -85,3 +85,20 @@ func parseBenchSamples(output []byte, name string) []time.Duration {
 	}
 	return samples
 }
+
+// apiKeyFromUserConfig returns the TypeSafe API key from a jev-guard user
+// config, the way jev-guard reads it: api_key, else its typesafe_api_key alias.
+// It returns "" when the config is invalid or has no key.
+func apiKeyFromUserConfig(data []byte) string {
+	var cfg struct {
+		APIKey         string `json:"api_key"`
+		TypesafeAPIKey string `json:"typesafe_api_key"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return ""
+	}
+	if cfg.APIKey != "" {
+		return cfg.APIKey
+	}
+	return cfg.TypesafeAPIKey
+}

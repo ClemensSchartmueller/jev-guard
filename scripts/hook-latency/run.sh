@@ -12,9 +12,12 @@
 # --runs N    timed runs per workload (default 30, minimum 30).
 # --warmup N  untimed runs before each workload (default 3).
 #
-# Set TYPESAFE_API_KEY to also measure the cold connection and a full TypeSafe
-# round trip. The key is passed to the hook process environment only; it is never
-# written to disk or printed. Without it those rows read "not measured".
+# With an API key, it also measures the cold connection and a full TypeSafe
+# round trip. The key comes from TYPESAFE_API_KEY or, when that is unset, from
+# api_key / typesafe_api_key in your ~/.jevguard/.jevguard.json, the same
+# precedence jev-guard uses. It is passed only to the round-trip hook process's
+# environment; it is never written to disk or printed. Without a key those rows
+# read "not measured".
 #
 # Isolation: jev-guard resolves its state directory from the OS account home
 # (/etc/passwd), not $HOME. The driver therefore runs under bubblewrap with a copy
@@ -34,7 +37,7 @@ while [[ $# -gt 0 ]]; do
     --ref) ref="${2:?--ref needs a value}"; shift 2 ;;
     --runs) runs="${2:?--runs needs a value}"; shift 2 ;;
     --warmup) warmup="${2:?--warmup needs a value}"; shift 2 ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -98,6 +101,15 @@ real_home="$(getent passwd "$uid" | cut -d: -f6 || true)"
 if [[ -n "$real_home" && -d "$real_home/.jevguard" ]]; then
   sandbox+=(--tmpfs "$real_home/.jevguard")
 fi
+
+# The sandbox hides the real ~/.jevguard, so open the user config here and hand
+# the driver the open descriptor. It reads the API key from it only when
+# TYPESAFE_API_KEY is unset, and keeps the key in memory.
+user_config_args=()
+if [[ -z "${TYPESAFE_API_KEY:-}" && -n "$real_home" && -f "$real_home/.jevguard/.jevguard.json" ]]; then
+  exec 3<"$real_home/.jevguard/.jevguard.json"
+  user_config_args=(-user-config /dev/fd/3)
+fi
 sandbox+=(--setenv HOME "$tmp/home" --setenv JEV_GUARD_HOME "$tmp/home/.jevguard")
 
 echo "==> Timing hook invocations ($runs runs per workload)" >&2
@@ -109,4 +121,5 @@ echo "==> Timing hook invocations ($runs runs per workload)" >&2
   -ca-bench "$ca_bench" \
   -check-paths="$check_paths" \
   -go-version "$(go version | awk '{ print $3 }'), CGO_ENABLED=0 -trimpath" \
-  -commit "$commit"
+  -commit "$commit" \
+  "${user_config_args[@]}"

@@ -55,3 +55,17 @@ PASS
 		t.Fatalf("parseBenchSamples = %v, want %v", got, want)
 	}
 }
+
+func TestAPIKeyFromUserConfigPrefersAPIKeyOverAlias(t *testing.T) {
+	cases := map[string]string{
+		`{"api_key":"k1","typesafe_api_key":"k2"}`: "k1",
+		`{"typesafe_api_key":"k2"}`:                "k2",
+		`{"mode":"enforcing"}`:                     "",
+		`not json`:                                 "",
+	}
+	for input, want := range cases {
+		if got := apiKeyFromUserConfig([]byte(input)); got != want {
+			t.Errorf("apiKeyFromUserConfig(%s) = %q, want %q", input, got, want)
+		}
+	}
+}

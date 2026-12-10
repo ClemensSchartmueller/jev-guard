@@ -27,7 +27,7 @@ import (
 
 const (
 	apiKeyEnv = "TYPESAFE_API_KEY"
-	noKeyNote = "not measured: " + apiKeyEnv + " not set"
+	noKeyNote = "not measured: no API key in " + apiKeyEnv + " or the user config"
 )
 
 type workload struct {
@@ -61,6 +61,7 @@ func run() error {
 	baseURL := flag.String("base-url", "https://api.typesafe.ai", "TypeSafe origin for the cold-connection measurement")
 	goVersion := flag.String("go-version", runtime.Version(), "Go version and flags used to build the binary")
 	commit := flag.String("commit", "", "commit the binary was built from")
+	userConfig := flag.String("user-config", "", "jev-guard user config to read the API key from when "+apiKeyEnv+" is unset")
 	flag.Parse()
 	if *bin == "" || *work == "" {
 		return errors.New("-bin and -work are required")
@@ -79,9 +80,15 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create workspace: %w", err)
 	}
-	apiKey := os.Getenv(apiKeyEnv)
+	apiKey, keySource := os.Getenv(apiKeyEnv), apiKeyEnv
+	if apiKey == "" && *userConfig != "" {
+		// Same precedence as jev-guard: the environment variable wins.
+		if data, err := os.ReadFile(*userConfig); err == nil {
+			apiKey, keySource = apiKeyFromUserConfig(data), "user config"
+		}
+	}
 
-	printHeader(*bin, *goVersion, *commit, *runs, *warmup, apiKey != "")
+	printHeader(*bin, *goVersion, *commit, *runs, *warmup, apiKey, keySource)
 
 	var rows []row
 	for _, w := range workloads(ws) {
@@ -350,7 +357,7 @@ func ms(d time.Duration) string {
 	return fmt.Sprintf("%.1f ms", float64(d)/float64(time.Millisecond))
 }
 
-func printHeader(bin, goVersion, commit string, runs, warmup int, keySet bool) {
+func printHeader(bin, goVersion, commit string, runs, warmup int, apiKey, keySource string) {
 	version, _ := exec.Command(bin, "--version").Output()
 	fmt.Printf("jev-guard:  %s\n", strings.TrimSpace(string(version)))
 	if commit != "" {
@@ -360,7 +367,11 @@ func printHeader(bin, goVersion, commit string, runs, warmup int, keySet bool) {
 	fmt.Printf("os:         %s, kernel %s, %s/%s\n", osName(), readTrim("/proc/sys/kernel/osrelease"), runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("cpu:        %s (%d logical CPUs)\n", cpuModel(), runtime.NumCPU())
 	fmt.Printf("runs:       %d timed after %d warm-up per workload\n", runs, warmup)
-	fmt.Printf("api key:    %s\n", map[bool]string{true: "set (network rows measured)", false: "not set (network rows not measured)"}[keySet])
+	if apiKey != "" {
+		fmt.Printf("api key:    from %s (network rows measured)\n", keySource)
+	} else {
+		fmt.Println("api key:    none (network rows not measured)")
+	}
 	fmt.Printf("date:       %s\n\n", time.Now().UTC().Format("2006-01-02"))
 }
 
