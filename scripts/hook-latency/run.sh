@@ -108,5 +108,5 @@ echo "==> Timing hook invocations ($runs runs per workload)" >&2
   -warmup "$warmup" \
   -ca-bench "$ca_bench" \
   -check-paths="$check_paths" \
-  -go-version "$(go version | awk '{ print $3 }')" \
+  -go-version "$(go version | awk '{ print $3 }'), CGO_ENABLED=0 -trimpath" \
   -commit "$commit"

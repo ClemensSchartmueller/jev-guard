@@ -10,7 +10,7 @@ Measured 2026-12-10 at v0.7.0 (`9335dec`), 30 timed runs per workload after 3 wa
 
 ### What is timed
 
-`scripts/hook-latency/run.sh` builds `jev-guard` the way the release workflow does (`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w …"`, Go toolchain pinned from `go.mod`). A Go driver ([`scripts/hook-latency/main.go`](../../scripts/hook-latency/main.go)) then runs the binary once per sample, as Claude Code does, and times each run from `exec` to process exit: spawn, config load, hook decision, output and exit. Each run gets a Claude Code-shaped `PreToolUse` payload on stdin and runs in a fresh git workspace (one commit with a `README.md`). The workspace is also the payload's `cwd`. A hold's nonzero exit counts as a normal result.
+`scripts/hook-latency/run.sh` builds `jev-guard` the way the release workflow does (`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w …"`, Go toolchain pinned from `go.mod`). A Go driver ([`scripts/hook-latency/main.go`](../../scripts/hook-latency/main.go)) then runs the binary once per sample, as Claude Code does, and times each run from `exec` to process exit: spawn, config load, hook decision, output and exit. Each run gets a `PreToolUse` payload on stdin, built in the shape Claude Code sends (`session_id`, `hook_event_name`, `permission_mode`, `tool_use_id`, `cwd`, `tool_name`, `tool_input`; no `transcript_path`, so no transcript is read). Each workload uses its own session, so a hold in one cannot change the session state of the next. The hook runs in a git workspace that the driver creates for the benchmark (one commit with a `README.md`), which is also the payload's `cwd`. A hold's nonzero exit counts as a normal result.
 
 Before timing a payload, the driver asks `jev-guard eval --payload - --offline --json` which path it takes. That path goes in the `Path` column. On the working tree and tags with Phase 2, the run fails if a workload takes a path other than the expected one. The timings themselves come only from real hook runs, not from `eval`.
 
@@ -42,7 +42,7 @@ jev-guard takes its state directory from the OS account home in `/etc/passwd`, n
 | Runs | 30 timed + 3 warm-up per workload; startup and simple fast path repeated twice with 100 runs |
 | Network | not measured (no `TYPESAFE_API_KEY`) |
 
-The machine was otherwise idle. Repeated runs of the same tag moved medians by up to about 1.2 ms (most rows by under 0.6 ms) and heavy-row p90s by several ms. Treat differences of about 1 ms or less as noise unless the 100-run repeats show them too.
+The machine was otherwise idle. Repeated runs of the same tag moved medians by up to about 1.2 ms (most rows by under 0.6 ms) and heavy-row p90s by several ms. Treat differences of about 1 ms or less as noise unless the 100-run repeats show them too. The tables below were recorded before each workload got its own session in the driver; a later v0.5.0 and v0.7.0 pass with one session per workload agreed with them within 1.3 ms on every row.
 
 ## Results
 
@@ -67,8 +67,8 @@ Notes:
 
 - **Rows with 100 runs.** For startup and the two simple fast-path rows, the v0.5.0 and v0.7.0 columns show the first of two 100-run repeats. The repeats agree within 0.2 ms. All other cells come from one 30-run pass per tag.
 - **† No key means no round trip.** Before Phase 2 these commands go to TypeSafe. Without a key they are held without a network call, so these cells measure local preparation plus the hold, not the ~285 ms round trip that #113 counts as Phase 2's saving. The same applies to both `Write` rows on every version: they measure the "offline prep" that #113 named, up to the point where TypeSafe would be called.
-- **Startup and the simple fast path got slower.** In both 100-run repeats v0.7.0 is 0.6 ms slower than v0.5.0 at startup (4.4 vs 3.8 ms) and 0.3–0.7 ms slower on the simple fast path. Both are still within #113's 4.5–5.5 ms estimate, but only because this machine starts processes faster than #113's. The cause was not investigated.
-- **Estimates for the `Write` rows.** #113 gives a single range for both sizes ("−20 to −65 ms"). The table applies −20 ms to 200 KB and the whole range to 1 MB. On this machine the measured savings against v0.5.0 are −21 ms (200 KB) and −68 ms (1 MB), at or just past the top of that range.
+- **Startup and the simple fast path got slower.** In both 100-run repeats v0.7.0 is 0.6 ms slower than v0.5.0 at startup (4.4 vs 3.8 ms) and 0.3–0.7 ms slower on the simple fast path. The simple fast path is still within #113's 4.5–5.5 ms estimate, but only because this machine starts processes faster than #113's. #113 gave no estimate for startup. The cause was not investigated.
+- **Estimates for the `Write` rows.** #113 gives a single range for both sizes ("−20 to −65 ms"). The table applies −20 ms to 200 KB and the whole range to 1 MB. On this machine the measured savings against v0.5.0 are −21 ms (200 KB, at the bottom of that range) and −68 ms (1 MB, just past its top).
 - **Heavy fast path.** −17 ms (−44%) against v0.5.0 on this machine, short of #113's −25 to −30 ms. v0.7.0 is about 3 ms slower than v0.6.0 here, but both p90s are wide (24–27 ms), so one 30-run pass cannot settle whether that difference is real.
 - **CA loading.** Deduplication brought one load down from 8.2 to 6.4 ms here, not to the 3.3 ms #113 measured for the bundle alone. Since v0.6.0 the load runs during the TCP dial (`newJudgeTransport` in `pkg/evaluator/transport.go`), so its cost on the critical path only shows in a network measurement, which this run does not have.
 - **Phase 2 path check.** `eval --offline --json` reports all three Phase 2 commands as decided by the fast path on v0.7.0, and as sent to TypeSafe on v0.5.0 and v0.6.0.
@@ -77,7 +77,7 @@ Notes:
 
 These are observations for the design work in #170, not recommendations.
 
-- **3A, fast-path calls.** On Linux, the floor of a one-shot hook process is now about 4.4 ms (startup) and a simple fast-path decision adds about 0.6 ms on top. #113's estimate of a 4.5–5 ms saving per fast-path call for a daemon is therefore the right size on this machine. Because startup grew by 0.6 ms between v0.5.0 and v0.7.0, the share a daemon could remove has grown slightly.
+- **3A, fast-path calls.** On Linux, the floor of a one-shot hook process is now about 4.4 ms (startup) and a simple fast-path decision adds about 0.6 ms on top. #113 estimated that a daemon saves 4.5–5 ms per fast-path call; the measured per-process floor here is of the same size. Because startup grew by 0.6 ms between v0.5.0 and v0.7.0, the share a daemon could remove has grown slightly.
 - **3A, heavy local work.** The 500-word `echo` (22 ms) and `Write` prep (10.5 / 28 ms) are evaluation work, not startup. A daemon removes the spawn and the config load but not this work, unless the evaluation itself changes.
 - **3A, TypeSafe calls.** What 3A saves here is the cold connection (#113: ~46 ms) plus spawn. The connection cost has not been re-measured. CA loading (6.4 ms) now overlaps with the TCP dial, so it is no longer clear how much of it 3A would save.
 - **3B, judgment cache.** Its estimated saving (−230 to −280 ms per repeated call) is mostly the TypeSafe round trip, which has not been re-measured. A cache hit still runs the full local enforcement, which costs what the fast path does here: about 0.6 ms for a simple call, 22 ms for the heavy one, and more for a large `Write`.

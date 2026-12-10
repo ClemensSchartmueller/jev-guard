@@ -25,14 +25,17 @@ import (
 	"time"
 )
 
-const apiKeyEnv = "TYPESAFE_API_KEY"
+const (
+	apiKeyEnv = "TYPESAFE_API_KEY"
+	noKeyNote = "not measured: " + apiKeyEnv + " not set"
+)
 
 type workload struct {
 	name     string
 	baseline string   // #113 measured median, as printed there
 	args     []string // hook arguments; nil for the bare PreToolUse gate
 	payload  []byte   // stdin; nil for no stdin
-	want     string   // expected path, checked with eval; "" to skip the check
+	want     string   // expected path, checked with eval
 	network  bool     // needs the API key and sends a real TypeSafe request
 }
 
@@ -56,7 +59,7 @@ func run() error {
 	caBench := flag.String("ca-bench", "", "go test -bench output of BenchmarkReadTrustedSystemRoots")
 	checkPaths := flag.Bool("check-paths", true, "fail when a workload takes an unexpected path")
 	baseURL := flag.String("base-url", "https://api.typesafe.ai", "TypeSafe origin for the cold-connection measurement")
-	goVersion := flag.String("go-version", runtime.Version(), "Go version used to build the binary")
+	goVersion := flag.String("go-version", runtime.Version(), "Go version and flags used to build the binary")
 	commit := flag.String("commit", "", "commit the binary was built from")
 	flag.Parse()
 	if *bin == "" || *work == "" {
@@ -84,7 +87,7 @@ func run() error {
 	for _, w := range workloads(ws) {
 		r := row{name: w.name, baseline: w.baseline}
 		if w.network && apiKey == "" {
-			r.note = "not measured: " + apiKeyEnv + " not set"
+			r.note = noKeyNote
 			rows = append(rows, r)
 			continue
 		}
@@ -94,7 +97,7 @@ func run() error {
 				return fmt.Errorf("%s: %w", w.name, err)
 			}
 			r.path = path
-			if *checkPaths && w.want != "" && path != w.want {
+			if *checkPaths && path != w.want {
 				return fmt.Errorf("%s: takes the %s path, want %s", w.name, path, w.want)
 			}
 		}
@@ -124,7 +127,7 @@ func run() error {
 
 	tlsRow := row{name: "Cold DNS + TCP + TLS to TypeSafe", baseline: "~46 ms"}
 	if apiKey == "" {
-		tlsRow.note = "not measured: " + apiKeyEnv + " not set"
+		tlsRow.note = noKeyNote
 	} else {
 		summary, note, err := timeColdConnect(*baseURL, *warmup, *runs)
 		if err != nil {
@@ -188,10 +191,19 @@ func makeWorkspace(work string) (string, error) {
 	return ws, nil
 }
 
+// sessions numbers the payloads preToolUse builds.
+var sessions int
+
+// preToolUse builds a payload in the shape Claude Code sends to a PreToolUse
+// hook. Each workload gets its own session, so a hold in one workload cannot
+// change the session state another one is timed with.
 func preToolUse(ws, tool string, input map[string]string) []byte {
+	sessions++
 	payload, err := json.Marshal(map[string]any{
-		"session_id":      "hook-latency",
+		"session_id":      fmt.Sprintf("hook-latency-%02d", sessions),
 		"hook_event_name": "PreToolUse",
+		"permission_mode": "default",
+		"tool_use_id":     fmt.Sprintf("toolu_bench_%02d", sessions),
 		"cwd":             ws,
 		"tool_name":       tool,
 		"tool_input":      input,
@@ -344,7 +356,7 @@ func printHeader(bin, goVersion, commit string, runs, warmup int, keySet bool) {
 	if commit != "" {
 		fmt.Printf("commit:     %s\n", commit)
 	}
-	fmt.Printf("go:         %s (binary built with CGO_ENABLED=0 -trimpath)\n", goVersion)
+	fmt.Printf("go:         %s\n", goVersion)
 	fmt.Printf("os:         %s, kernel %s, %s/%s\n", osName(), readTrim("/proc/sys/kernel/osrelease"), runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("cpu:        %s (%d logical CPUs)\n", cpuModel(), runtime.NumCPU())
 	fmt.Printf("runs:       %d timed after %d warm-up per workload\n", runs, warmup)
