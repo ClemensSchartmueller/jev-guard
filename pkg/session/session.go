@@ -131,6 +131,16 @@ func GetSessionsDir() string {
 	return filepath.Join(dir, "sessions")
 }
 
+// GetJudgmentCacheDir returns the directory where cached semantic judgments reside,
+// or "" when the account home is unavailable.
+func GetJudgmentCacheDir() string {
+	dir := GetJevguardDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "cache", "judgments")
+}
+
 var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
 
 // hashedSessionPrefix starts the file name of every session ID that is not stored
@@ -552,25 +562,78 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files, including legacy files and markers.
+// ClearAllSessions deletes all cached session files, including legacy files, markers,
+// and cached semantic judgments under ~/.jevguard/cache/judgments/.
 func ClearAllSessions() error {
 	sessionsDir := GetSessionsDir()
 	if sessionsDir == "" {
 		return errSessionStateUnavailable
 	}
-	entries, err := os.ReadDir(sessionsDir)
+	if entries, err := os.ReadDir(sessionsDir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			_, _, isMarker := parseMarkerName(name)
+			if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
+				_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read sessions directory: %w", err)
+	}
+	if err := clearJudgmentCacheDir(GetJudgmentCacheDir()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// clearJudgmentCacheDir removes cached judgment files and empty shard directories
+// inside cacheDir without following symlinks.
+func clearJudgmentCacheDir(cacheDir string) error {
+	if cacheDir == "" {
+		return nil
+	}
+	info, err := os.Lstat(cacheDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("failed to read sessions directory: %w", err)
+		return fmt.Errorf("failed to inspect judgment cache directory: %w", err)
 	}
-
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to read judgment cache directory: %w", err)
+	}
 	for _, entry := range entries {
-		name := entry.Name()
-		_, _, isMarker := parseMarkerName(name)
-		if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
-			_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
+		entryPath := filepath.Join(cacheDir, entry.Name())
+		entryInfo, statErr := os.Lstat(entryPath)
+		if statErr != nil {
+			continue
+		}
+		if entryInfo.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(entryPath)
+			continue
+		}
+		if entryInfo.IsDir() {
+			subEntries, readErr := os.ReadDir(entryPath)
+			if readErr == nil {
+				for _, sub := range subEntries {
+					subPath := filepath.Join(entryPath, sub.Name())
+					if subInfo, err := os.Lstat(subPath); err == nil && !subInfo.IsDir() {
+						_ = os.Remove(subPath)
+					}
+				}
+			}
+			_ = os.Remove(entryPath)
+			continue
+		}
+		if entryInfo.Mode().IsRegular() {
+			_ = os.Remove(entryPath)
 		}
 	}
 	return nil

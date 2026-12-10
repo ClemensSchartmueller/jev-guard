@@ -3,10 +3,13 @@ package evaluator
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -18,9 +21,10 @@ import (
 )
 
 const (
-	DefaultBaseURL = "https://api.typesafe.ai/v1/systemone"
-	DefaultModel   = "jev-latest"
-	DefaultTimeout = 1500 * time.Millisecond
+	DefaultBaseURL     = "https://api.typesafe.ai/v1/systemone"
+	DefaultModel       = "jev-latest"
+	DefaultTimeout     = 1500 * time.Millisecond
+	CacheSchemaVersion = "v1"
 )
 
 var (
@@ -84,16 +88,33 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	return c.EvaluateWithPathVerification(ctx, call, false)
 }
 
-// EvaluateWithPathVerification skips the containment question when the caller
-// already proved the target is inside the workspace. All other judgments are required.
-func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness.NormalizedToolCall, pathVerified bool) (*JevJudgments, error) {
-	if config.ValidateBaseURL(c.BaseURL) != nil {
-		return nil, ErrUnsafeEndpoint
+// CacheKey computes the content-addressed SHA-256 hex digest for a semantic
+// evaluation from the cache schema version, effective BaseURL, and canonical
+// JSON request payload produced by buildRequestBody. It never includes APIKey.
+func (c *Client) CacheKey(call *harness.NormalizedToolCall, pathVerified bool) (string, error) {
+	if call == nil {
+		return "", errors.New("tool call cannot be nil")
 	}
-	if c.APIKey == "" {
-		return nil, ErrMissingAPIKey
+	payload, err := c.encodedRequestBody(call, pathVerified)
+	if err != nil {
+		return "", err
 	}
+	baseURL := c.BaseURL
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(CacheSchemaVersion))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(baseURL))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(payload)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
+// encodedRequestBody enforces the file-change byte budget and returns the
+// canonical JSON request body for call and pathVerified.
+func (c *Client) encodedRequestBody(call *harness.NormalizedToolCall, pathVerified bool) ([]byte, error) {
 	fileChange := isFileChangeTool(call.ToolName)
 	if fileChange {
 		// Avoid cloning and encoding large file bodies that cannot fit.
@@ -112,6 +133,23 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 	}
 	if fileChange && len(payload) > maxFileChangeRequestBytes {
 		return nil, errFileChangeTooLarge
+	}
+	return payload, nil
+}
+
+// EvaluateWithPathVerification skips the containment question when the caller
+// already proved the target is inside the workspace. All other judgments are required.
+func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness.NormalizedToolCall, pathVerified bool) (*JevJudgments, error) {
+	if config.ValidateBaseURL(c.BaseURL) != nil {
+		return nil, ErrUnsafeEndpoint
+	}
+	if c.APIKey == "" {
+		return nil, ErrMissingAPIKey
+	}
+
+	payload, err := c.encodedRequestBody(call, pathVerified)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL, bytes.NewReader(payload))
@@ -450,4 +488,39 @@ func sanitizeReportedModel(model string) string {
 		return model
 	}
 	return "invalid"
+}
+
+// ValidateJudgments verifies that a JevJudgments value satisfies the same value
+// bounds and choice sets enforced by parseResponseBody.
+func ValidateJudgments(j *JevJudgments, hasIntent, pathVerified bool) bool {
+	if j == nil {
+		return false
+	}
+	inRange := func(v, max float64) bool {
+		return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= max
+	}
+	if !pathVerified {
+		if !inRange(j.IsWorkspaceContained, 1) {
+			return false
+		}
+	} else if j.IsWorkspaceContained != 0 {
+		return false
+	}
+	if !inRange(j.DestructivePotential, float64(len(destructiveCriteria)-1)) || !inRange(j.DestructiveConfidence, 1) {
+		return false
+	}
+	if _, ok := violationCriteria[j.ViolationCategory]; !ok || !inRange(j.ViolationConfidence, 1) {
+		return false
+	}
+	if hasIntent {
+		if _, ok := intentCriteria[j.IntentAlignment]; !ok || !inRange(j.IntentConfidence, 1) {
+			return false
+		}
+	} else if j.IntentAlignment != "" || j.IntentConfidence != 0 {
+		return false
+	}
+	if j.Model != "" && !reportedModelPattern.MatchString(j.Model) {
+		return false
+	}
+	return true
 }

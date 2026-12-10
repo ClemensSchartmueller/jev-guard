@@ -17,6 +17,7 @@ import (
 	"jev-guard/pkg/evaluator"
 	"jev-guard/pkg/fastpath"
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/judgmentcache"
 	"jev-guard/pkg/policy"
 	"jev-guard/pkg/session"
 	"jev-guard/pkg/transcript"
@@ -384,6 +385,7 @@ type gateTrace struct {
 	BoundaryRan      bool
 	Contained        bool
 	SemanticRan      bool
+	CacheHit         bool
 	Judgments        *evaluator.JevJudgments
 	EvalErr          error
 	WouldSendToJudge bool
@@ -542,7 +544,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 		Egress:       policy.IsEgressCall(call),
 	}
 	trace.SemanticRan = true
-	trace.Judgments, trace.EvalErr = performSemanticEvaluation(ctx, call, cfg, evidence.PathVerified)
+	trace.Judgments, trace.CacheHit, trace.EvalErr = evaluateSemanticWithCache(ctx, call, cfg, evidence.PathVerified)
 
 	pol := policy.NewDefaultPolicy()
 	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
@@ -671,6 +673,31 @@ func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedTool
 	defer cancel()
 
 	return client.EvaluateWithPathVerification(ctx, call, pathVerified)
+}
+
+func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, bool, error) {
+	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
+	var cacheKey string
+	if cfg.IsJudgmentCacheEnabled() && client.APIKey != "" && config.ValidateBaseURL(client.BaseURL) == nil {
+		if key, err := client.CacheKey(call, pathVerified); err == nil {
+			cacheKey = key
+			if cached, hit := judgmentcache.Lookup(cacheKey, call.UserIntent != "", pathVerified); hit {
+				return cached, true, nil
+			}
+		}
+	}
+
+	evalCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	judgments, err := client.EvaluateWithPathVerification(evalCtx, call, pathVerified)
+	if err != nil || judgments == nil {
+		return judgments, false, err
+	}
+	if cacheKey != "" {
+		_ = judgmentcache.Store(cacheKey, judgments, cfg.JudgmentCacheTTL())
+		judgmentcache.MaybeSweep(cfg.JudgmentCacheMaxEntriesLimit(), cfg.JudgmentCacheMaxBytesLimit())
+	}
+	return judgments, false, nil
 }
 
 func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.EvaluationResult {

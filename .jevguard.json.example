@@ -5,6 +5,10 @@
   "model": "jev-latest",
   "fastpath_enabled": true,
   "context_awareness_enabled": true,
+  "judgment_cache_enabled": true,
+  "judgment_cache_ttl_seconds": 300,
+  "judgment_cache_max_entries": 512,
+  "judgment_cache_max_bytes": 4194304,
   "audit_log_path": ".jevguard.log",
   "sensitive_files": [
     ".env",
