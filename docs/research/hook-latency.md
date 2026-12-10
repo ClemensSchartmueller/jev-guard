@@ -2,9 +2,9 @@
 
 **Question.** #113 measured the hook pipeline on Linux before any performance work, then estimated what each phase would save. Phase 1 shipped in v0.6.0 and Phase 2 in v0.7.0. What did they actually save, and what does that mean for the Phase 3 estimates in #170?
 
-**Answer (Linux, low-RTT, no API key).** Phase 1 cut the heavy local work roughly in half or better: the 500-word `Bash` `echo` went from 39 ms to 22 ms, and `Write` prep from 32 / 96 ms to 10.5 / 28 ms (200 KB / 1 MB). Phase 2 moved every probed read-only command to the fast path, where it is decided in about 5 ms, as #113 estimated. Process startup and the simple fast path did **not** get faster. On this machine they are about 0.5 ms slower than v0.5.0. The network rows (cold connection, TypeSafe round trip) were **not measured**: no API key was configured. Every number in #113 that depends on the network, including the 285 ms that Phase 2 is said to save per call, is therefore still unverified.
+**Answer (Linux, low-RTT).** Phase 1 cut the heavy local work roughly in half or better: the 500-word `Bash` `echo` went from 39 ms to 22 ms, and `Write` prep from 32 / 96 ms to 10.5 / 28 ms (200 KB / 1 MB). Phase 2 moved every probed read-only command to the fast path, where it is decided in about 5 ms, as #113 estimated. Process startup and the simple fast path did **not** get faster. On this machine they are about 0.5 ms slower than v0.5.0. A full TypeSafe call now costs **209 ms** end to end (median, p90 228 ms), at the bottom of #113's 200–600 ms range. Each command Phase 2 moved to the fast path therefore saves about 204 ms per call here, less than the 250–300 ms #113 estimated. The cold DNS + TCP + TLS connection costs 35 ms (#113: ~46 ms). There is no same-machine network baseline for v0.5.0 yet.
 
-Measured 2026-12-10 at v0.7.0 (`9335dec`), 30 timed runs per workload after 3 warm-up runs. The startup and simple-fast-path rows were also repeated twice with 100 runs. The benchmark is [`scripts/hook-latency/run.sh`](../../scripts/hook-latency/run.sh).
+Measured 2026-12-10 at v0.7.0 (`9335dec`), 30 timed runs per workload after 3 warm-up runs. The startup and simple-fast-path rows were also repeated twice with 100 runs. The network rows come from one later 30-run pass of the working tree (`e1e0130`: v0.7.0 plus the #173 session fix and this benchmark), with the API key from the user config. The benchmark is [`scripts/hook-latency/run.sh`](../../scripts/hook-latency/run.sh).
 
 ## Method
 
@@ -40,7 +40,7 @@ jev-guard takes its state directory from the OS account home in `/etc/passwd`, n
 | Go | go1.23.0 (pinned from `go.mod`), `CGO_ENABLED=0 -trimpath` |
 | Commits | v0.5.0 `c639c6e`, v0.6.0 `6a4fe4a`, v0.7.0 `9335dec` |
 | Runs | 30 timed + 3 warm-up per workload; startup and simple fast path repeated twice with 100 runs |
-| Network | not measured (no `TYPESAFE_API_KEY`) |
+| Network | `api.typesafe.ai` from a low-RTT link: TCP connect 13.3 ms median (about one RTT); measured for the working tree only |
 
 The machine was otherwise idle. Repeated runs of the same tag moved medians by up to about 1.2 ms (most rows by under 0.6 ms) and heavy-row p90s by several ms. Treat differences of about 1 ms or less as noise unless the 100-run repeats show them too. The tables below were recorded before each workload got its own session in the driver; a later v0.5.0 and v0.7.0 pass with one session per workload agreed with them within 1.3 ms on every row.
 
@@ -60,8 +60,8 @@ Medians, with p90 in parentheses, in ms. "Estimate" is what #113 predicted after
 | Phase 2: `git rev-parse HEAD` | ~285 (TypeSafe) | ~5.3 | 17.9 (20.0) † | 4.5 (5.8) † | **5.0 (5.5)** | **fast path** |
 | Phase 2: `cat README.md` | ~285 (TypeSafe) | ~5.3 | 17.6 (20.4) † | 4.4 (4.8) † | **5.9 (7.5)** | **fast path** |
 | Linux CA loading (one uncached load) | 11.3 | ~3.3, off the critical path | 8.2 (8.7) | 8.2 (13.1) | **6.4 (6.9)** | in-process |
-| Cold DNS + TCP + TLS | ~46 | ~46 (unchanged until 3A) | not measured | not measured | **not measured** | needs API key |
-| TypeSafe round trip (end-to-end hook) | ~200–600 | 11.3 ms CA + 10–40 ms less | not measured | not measured | **not measured** | needs API key |
+| Cold DNS + TCP + TLS | ~46 | ~46 (unchanged until 3A) | not measured | not measured | **35.2 (41.8)** ‡ | in-process |
+| TypeSafe round trip: small `Write` (end-to-end hook) | ~200–600 | ~150–580 (11.3 ms CA + 10–40 ms less) | not measured | not measured | **208.9 (228.3)** ‡ | TypeSafe |
 
 Notes:
 
@@ -70,7 +70,8 @@ Notes:
 - **Startup and the simple fast path got slower.** In both 100-run repeats v0.7.0 is 0.6 ms slower than v0.5.0 at startup (4.4 vs 3.8 ms) and 0.3–0.7 ms slower on the simple fast path. The simple fast path is still within #113's 4.5–5.5 ms estimate, but only because this machine starts processes faster than #113's. #113 gave no estimate for startup. The cause was not investigated.
 - **Estimates for the `Write` rows.** #113 gives a single range for both sizes ("−20 to −65 ms"). The table applies −20 ms to 200 KB and the whole range to 1 MB. On this machine the measured savings against v0.5.0 are −21 ms (200 KB, at the bottom of that range) and −68 ms (1 MB, just past its top).
 - **Heavy fast path.** −17 ms (−44%) against v0.5.0 on this machine, short of #113's −25 to −30 ms. v0.7.0 is about 3 ms slower than v0.6.0 here, but both p90s are wide (24–27 ms), so one 30-run pass cannot settle whether that difference is real.
-- **CA loading.** Deduplication brought one load down from 8.2 to 6.4 ms here, not to the 3.3 ms #113 measured for the bundle alone. Since v0.6.0 the load runs during the TCP dial (`newJudgeTransport` in `pkg/evaluator/transport.go`), so its cost on the critical path only shows in a network measurement, which this run does not have.
+- **CA loading.** Deduplication brought one load down from 8.2 to 6.4 ms here, not to the 3.3 ms #113 measured for the bundle alone. Since v0.6.0 the load runs during the TCP dial (`newJudgeTransport` in `pkg/evaluator/transport.go`), so it is part of the round-trip row but cannot be separated from the connection time there.
+- **‡ Network rows.** From the working-tree pass (`e1e0130`); its local rows agreed with the v0.7.0 column within 0.8 ms. The cold connection splits into DNS 0.6 ms, TCP 13.3 ms and TLS 21.4 ms (medians). The DNS time is small because the local resolver (systemd-resolved) had the name cached, so the row measures "cold TCP + TLS" more than a DNS miss. The round trip covers spawn, local evaluation, CA loading (overlapped with the dial), connection, request and inference: about 40 ms of process and connection setup and about 170 ms of request and inference. The pass was made before the driver checked that TypeSafe answered. A later online `eval` of the same payload got judgments back in 220 ms, which matches the median. The driver now makes that check itself before timing.
 - **Phase 2 path check.** `eval --offline --json` reports all three Phase 2 commands as decided by the fast path on v0.7.0, and as sent to TypeSafe on v0.5.0 and v0.6.0.
 
 ## What this implies for the Phase 3 estimates
@@ -79,20 +80,20 @@ These are observations for the design work in #170, not recommendations.
 
 - **3A, fast-path calls.** On Linux, the floor of a one-shot hook process is now about 4.4 ms (startup) and a simple fast-path decision adds about 0.6 ms on top. #113 estimated that a daemon saves 4.5–5 ms per fast-path call; the measured per-process floor here is of the same size. Because startup grew by 0.6 ms between v0.5.0 and v0.7.0, the share a daemon could remove has grown slightly.
 - **3A, heavy local work.** The 500-word `echo` (22 ms) and `Write` prep (10.5 / 28 ms) are evaluation work, not startup. A daemon removes the spawn and the config load but not this work, unless the evaluation itself changes.
-- **3A, TypeSafe calls.** What 3A saves here is the cold connection (#113: ~46 ms) plus spawn. The connection cost has not been re-measured. CA loading (6.4 ms) now overlaps with the TCP dial, so it is no longer clear how much of it 3A would save.
-- **3B, judgment cache.** Its estimated saving (−230 to −280 ms per repeated call) is mostly the TypeSafe round trip, which has not been re-measured. A cache hit still runs the full local enforcement, which costs what the fast path does here: about 0.6 ms for a simple call, 22 ms for the heavy one, and more for a large `Write`.
-- **Session totals.** #113's 50-call session totals (9.52 s → 2.38 s) are about 90% TypeSafe time (30 of the 50 calls at ~285 ms), so this run cannot check them. On local work alone, Phases 1–2 saved what #113 expected, and more for large `Write`s.
+- **3A, TypeSafe calls.** What 3A could save on a TypeSafe call is the cold connection (35 ms here) plus the process floor (4.4 ms): about 40 ms of the 209 ms round trip, or 19%. #113 estimated −50 ms on Linux low-RTT. CA loading (6.4 ms) overlaps with the TCP dial, so it adds little on top. On a link with a higher RTT the connection share grows, because TCP and TLS each cost about one RTT or more.
+- **3B, judgment cache.** A hit avoids the whole round trip, which is 209 ms here, minus the local work it still has to do: about 204 ms for a simple repeated call against #113's −230 to −280 ms. With 3A also in place, the connection is already warm, so 3B's own share of that is about 170 ms (request and inference). A cache hit still runs the full local enforcement, which costs what the fast path does here: about 0.6 ms for a simple call, 22 ms for the heavy one, and more for a large `Write`.
+- **Session totals.** #113's 50-call session (20 existing fast-path calls, 10 newly fast-pathed, 10 repeated dev commands, 10 unique semantic calls) comes to about 4.3 s of gate time on v0.7.0 here (30 calls at ~5 ms, 20 at ~209 ms). #113 estimated 5.89 s after Phase 2, assuming ~285 ms per TypeSafe call. At this round-trip time, the TypeSafe calls are 97% of the total.
 
 ## Still missing
 
-- **Network rows on Linux.** If your `~/.jevguard/.jevguard.json` has an `api_key` (or `typesafe_api_key`), `run.sh` uses it, so no extra setup is needed:
+- **Network baseline for older tags, and repeats.** The network rows exist only for the working tree, from one 30-run pass. To get the same-machine v0.5.0 baseline and a second pass, run:
 
   ```bash
-  scripts/hook-latency/run.sh                 # v0.7.0 or the working tree
-  scripts/hook-latency/run.sh --ref v0.5.0    # same-machine baseline
+  scripts/hook-latency/run.sh --ref v0.5.0
+  scripts/hook-latency/run.sh
   ```
 
-  `TYPESAFE_API_KEY`, when set, takes precedence over the user config, as it does in jev-guard. The sandbox hides the real `~/.jevguard`, so `run.sh` opens the user config before entering it and passes the driver the open file descriptor. The driver keeps the key in memory and passes it only to the environment of the round-trip hook process. It never prints the key or writes it to disk, and the cold-connection probe sends no credentials. The output header says where the key came from. Only the key is taken from the user config; `base_url` and `model` stay at their defaults. Each run makes `runs + warmup` (33 by default) real TypeSafe requests.
+  `run.sh` takes the key from `TYPESAFE_API_KEY` or, when that is unset, from `api_key` (or `typesafe_api_key`) in `~/.jevguard/.jevguard.json`, the same precedence jev-guard uses. The sandbox hides the real `~/.jevguard`, so `run.sh` opens the user config before entering it and passes the driver the open file descriptor. The driver keeps the key in memory and passes it only to the environment of the round-trip hook and its one check request. It never prints the key or writes it to disk, and the cold-connection probe sends no credentials. The output header says where the key came from. Only the key is taken from the user config; `base_url` and `model` stay at their defaults. Each run makes `runs + warmup + 1` (34 by default) real TypeSafe requests.
 
 - **High RTT.** Run the same commands from a host far from `api.typesafe.ai`, or add delay on a test machine (for example `tc qdisc add dev <iface> root netem delay 100ms`, removed afterwards with `tc qdisc del dev <iface> root`). Record the RTT (`ping` or the driver's TCP time) next to the results.
 

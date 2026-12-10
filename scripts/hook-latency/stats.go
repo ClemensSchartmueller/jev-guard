@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,4 +102,28 @@ func apiKeyFromUserConfig(data []byte) string {
 		return cfg.APIKey
 	}
 	return cfg.TypesafeAPIKey
+}
+
+// checkTypeSafeAnswered reads online `jev-guard eval --json` output and fails
+// unless TypeSafe returned judgments without an error, so a rejected key or a
+// network failure is not timed as a round trip. Its errors are fixed messages:
+// it never repeats the reported error text.
+func checkTypeSafeAnswered(evalJSON []byte) error {
+	var result struct {
+		Ran       bool            `json:"typesafe_ran"`
+		Judgments json.RawMessage `json:"typesafe_judgments"`
+		Error     string          `json:"typesafe_error"`
+	}
+	if err := json.Unmarshal(evalJSON, &result); err != nil {
+		return errors.New("could not read jev-guard eval output")
+	}
+	switch {
+	case !result.Ran:
+		return errors.New("TypeSafe was not called")
+	case result.Error != "":
+		return errors.New("TypeSafe call failed (check the key with jev-guard doctor)")
+	case len(result.Judgments) == 0 || string(result.Judgments) == "null":
+		return errors.New("TypeSafe returned no judgments")
+	}
+	return nil
 }

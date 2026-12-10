@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,5 +68,29 @@ func TestAPIKeyFromUserConfigPrefersAPIKeyOverAlias(t *testing.T) {
 		if got := apiKeyFromUserConfig([]byte(input)); got != want {
 			t.Errorf("apiKeyFromUserConfig(%s) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestCheckTypeSafeAnsweredNeedsJudgmentsAndNoError(t *testing.T) {
+	answered := `{"typesafe_ran":true,"typesafe_judgments":{"destructive_potential":0.1},"typesafe_model":"jev-1"}`
+	if err := checkTypeSafeAnswered([]byte(answered)); err != nil {
+		t.Fatalf("answered call rejected: %v", err)
+	}
+	for _, failed := range []string{
+		`{"typesafe_ran":false}`,
+		`{"typesafe_ran":true,"typesafe_error":"HTTP 401"}`,
+		`{"typesafe_ran":true}`,
+		`not json`,
+	} {
+		if err := checkTypeSafeAnswered([]byte(failed)); err == nil {
+			t.Errorf("checkTypeSafeAnswered(%s) = nil, want an error", failed)
+		}
+	}
+}
+
+func TestCheckTypeSafeAnsweredNeverEchoesTheErrorText(t *testing.T) {
+	err := checkTypeSafeAnswered([]byte(`{"typesafe_ran":true,"typesafe_error":"secret-looking detail"}`))
+	if err == nil || strings.Contains(err.Error(), "secret-looking") {
+		t.Fatalf("error = %v, want a fixed message", err)
 	}
 }

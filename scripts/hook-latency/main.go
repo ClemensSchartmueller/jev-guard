@@ -111,6 +111,15 @@ func run() error {
 		key := ""
 		if w.network {
 			key = apiKey
+			// One real request first, so a rejected key or network failure
+			// fails the run instead of being timed as a round trip.
+			out, err := runEval(*bin, ws, w.payload, false, key)
+			if err != nil {
+				return fmt.Errorf("%s: %w", w.name, err)
+			}
+			if err := checkTypeSafeAnswered(out); err != nil {
+				return fmt.Errorf("%s: %w", w.name, err)
+			}
 		}
 		samples, err := timeHook(*bin, ws, w, key, *warmup, *runs)
 		if err != nil {
@@ -265,16 +274,30 @@ func hookEnv(apiKey string) []string {
 	return env
 }
 
-// evalPath asks `jev-guard eval --offline --json` which path the payload takes.
-// It runs without the API key: --offline never contacts TypeSafe.
-func evalPath(bin, ws string, payload []byte) (string, error) {
-	cmd := exec.Command(bin, "eval", "--payload", "-", "--offline", "--json")
+// runEval runs `jev-guard eval --json` on payload. With offline it passes
+// --offline and no API key; otherwise it passes apiKey and makes a real
+// TypeSafe request.
+func runEval(bin, ws string, payload []byte, offline bool, apiKey string) ([]byte, error) {
+	args := []string{"eval", "--payload", "-", "--json"}
+	if offline {
+		args, apiKey = append(args, "--offline"), ""
+	}
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = ws
-	cmd.Env = hookEnv("")
+	cmd.Env = hookEnv(apiKey)
 	cmd.Stdin = bytes.NewReader(payload)
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jev-guard eval: %w", err)
+		return nil, fmt.Errorf("jev-guard eval: %w", err)
+	}
+	return out, nil
+}
+
+// evalPath asks `jev-guard eval --offline --json` which path the payload takes.
+func evalPath(bin, ws string, payload []byte) (string, error) {
+	out, err := runEval(bin, ws, payload, true, "")
+	if err != nil {
+		return "", err
 	}
 	return classifyPath(out)
 }
