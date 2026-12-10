@@ -29,7 +29,3 @@ Always pass `--json`, which keeps the CLI out of its interactive TUI. Field mask
 ## Security-loop findings stay private
 
 Insights from the security loop can describe unfixed bypasses. Report them to the maintainer only, in the private channel. Public issues, PR bodies, commit messages, and docs use neutral wording ("hardening", "path handling") until the fix ships, following the project's existing advisory process.
-
-## Scheduling
-
-A recurring check runs the **Triage run** headlessly with `STITCH_API_KEY` set, and notifies the maintainer only when the run finds urgent or major items that were not in the previous report. Insight generation is server-side and slow (15 minutes or more per pass), so a daily cadence is enough.
