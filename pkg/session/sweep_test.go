@@ -44,8 +44,8 @@ const (
 func TestSweep_RemovesAbandonedLockAndMarkers(t *testing.T) {
 	setupTestJevguardDir(t)
 	lock := sessionLockPath("gone")
-	taint := SessionFilePath("gone") + ".taint.old1"
-	abort := SessionFilePath("gone") + ".abort.old2"
+	taint := filepath.Join(SessionDirPath("gone"), "taint.old1")
+	abort := filepath.Join(SessionDirPath("gone"), "abort.old2")
 	writeAged(t, lock, nil, ancient)
 	writeAged(t, taint, []byte(`{"session_id":"gone"}`), ancient)
 	writeAged(t, abort, []byte(`{"session_id":"gone"}`), ancient)
@@ -75,7 +75,7 @@ func TestSweep_KeepsRecentFiles(t *testing.T) {
 	writeAged(t, recentLock, nil, hourAgo)
 	// Markers expired under the default TTL but younger than the stale age:
 	// another project may configure a TTL of up to 24 hours.
-	youngMarker := SessionFilePath("young") + ".taint.x"
+	youngMarker := filepath.Join(SessionDirPath("young"), "taint.x")
 	writeAged(t, youngMarker, nil, 2*hourAgo)
 	writeAged(t, sessionLockPath("young"), nil, ancient)
 	// An ancient lock whose session file still exists (current state).
@@ -89,7 +89,7 @@ func TestSweep_KeepsRecentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An ancient lock with a fresh marker: the marker stays, so does the lock.
-	freshMarker := SessionFilePath("fresh") + ".abort.y"
+	freshMarker := filepath.Join(SessionDirPath("fresh"), "abort.y")
 	writeAged(t, freshMarker, nil, 0)
 	writeAged(t, sessionLockPath("fresh"), nil, ancient)
 	// An unreadable ancient session file is kept (the gate fails closed on it).
@@ -116,7 +116,7 @@ func TestSweep_KeepsRecentFiles(t *testing.T) {
 func TestSweep_SkipsLockedSession(t *testing.T) {
 	setupTestJevguardDir(t)
 	lock := sessionLockPath("busy")
-	marker := SessionFilePath("busy") + ".taint.old"
+	marker := filepath.Join(SessionDirPath("busy"), "taint.old")
 	writeAged(t, lock, nil, ancient)
 	writeAged(t, marker, nil, ancient)
 	release := holdLock(t, "busy", nil)
@@ -486,7 +486,7 @@ func TestSweep_MarkersCappedPerSession(t *testing.T) {
 	writeAged(t, lock, nil, ancient)
 	var markers []string
 	for i := 0; i < 5; i++ {
-		p := SessionFilePath("many") + ".taint.m" + strconv.Itoa(i)
+		p := filepath.Join(SessionDirPath("many"), "taint.m"+strconv.Itoa(i))
 		writeAged(t, p, nil, ancient)
 		markers = append(markers, p)
 	}
@@ -517,11 +517,11 @@ func TestSweep_FreshMarkersDoNotHideStaleOnes(t *testing.T) {
 	writeAged(t, lock, nil, ancient)
 	var fresh []string
 	for i := 0; i < 3; i++ {
-		p := SessionFilePath("mixed") + ".taint.m" + strconv.Itoa(i)
+		p := filepath.Join(SessionDirPath("mixed"), "taint.m"+strconv.Itoa(i))
 		writeAged(t, p, nil, hourAgo)
 		fresh = append(fresh, p)
 	}
-	stale := SessionFilePath("mixed") + ".taint.m9"
+	stale := filepath.Join(SessionDirPath("mixed"), "taint.m9")
 	writeAged(t, stale, nil, ancient)
 	sortedListing(t)
 	Sweep()
@@ -825,7 +825,7 @@ func TestSweep_OpCapCountsEveryCall(t *testing.T) {
 		writeAged(t, sessionLockPath(id), nil, ancient)
 		all = append(all, sessionLockPath(id))
 		for i := 0; i < 6; i++ {
-			p := SessionFilePath(id) + ".taint.x" + strconv.Itoa(i)
+			p := filepath.Join(SessionDirPath(id), "taint.x"+strconv.Itoa(i))
 			writeAged(t, p, nil, ancient)
 			all = append(all, p)
 		}

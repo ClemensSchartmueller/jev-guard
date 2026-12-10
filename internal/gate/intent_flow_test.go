@@ -173,6 +173,9 @@ func TestAntigravityFlow_SessionHoldsComeFirst(t *testing.T) {
 	})
 	t.Run("unreadable", func(t *testing.T) {
 		_, path := agHome(t, "c1", userRecord("delete the build folder"))
+		if err := os.MkdirAll(session.SessionDirPath("c1"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(session.SessionFilePath("c1"), []byte("{not json"), 0o600); err != nil {
 			t.Fatal(err)
 		}

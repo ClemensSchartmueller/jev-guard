@@ -369,6 +369,9 @@ func TestEvaluateArgs_StatusReportsUnreadableSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	badPath := session.SessionFilePath("bad")
+	if err := os.MkdirAll(filepath.Dir(badPath), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(badPath, []byte("{not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +400,7 @@ func TestEvaluateArgs_StatusReportsUnreadableSessions(t *testing.T) {
 	}
 	foundBad := false
 	for _, line := range lines {
-		if strings.HasPrefix(line, "  - [bad.json] Status: Unreadable, Error: ") {
+		if strings.HasPrefix(line, "  - [bad/state.json] Status: Unreadable, Error: ") {
 			foundBad = true
 		}
 	}
@@ -675,6 +678,9 @@ func TestEndTurn_UnreadableSessionIsKept(t *testing.T) {
 			}
 			const id = "u1"
 			path := session.SessionFilePath(id)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
 			setup(t, path)
 
 			runner, stdout, stderr := newStdinRunner("")
@@ -826,7 +832,7 @@ func TestEndTurn_SweepsAbandonedSessionFiles(t *testing.T) {
 			t.Errorf("%s not swept: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "cur.json.lock")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "cur", "session.lock")); err != nil {
 		t.Errorf("active session lock removed: %v", err)
 	}
 }

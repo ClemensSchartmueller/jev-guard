@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -29,14 +30,14 @@ var (
 	statLockPath = os.Stat
 )
 
-// sessionLockPath is the lock file guarding a session's read-modify-write.
-// It does not end in ".json", so session scans ignore it.
+// sessionLockPath is the lock file guarding a session's read-modify-write
+// (~/.jevguard/sessions/<session-key>/session.lock).
 func sessionLockPath(sessionID string) string {
-	path := SessionFilePath(sessionID)
-	if path == "" {
+	dir := SessionDirPath(sessionID)
+	if dir == "" {
 		return ""
 	}
-	return path + ".lock"
+	return filepath.Join(dir, sessionLockFileName)
 }
 
 // withSessionLock runs fn while holding an exclusive OS advisory lock on the
@@ -95,9 +96,10 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 	if path == "" {
 		return nil, errSessionStateUnavailable
 	}
-	if step == nil {
-		if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
-			return nil, fmt.Errorf("failed to create sessions directory: %w", err)
+	createDir := step == nil
+	if createDir {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return nil, fmt.Errorf("failed to create session directory: %w", err)
 		}
 		step = func() bool { return true }
 	}
@@ -135,6 +137,18 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 				if !wait {
 					return nil, nil
 				}
+			}
+		} else if os.IsNotExist(err) {
+			// A concurrent sweep may have removed the empty session directory
+			// between MkdirAll and OpenFile (or between retry attempts).
+			if !createDir {
+				return nil, nil
+			}
+			if mkErr := os.MkdirAll(filepath.Dir(path), 0700); mkErr != nil {
+				return nil, fmt.Errorf("failed to create session directory: %w", mkErr)
+			}
+			if !wait {
+				return nil, nil
 			}
 		} else if !retryable(err) {
 			return nil, fmt.Errorf("failed to open session lock %s: %w", path, err)
