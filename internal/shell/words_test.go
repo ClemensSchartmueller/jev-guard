@@ -284,3 +284,178 @@ func TestPowerShellOnlySyntax(t *testing.T) {
 		})
 	}
 }
+
+func TestWordFormsFastAndSlowPaths(t *testing.T) {
+	cases := []struct {
+		word string
+		want []string
+	}{
+		{"", []string{""}},
+		{"plain/path/word", []string{"plain/path/word"}},
+		{"--long-flag", []string{"--long-flag"}},
+		{"--", []string{"--"}},
+		{"-x", []string{"-x"}},
+		{"@", []string{"@"}},
+		{"-ofile", []string{"-ofile", "file"}},
+		{"-o-x", []string{"-o-x", "-x"}},
+		{"@file", []string{"@file", "file"}},
+		{";;;", []string{";;;"}},
+		{"a:b", []string{"a:b", "a", "b"}},
+		{":a:", []string{":a:", "", "a", ""}},
+		{"-a:b", []string{"-a:b", "-a", "b", ":b"}},
+		{";a:b", []string{";a:b", "a:b", "a", "b"}},
+		{"x>>C:/a/b", []string{"x>>C:/a/b", "x", "C:/a/b", "C", "/a/b"}},
+		{"PATH=/a:/b", []string{"PATH=/a:/b", "PATH", "/a:/b", "/a", "/b"}},
+		{"a=@b:c", []string{"a=@b:c", "a", "@b:c", "@b", "c", "b:c", "b"}},
+	}
+	var scratch []string
+	for _, tc := range cases {
+		if got := wordForms(tc.word); !slices.Equal(got, tc.want) {
+			t.Errorf("wordForms(%q) = %q, want %q", tc.word, got, tc.want)
+		}
+		scratch = appendWordForms(scratch[:0], tc.word)
+		if !slices.Equal(scratch, tc.want) {
+			t.Errorf("appendWordForms(%q) = %q, want %q", tc.word, scratch, tc.want)
+		}
+	}
+}
+
+func TestReaderExpandsParity(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		command     string
+		wantExpands []string
+		wantLiteral []string
+	}{
+		{
+			name:        "single quoted variable stays literal",
+			command:     `echo '$VAR'`,
+			wantLiteral: []string{"$VAR", "'$VAR'"},
+		},
+		{
+			name:        "unexpanded then expanded updates Expands",
+			command:     `echo '$VAR' $VAR`,
+			wantExpands: []string{"$VAR"},
+		},
+		{
+			name:        "unexpanded then double quoted updates Expands",
+			command:     `echo '$VAR' "$VAR"`,
+			wantExpands: []string{"$VAR"},
+		},
+		{
+			name:        "operator form with variable updates Expands",
+			command:     `echo a='$VAR' a=$VAR`,
+			wantExpands: []string{"a=$VAR", "$VAR"},
+			wantLiteral: []string{"a"},
+		},
+		{
+			name:        "cmd percent variable expands",
+			command:     `echo %TEMP% plain`,
+			wantExpands: []string{"%TEMP%"},
+			wantLiteral: []string{"plain"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReader()
+			r.Read(tc.command, false)
+			for _, w := range tc.wantExpands {
+				if !r.Expands[w] {
+					t.Errorf("%q: expected Expands[%q] = true (map: %v)", tc.command, w, r.Expands)
+				}
+			}
+			for _, w := range tc.wantLiteral {
+				if r.Expands[w] {
+					t.Errorf("%q: expected Expands[%q] = false (map: %v)", tc.command, w, r.Expands)
+				}
+			}
+		})
+	}
+}
+
+func TestCmdReadCaretModes(t *testing.T) {
+	t.Run("no carets normal mode", func(t *testing.T) {
+		words, exp := CmdRead("echo %HOME% plain")
+		if !slices.Equal(words, []string{"echo", "%HOME%", "plain"}) {
+			t.Fatalf("words = %q", words)
+		}
+		if !slices.Equal(exp, []bool{false, true, false}) {
+			t.Fatalf("expanded = %v", exp)
+		}
+	})
+	t.Run("no carets commands mode", func(t *testing.T) {
+		words, _ := CmdRead("echo a & echo b | echo c", true)
+		want := []string{"echo", "a", commandSeparator, "echo", "b", pipelineSeparator, "echo", "c"}
+		if !slices.Equal(words, want) {
+			t.Fatalf("words = %q, want %q", words, want)
+		}
+	})
+	t.Run("carets normal mode including quoted and trailing", func(t *testing.T) {
+		words, _ := CmdRead(`d^a^t^a "a ^b" tail^`)
+		want := []string{"data", "a ^b", "tail^"}
+		if !slices.Equal(words, want) {
+			t.Fatalf("words = %q, want %q", words, want)
+		}
+	})
+	t.Run("carets commands mode preserve escaped operators", func(t *testing.T) {
+		words, _ := CmdRead("echo a^&b & echo c^|d | echo e", true)
+		want := []string{"echo", "a&b", commandSeparator, "echo", "c|d", pipelineSeparator, "echo", "e"}
+		if !slices.Equal(words, want) {
+			t.Fatalf("words = %q, want %q", words, want)
+		}
+	})
+}
+
+func TestCommandPayloadsWithoutAndWithShells(t *testing.T) {
+	t.Run("without shell programs charges budget and returns nil", func(t *testing.T) {
+		r := NewReader()
+		words := []string{"echo", "alpha", "beta"}
+		if got := r.CommandPayloads(words); len(got) != 0 {
+			t.Fatalf("got %q, want empty", got)
+		}
+		if r.Exhausted || r.tokens != len(words) || r.bytes != len("echo")+len("alpha")+len("beta") {
+			t.Fatalf("budget = (bytes=%d tokens=%d exhausted=%t), want (bytes=13 tokens=3 exhausted=false)", r.bytes, r.tokens, r.Exhausted)
+		}
+	})
+	t.Run("with shell program extracts payload", func(t *testing.T) {
+		r := NewReader()
+		got := r.CommandPayloads([]string{"sh", "-lc", "echo ok"})
+		if !slices.Equal(got, []string{"echo ok"}) || r.Exhausted {
+			t.Fatalf("got %q (exhausted=%t), want [\"echo ok\"]", got, r.Exhausted)
+		}
+	})
+	t.Run("oversized short flag exhausts reader", func(t *testing.T) {
+		r := NewReader()
+		got := r.CommandPayloads([]string{"sh", "-" + strings.Repeat("a", 129), "echo ok"})
+		if !r.Exhausted || len(got) != 0 {
+			t.Fatalf("got %q (exhausted=%t), want empty with exhausted=true", got, r.Exhausted)
+		}
+	})
+}
+
+func TestShellLexerAllocationRegression(t *testing.T) {
+	buf := make([]string, 0, 8)
+	if allocs := testing.AllocsPerRun(50, func() {
+		buf = appendWordForms(buf[:0], "some/path/item")
+	}); allocs != 0 {
+		t.Errorf("appendWordForms fast path allocated %.1f times/op, want 0", allocs)
+	}
+
+	plainWords := make([]string, 500)
+	for i := range plainWords {
+		plainWords[i] = "some/path/item"
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		r := NewReader()
+		_ = r.CommandPayloads(plainWords)
+	}); allocs > 3 {
+		t.Errorf("CommandPayloads without shells allocated %.1f times/op, want <= 3", allocs)
+	}
+
+	command := strings.Repeat("some/path/item1 some/path/item2 some/path/item3 some/path/item4 ", 125)
+	if allocs := testing.AllocsPerRun(5, func() {
+		r := NewReader()
+		r.Read(command, false)
+	}); allocs > 2500 {
+		t.Errorf("Reader.Read on 500-word command allocated %.1f times/op, want <= 2500", allocs)
+	}
+}
