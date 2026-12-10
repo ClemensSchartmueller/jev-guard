@@ -1,0 +1,640 @@
+{
+  "run": {
+    "id": 48518895205,
+    "event": "push",
+    "head_branch": "main",
+    "run_attempt": 1,
+    "conclusion": "success"
+  },
+  "jobs": [
+    {
+      "id": 149056121710,
+      "run_attempt": 1,
+      "name": "Release build (darwin/amd64)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:32Z",
+      "completed_at": "2026-12-10T09:51:53Z",
+      "runner_id": 1000002394,
+      "runner_name": "GitHub Actions 1000002394",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build release binary",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121701,
+      "run_attempt": 1,
+      "name": "Release build (darwin/arm64)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:32Z",
+      "completed_at": "2026-12-10T09:51:51Z",
+      "runner_id": 1000002395,
+      "runner_name": "GitHub Actions 1000002395",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build release binary",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056122181,
+      "run_attempt": 1,
+      "name": "Release build (linux/amd64)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:31Z",
+      "completed_at": "2026-12-10T09:51:45Z",
+      "runner_id": 1000002398,
+      "runner_name": "GitHub Actions 1000002398",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build release binary",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121872,
+      "run_attempt": 1,
+      "name": "Release build (linux/arm64)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:32Z",
+      "completed_at": "2026-12-10T09:51:52Z",
+      "runner_id": 1000002400,
+      "runner_name": "GitHub Actions 1000002400",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build release binary",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121861,
+      "run_attempt": 1,
+      "name": "Release build (windows/amd64)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:33Z",
+      "completed_at": "2026-12-10T09:51:58Z",
+      "runner_id": 1000002396,
+      "runner_name": "GitHub Actions 1000002396",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build release binary",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121911,
+      "run_attempt": 1,
+      "name": "Test (macos-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:56:35Z",
+      "completed_at": "2026-12-10T09:57:53Z",
+      "runner_id": 1000002402,
+      "runner_name": "GitHub Actions 1000002402",
+      "labels": [
+        "macos-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify Dependencies",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check Formatting",
+          "status": "completed",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Vet Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run Tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121399,
+      "run_attempt": 1,
+      "name": "Test (ubuntu-24.04)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:31Z",
+      "completed_at": "2026-12-10T09:52:16Z",
+      "runner_id": 1000002393,
+      "runner_name": "GitHub Actions 1000002393",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify Dependencies",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check Formatting",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Vet Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run Tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121948,
+      "run_attempt": 1,
+      "name": "Test (windows-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:32Z",
+      "completed_at": "2026-12-10T09:53:18Z",
+      "runner_id": 1000002401,
+      "runner_name": "GitHub Actions 1000002401",
+      "labels": [
+        "windows-latest"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Locate Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify Dependencies",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check Formatting",
+          "status": "completed",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Vet Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run Tests",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Cache Go build cache",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Go",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "id": 149056121986,
+      "run_attempt": 1,
+      "name": "npm launcher",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-10T09:51:32Z",
+      "completed_at": "2026-12-10T09:51:47Z",
+      "runner_id": 1000002397,
+      "runner_name": "GitHub Actions 1000002397",
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Set up Node.js",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test launcher",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Inspect package contents",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Set up Node.js",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Checkout Code",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

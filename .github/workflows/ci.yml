@@ -95,7 +95,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # macOS only on pushes to main: hosted macOS runners are often not
+        # assigned at all (#171), which would turn pull request runs red.
+        # macos-retry.yml re-runs the push job when that happens.
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest"]') }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -135,6 +138,10 @@ jobs:
       - name: Check Formatting
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+      - name: Test macOS retry decision
+        if: runner.os == 'Linux'
+        run: ./scripts/test-macos-retry.sh
 
       - name: Vet Code
         run: go vet ./...
