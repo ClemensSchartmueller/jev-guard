@@ -35,7 +35,7 @@ jobs:
       - name: Re-run macOS test job if no runner picked it up
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: ${{ toJSON(github.event.workflow_run) }}
+          WORKFLOW_RUN: ${{ toJSON(github.event.workflow_run) }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           DECISION: |
@@ -65,7 +65,7 @@ jobs:
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[]' | jq -s '.' > "$jobs"
-          decision="$(jq -n --argjson run "$RUN" --slurpfile jobs "$jobs" \
+          decision="$(jq -n --argjson run "$WORKFLOW_RUN" --slurpfile jobs "$jobs" \
             '{run: $run, jobs: $jobs[0]}' | jq -c "$DECISION")"
           echo "Run $RUN_ID attempt $RUN_ATTEMPT: $(jq -r '.reason' <<< "$decision")"
           for job_id in $(jq -r '.rerun[]' <<< "$decision"); do

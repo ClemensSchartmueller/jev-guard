@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Tests the decision filter of .github/workflows/macos-retry.yml against job
 # metadata recorded from real CI runs (scripts/testdata/macos-retry/, trimmed
-# to the fields the filter reads). The filter is extracted from the workflow
+# to run and job metadata). The filter is extracted from the workflow
 # itself, between its "# BEGIN decision" and "# END decision" markers, so the
 # workflow never has to check out repository code.
 set -euo pipefail
+
+if ! command -v jq >/dev/null; then
+  echo "error: jq is required to test the macOS retry decision" >&2
+  exit 1
+fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow="$repo_root/.github/workflows/macos-retry.yml"

@@ -90,6 +90,8 @@ jobs:
         run: npm pack --dry-run
 
   test:
+    # macos-retry.yml matches this workflow's name (CI) and the job name
+    # prefix "Test (macos-"; keep them in sync when renaming.
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
