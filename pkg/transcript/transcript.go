@@ -110,7 +110,16 @@ func pathsEqual(a, b string) bool {
 }
 
 func scanBackwards(r io.ReaderAt, size int64) (string, error) {
-	var carry []byte // start of a line whose beginning has not been read yet
+	if size <= 0 {
+		return "", ErrNoUserInput
+	}
+	bufSize := int64(chunkSize)
+	if size < bufSize {
+		bufSize = size
+	}
+	readBuf := make([]byte, bufSize)
+	var carryParts [][]byte // suffix segments of an unfinished line, stored right-to-left
+	carryLen := 0
 	pos := size
 	var scanned int64
 	for pos > 0 && scanned < maxScanBytes {
@@ -121,36 +130,70 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 		if rest := maxScanBytes - scanned; n > rest {
 			n = rest
 		}
-		buf := make([]byte, n+int64(len(carry)))
-		if _, err := r.ReadAt(buf[:n], pos-n); err != nil && err != io.EOF {
+		chunk := readBuf[:n]
+		if _, err := r.ReadAt(chunk, pos-n); err != nil && err != io.EOF {
 			return "", fmt.Errorf("read transcript: %w", err)
 		}
-		copy(buf[n:], carry)
 		pos -= n
 		scanned += n
 
-		lines := bytes.Split(buf, []byte{'\n'})
-		start := 0
-		carry = nil
-		if pos > 0 {
-			// The first element may be an incomplete line. Keep it for the next
-			// chunk unless the scan limit is reached, in which case drop it.
-			start = 1
-			if scanned < maxScanBytes {
-				carry = lines[0]
+		end := len(chunk)
+		for {
+			nl := bytes.LastIndexByte(chunk[:end], '\n')
+			if nl < 0 {
+				break
 			}
-		}
-		for i := len(lines) - 1; i >= start; i-- {
-			text, found, err := inspectLine(lines[i])
+			line := chunk[nl+1 : end]
+			if carryLen > 0 {
+				line = assembleLine(line, carryParts, carryLen)
+				carryParts = nil
+				carryLen = 0
+			}
+			text, found, err := inspectLine(line)
 			if err != nil {
 				return "", err
 			}
 			if found {
 				return text, nil
 			}
+			end = nl
+		}
+
+		// chunk[:end] has no '\n' and is the start of the line ending with carryParts.
+		if pos == 0 {
+			line := chunk[:end]
+			if carryLen > 0 {
+				line = assembleLine(line, carryParts, carryLen)
+				carryParts = nil
+				carryLen = 0
+			}
+			text, found, err := inspectLine(line)
+			if err != nil {
+				return "", err
+			}
+			if found {
+				return text, nil
+			}
+		} else if scanned < maxScanBytes {
+			if end > 0 {
+				carryParts = append(carryParts, bytes.Clone(chunk[:end]))
+				carryLen += end
+			}
+		} else {
+			carryParts = nil
+			carryLen = 0
 		}
 	}
 	return "", ErrNoUserInput
+}
+
+func assembleLine(prefix []byte, carryParts [][]byte, carryLen int) []byte {
+	line := make([]byte, len(prefix)+carryLen)
+	off := copy(line, prefix)
+	for i := len(carryParts) - 1; i >= 0; i-- {
+		off += copy(line[off:], carryParts[i])
+	}
+	return line
 }
 
 // inspectLine reports whether line is the latest explicit user record. found is

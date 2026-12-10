@@ -1,7 +1,9 @@
 package transcript
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,5 +218,221 @@ func TestLatestUserInput_SymlinkedHomeIsAccepted(t *testing.T) {
 		if got, err := LatestUserInput(tc[0], convID, tc[1]); err != nil || got != "fix the bug" {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
+	}
+}
+
+func TestScanBackwards_LargeLineOverChunkSize(t *testing.T) {
+	t.Run("large model line after user input", func(t *testing.T) {
+		largeModel := `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"` + strings.Repeat("m", 3*chunkSize+123) + "\"}\n"
+		data := []byte(user("after large") + largeModel)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "after large" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("large user input over cap fails closed", func(t *testing.T) {
+		largeUser := user(strings.Repeat("u", 2*chunkSize+17))
+		data := []byte(user("older") + largeUser)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if !errors.Is(err, ErrUnusableUserInput) || got != "" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("single multi-chunk line at start of file without leading newline", func(t *testing.T) {
+		largeUser := strings.TrimSuffix(user(strings.Repeat("a", 2*chunkSize+5)), "\n")
+		data := []byte(largeUser)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if !errors.Is(err, ErrUnusableUserInput) || got != "" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		got, err := scanBackwards(bytes.NewReader(nil), 0)
+		if !errors.Is(err, ErrNoUserInput) || got != "" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+}
+
+func TestScanBackwards_SplitUTF8AcrossChunkBoundary(t *testing.T) {
+	// Place a 4-byte UTF-8 rune ("🚀") so the 64 KiB boundary from the end splits it 2+2 bytes.
+	const marker = "🚀"
+	uLine := user("deploy " + marker + " now")
+	markerIdx := strings.Index(uLine, marker)
+	if markerIdx < 0 {
+		t.Fatal("marker not found")
+	}
+	// Bytes after the split point inside uLine (2nd half of marker + rest of uLine).
+	tailInUserLine := len(uLine) - (markerIdx + 2)
+	// Pad trailing model line so total bytes after split point equals exactly chunkSize.
+	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	const modelSuffix = "\"}\n"
+	padLen := chunkSize - tailInUserLine - len(modelPrefix) - len(modelSuffix)
+	if padLen < 0 {
+		t.Fatalf("unexpected negative padLen: %d", padLen)
+	}
+	data := []byte(uLine + modelPrefix + strings.Repeat("x", padLen) + modelSuffix)
+	if len(data)-(markerIdx+2) != chunkSize {
+		t.Fatalf("split offset mismatch: got %d, want %d", len(data)-(markerIdx+2), chunkSize)
+	}
+	got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+	if err != nil || got != "deploy "+marker+" now" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestScanBackwards_BoundaryNewlines(t *testing.T) {
+	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	const modelSuffix = "\"}\n"
+
+	t.Run("newline at start of last chunk", func(t *testing.T) {
+		// Last chunk has length chunkSize and starts with '\n'.
+		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
+		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		if len(tail) != chunkSize {
+			t.Fatalf("tail len = %d, want %d", len(tail), chunkSize)
+		}
+		data := []byte(strings.TrimSuffix(user("boundary-start"), "\n") + tail)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "boundary-start" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("newline at end of previous chunk", func(t *testing.T) {
+		// Last chunk has length chunkSize with no leading '\n'; previous chunk ends with '\n'.
+		padLen := chunkSize - len(modelPrefix) - len(modelSuffix)
+		tail := modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		if len(tail) != chunkSize {
+			t.Fatalf("tail len = %d, want %d", len(tail), chunkSize)
+		}
+		data := []byte(user("boundary-end") + tail)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "boundary-end" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("consecutive newlines across chunk boundary", func(t *testing.T) {
+		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
+		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		data := []byte(user("double-newline") + tail)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "double-newline" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+}
+
+func TestScanBackwards_CRLF(t *testing.T) {
+	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	const modelSuffix = "\"}\r\n"
+
+	t.Run("single chunk CRLF", func(t *testing.T) {
+		u := strings.TrimSuffix(user("windows line"), "\n") + "\r\n"
+		m := strings.TrimSuffix(model, "\n") + "\r\n"
+		data := []byte(u + m)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "windows line" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("CRLF split across chunk boundary", func(t *testing.T) {
+		// '\r' is the last byte of the first chunk, '\n' is byte 0 of the second chunk.
+		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
+		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		u := strings.TrimSuffix(user("split crlf"), "\n") + "\r"
+		data := []byte(u + tail)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "split crlf" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("CR at start of chunk after user line", func(t *testing.T) {
+		// '\r\n' is at bytes 0..1 of the second chunk; user line ends at the end of the first chunk.
+		padLen := chunkSize - 2 - len(modelPrefix) - len(modelSuffix)
+		tail := "\r\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		u := strings.TrimSuffix(user("cr at start"), "\n")
+		data := []byte(u + tail)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "cr at start" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+}
+
+func TestScanBackwards_MaxScanBytesBoundaries(t *testing.T) {
+	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	const modelSuffix = "\"}\n"
+
+	makeFiller := func(total int) string {
+		padLen := total - len(modelPrefix) - len(modelSuffix)
+		if padLen < 0 {
+			t.Fatalf("filler size %d too small", total)
+		}
+		return modelPrefix + strings.Repeat("f", padLen) + modelSuffix
+	}
+
+	t.Run("line starting inside window after leading newline is found", func(t *testing.T) {
+		u := user("inside window")
+		// Window covers the last maxScanBytes bytes: "\n" + u + filler == maxScanBytes.
+		filler := makeFiller(maxScanBytes - 1 - len(u))
+		prefix := strings.Repeat("p", 100)
+		data := []byte(prefix + "\n" + u + filler)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "inside window" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+
+	t.Run("partial line crossing maxScanBytes window is dropped", func(t *testing.T) {
+		u := user("straddles window")
+		// Put half of u before the 8 MiB window and half inside it, with pos > 0.
+		half := len(u) / 2
+		filler := makeFiller(maxScanBytes - (len(u) - half))
+		data := []byte(strings.Repeat("p", 100) + "\n" + u + filler)
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if !errors.Is(err, ErrNoUserInput) || got != "" {
+			t.Fatalf("got %q, %v; want ErrNoUserInput", got, err)
+		}
+	})
+
+	t.Run("file exactly maxScanBytes inspects first line without leading newline", func(t *testing.T) {
+		u := user("exact limit start")
+		filler := makeFiller(maxScanBytes - len(u))
+		data := []byte(u + filler)
+		if len(data) != maxScanBytes {
+			t.Fatalf("len = %d, want %d", len(data), maxScanBytes)
+		}
+		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
+		if err != nil || got != "exact limit start" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+}
+
+func BenchmarkScanBackwardsLargeLine(b *testing.B) {
+	const prefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	const suffix = "\"}\n"
+	for _, mib := range []int{1, 2, 4} {
+		b.Run(fmt.Sprintf("%dMiB", mib), func(b *testing.B) {
+			padLen := (mib << 20) - len(prefix) - len(suffix)
+			data := []byte(user("fix the bug") + prefix + strings.Repeat("x", padLen) + suffix)
+			r := bytes.NewReader(data)
+			size := int64(len(data))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got, err := scanBackwards(r, size)
+				if err != nil || got != "fix the bug" {
+					b.Fatalf("got %q, %v", got, err)
+				}
+			}
+		})
 	}
 }
