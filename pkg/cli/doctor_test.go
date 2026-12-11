@@ -652,6 +652,33 @@ func TestDoctorAuditLogShowsNoLimit(t *testing.T) {
 	}
 }
 
+// With no limit Append never touches <log>.1 or <log>.lock, so doctor leaves
+// them alone: something odd there neither fails doctor nor is changed by it.
+func TestDoctorAuditLogNoLimitIgnoresRotationSiblings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.Mkdir(path+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".lock", []byte("unrelated\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	cfg.AuditLogMaxBytes = -1
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || strings.Contains(out, "unusable") || !strings.Contains(out, "no limit (user config sets audit_log_max_bytes to -1)") {
+		t.Fatalf("no limit should not inspect the rotation siblings, exit %d:\n%s", code, out)
+	}
+	if after, err := os.Stat(path + ".lock"); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("doctor changed %s.lock: mode %v -> %v (err %v)", path, before.Mode(), after.Mode(), err)
+	}
+}
+
 // audit_log_max_bytes 0 turns the log off by the user's choice: doctor says
 // so without failing, and reports no size.
 func TestDoctorAuditLogOffByMaxBytesIsOK(t *testing.T) {

@@ -493,20 +493,12 @@ func checkAuditTargetWritable(path string) error {
 }
 
 // reportAuditLogRotation reports the audit log's size limit, where the limit
-// comes from, and the current size, and fails when the rotated file or the
-// rotation lock is something rotation refuses to touch, such as a link.
+// comes from, and the current size. With a positive limit it also fails when
+// the rotated file or the rotation lock is something rotation refuses to
+// touch, such as a link; with no limit Append never touches either.
 func reportAuditLogRotation(cfg *config.Config, report func(level, format string, a ...interface{})) {
 	path := cfg.AuditLogPath
 	rotated := auditlog.RotatedPath(path)
-	for _, sibling := range []struct{ name, path string }{
-		{"rotated file", rotated},
-		{"rotation lock", auditlog.LockPath(path)},
-	} {
-		if err := checkAuditTargetWritable(sibling.path); err != nil {
-			report(doctorFail, "Audit log: %s %s is unusable, so the log is never rotated: %v", sibling.name, sibling.path, err)
-		}
-	}
-
 	size := "size unknown"
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
 		size = formatBytes(info.Size())
@@ -517,6 +509,17 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 	if cfg.AuditLogMaxBytes < 0 {
 		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
 		return
+	}
+	// Only a positive limit rotates, so only then does Append touch these.
+	if cfg.AuditLogMaxBytes > 0 {
+		for _, sibling := range []struct{ name, path string }{
+			{"rotated file", rotated},
+			{"rotation lock", auditlog.LockPath(path)},
+		} {
+			if err := checkAuditTargetWritable(sibling.path); err != nil {
+				report(doctorFail, "Audit log: %s %s is unusable, so the log is never rotated: %v", sibling.name, sibling.path, err)
+			}
+		}
 	}
 	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
 	if info, err := os.Lstat(rotated); err == nil && info.Mode().IsRegular() {
