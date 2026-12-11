@@ -535,9 +535,6 @@ func TestCheckAntiTampering_VariableQuoting(t *testing.T) {
 // budget runs out the result is the anti_tampering_limit ASK floor, never clean and never a
 // denial for words that only might be paths.
 func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
-	// Disable the 250ms wall-clock shell-read deadline so CPU contention under -race
-	// cannot turn the boundary-budget DENY assertion below into a timeout ASK.
-	defer SetAntiTamperingDeadlineForTesting(time.Time{})()
 	stateDir := t.TempDir()
 	testprofile.UseStateDir(t, stateDir)
 	// Leave room for "/f2047" below the deepest directory.
@@ -573,6 +570,12 @@ func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
 	// A budget that covers the walk down the working directory and a few hundred words runs
 	// out partway: the floor, not a clean result or a denial. (Walking the tree costs about
 	// half its length times its depth; each word below it about its length.)
+	//
+	// What follows asserts on the resolution work budget alone, so the wall-clock shell-read
+	// deadline is switched off here: reading 2,048 words takes most of its 250 ms under -race,
+	// and on a loaded machine it would expire before the protected first word is checked,
+	// turning the expected DENY into the limit ASK. The cases above keep the real deadline.
+	defer SetAntiTamperingDeadlineForTesting(time.Time{})()
 	restore := boundary.SetWorkBudgetForTesting(int64(len(deep)*depth/2 + 256*len(deep) + 64<<10))
 	defer restore()
 	var b strings.Builder
