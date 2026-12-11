@@ -436,3 +436,35 @@ func BenchmarkScanBackwardsLargeLine(b *testing.B) {
 		})
 	}
 }
+
+// shrinkingReader serves full until the first read completes, then serves only
+// short, as if the file was truncated between chunk reads.
+type shrinkingReader struct {
+	full, short []byte
+	reads       int
+}
+
+func (r *shrinkingReader) ReadAt(p []byte, off int64) (int, error) {
+	r.reads++
+	if r.reads == 1 {
+		return bytes.NewReader(r.full).ReadAt(p, off)
+	}
+	return bytes.NewReader(r.short).ReadAt(p, off)
+}
+
+// A short read must fail closed instead of scanning bytes left in the buffer by
+// the previous chunk, which could combine into a record the file never held.
+func TestScanBackwards_ShortReadFailsClosed(t *testing.T) {
+	header := strings.TrimSuffix(user(""), "\"}\n")
+	modelHeader := `{"source":"MODEL",`
+	modelHeader += strings.Repeat(" ", len(header)-len(modelHeader)-len(`"content":"`)) + `"content":"`
+	second := modelHeader + `injected"}` + "\n"
+	second += strings.Repeat("\n", chunkSize-len(second))
+	first := strings.Repeat(model, chunkSize/len(model)+1)[:chunkSize-1] + "\n"
+	full := []byte(first + second)
+	r := &shrinkingReader{full: full, short: []byte(header)}
+	got, err := scanBackwards(r, int64(len(full)))
+	if err == nil || got != "" || errors.Is(err, ErrNoUserInput) {
+		t.Fatalf("expected read error, got %q, %v", got, err)
+	}
+}

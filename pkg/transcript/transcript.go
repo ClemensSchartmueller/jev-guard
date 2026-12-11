@@ -131,8 +131,13 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 			n = rest
 		}
 		chunk := readBuf[:n]
-		if _, err := r.ReadAt(chunk, pos-n); err != nil && err != io.EOF {
+		read, err := r.ReadAt(chunk, pos-n)
+		if err != nil && err != io.EOF {
 			return "", fmt.Errorf("read transcript: %w", err)
+		}
+		if int64(read) != n {
+			// The file shrank after stat; the buffer tail would hold stale bytes.
+			return "", fmt.Errorf("read transcript: short read: %w", io.ErrUnexpectedEOF)
 		}
 		pos -= n
 		scanned += n
