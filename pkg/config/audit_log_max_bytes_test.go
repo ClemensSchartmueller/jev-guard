@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,8 +26,9 @@ func TestAuditLogMaxBytesFromUserConfig(t *testing.T) {
 		source       string
 	}{
 		{"unset uses the 25 MiB default", `{"audit_log_path":"audit.jsonl"}`, 26214400, "built-in default"},
-		{"zero turns rotation off", `{"audit_log_max_bytes":0}`, 0, "user config"},
-		{"positive sets the limit", `{"audit_log_max_bytes":1048576}`, 1048576, "user config"},
+		{"positive sets the limit", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":1048576}`, 1048576, "user config"},
+		{"minus one never rotates", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":-1}`, -1, "user config"},
+		{"a large negative never rotates", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":-9223372036854775808}`, -9223372036854775808, "user config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := loadUserConfigOnly(t, tc.config)
@@ -36,15 +38,48 @@ func TestAuditLogMaxBytesFromUserConfig(t *testing.T) {
 			if len(cfg.Diagnostics) != 0 {
 				t.Fatalf("unexpected diagnostics: %q", cfg.Diagnostics)
 			}
+			if cfg.AuditLogPath == "" || cfg.AuditLogOffReason != "" {
+				t.Fatalf("audit log turned off (%q), want it on", cfg.AuditLogOffReason)
+			}
 		})
 	}
 }
 
-// A negative or non-integer limit is a user config error: doctor reports the
-// diagnostic, and the default limit stays in effect. The rest of the file
-// still applies.
+// 0 turns audit logging off at load, even with audit_log_path set, and says
+// why, so doctor can report it as the user's choice.
+func TestAuditLogMaxBytesZeroTurnsAuditLogOff(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	quoted, err := json.Marshal(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, config := range []string{
+		`{"audit_log_path":"audit.jsonl","audit_log_max_bytes":0}`,
+		`{"audit_log_max_bytes":0,"audit_log_path":` + string(quoted) + `}`,
+	} {
+		cfg := loadUserConfigOnly(t, config)
+		if cfg.AuditLogPath != "" {
+			t.Errorf("%s: AuditLogPath = %q, want empty", config, cfg.AuditLogPath)
+		}
+		if cfg.AuditLogOffReason != "user config sets audit_log_max_bytes to 0" {
+			t.Errorf("%s: AuditLogOffReason = %q", config, cfg.AuditLogOffReason)
+		}
+		if cfg.Sources["audit_log_max_bytes"] != "user config" || len(cfg.Diagnostics) != 0 {
+			t.Errorf("%s: source %q, diagnostics %q; want a valid user setting", config, cfg.Sources["audit_log_max_bytes"], cfg.Diagnostics)
+		}
+		if err := cfg.LogAudit(&harness.NormalizedToolCall{ToolName: "Bash", Command: "ls"}, &harness.EvaluationResult{Decision: harness.DecisionAllow}); err != nil {
+			t.Errorf("%s: LogAudit: %v", config, err)
+		}
+	}
+	if _, err := os.Lstat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("audit log written although audit_log_max_bytes is 0: %v", err)
+	}
+}
+
+// A non-integer limit is a user config error: doctor reports the diagnostic,
+// and the default limit stays in effect. The rest of the file still applies.
 func TestAuditLogMaxBytesInvalidIsConfigError(t *testing.T) {
-	for _, value := range []string{`-1`, `1.5`, `"10MB"`, `true`} {
+	for _, value := range []string{`1.5`, `-1.5`, `"10MB"`, `"0"`, `true`, `1e999`} {
 		t.Run(value, func(t *testing.T) {
 			cfg := loadUserConfigOnly(t, `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":`+value+`}`)
 			if cfg.AuditLogMaxBytes != 26214400 {
@@ -63,40 +98,44 @@ func TestAuditLogMaxBytesInvalidIsConfigError(t *testing.T) {
 	}
 }
 
-// A trusted project config cannot shrink or turn off trimming of the user's
-// log: the key is ignored and reported like any other unsupported key.
+// A trusted project config cannot change the user's limit, lift it, or turn
+// the log off: the key is ignored and reported like any other unsupported key.
 func TestAuditLogMaxBytesIgnoredInProjectConfig(t *testing.T) {
-	clearConfigEnvironment(t)
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	projectConfig := filepath.Join(workspace, ".jevguard.json")
-	writeConfig(t, projectConfig, `{"sensitive_files":[".project-secret"],"audit_log_max_bytes":0}`)
-	info, err := inspectProjectConfigIsolated(t, projectConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := filepath.Join(root, "user", "trusted-project-configs.json")
-	writeTrustRegistryFile(t, registry, info.TrustRecord)
+	for _, projectValue := range []string{`0`, `-1`, `1`} {
+		t.Run(projectValue, func(t *testing.T) {
+			clearConfigEnvironment(t)
+			root := t.TempDir()
+			workspace := filepath.Join(root, "workspace")
+			projectConfig := filepath.Join(workspace, ".jevguard.json")
+			writeConfig(t, projectConfig, `{"sensitive_files":[".project-secret"],"audit_log_max_bytes":`+projectValue+`}`)
+			info, err := inspectProjectConfigIsolated(t, projectConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := filepath.Join(root, "user", "trusted-project-configs.json")
+			writeTrustRegistryFile(t, registry, info.TrustRecord)
 
-	for _, tc := range []struct {
-		userConfig string
-		want       int64
-	}{
-		{`{}`, 26214400},
-		{`{"audit_log_max_bytes":4096}`, 4096},
-	} {
-		userConfigPath := filepath.Join(root, "user", ".jevguard.json")
-		writeConfig(t, userConfigPath, tc.userConfig)
-		cfg := LoadConfigWithPathsAndRoots([]string{workspace}, []string{workspace}, userConfigPath, registry)
-		if cfg.ProjectConfig == nil || !cfg.ProjectConfig.Trusted || !containsConfigValue(cfg.SensitiveFiles, ".project-secret") {
-			t.Fatalf("trusted project config not applied: %+v", cfg.ProjectConfig)
-		}
-		if cfg.AuditLogMaxBytes != tc.want {
-			t.Errorf("user config %s: AuditLogMaxBytes = %d, want %d", tc.userConfig, cfg.AuditLogMaxBytes, tc.want)
-		}
-		if !containsConfigValue(cfg.ProjectConfig.IgnoredKeys, "audit_log_max_bytes") {
-			t.Errorf("project audit_log_max_bytes not reported as ignored: %v", cfg.ProjectConfig.IgnoredKeys)
-		}
+			for _, tc := range []struct {
+				userConfig string
+				want       int64
+			}{
+				{`{"audit_log_path":"audit.jsonl"}`, 26214400},
+				{`{"audit_log_path":"audit.jsonl","audit_log_max_bytes":4096}`, 4096},
+			} {
+				userConfigPath := filepath.Join(root, "user", ".jevguard.json")
+				writeConfig(t, userConfigPath, tc.userConfig)
+				cfg := LoadConfigWithPathsAndRoots([]string{workspace}, []string{workspace}, userConfigPath, registry)
+				if cfg.ProjectConfig == nil || !cfg.ProjectConfig.Trusted || !containsConfigValue(cfg.SensitiveFiles, ".project-secret") {
+					t.Fatalf("trusted project config not applied: %+v", cfg.ProjectConfig)
+				}
+				if cfg.AuditLogMaxBytes != tc.want || cfg.AuditLogPath == "" || cfg.AuditLogOffReason != "" {
+					t.Errorf("user config %s: AuditLogMaxBytes = %d, path %q (%q); want %d and the log on", tc.userConfig, cfg.AuditLogMaxBytes, cfg.AuditLogPath, cfg.AuditLogOffReason, tc.want)
+				}
+				if !containsConfigValue(cfg.ProjectConfig.IgnoredKeys, "audit_log_max_bytes") {
+					t.Errorf("project audit_log_max_bytes not reported as ignored: %v", cfg.ProjectConfig.IgnoredKeys)
+				}
+			}
+		})
 	}
 }
 

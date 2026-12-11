@@ -38,10 +38,12 @@ type Config struct {
 	TimeoutMs      int           `json:"timeout_ms,omitempty"`
 	// AuditLogPath is empty or absolute once config has loaded; the audit writer uses it as is.
 	AuditLogPath string `json:"audit_log_path,omitempty"`
-	// AuditLogOffReason says why a configured audit_log_path was turned off at load.
+	// AuditLogOffReason says why audit logging was turned off at load:
+	// AuditLogOffByMaxBytes when the user chose it, otherwise a failure.
 	AuditLogOffReason string `json:"-"`
-	// AuditLogMaxBytes is the size at which the audit log is rotated; 0 means never.
-	// User config only.
+	// AuditLogMaxBytes is the size at which the audit log is rotated; a
+	// negative value means never. 0 turns audit logging off at load, leaving
+	// AuditLogPath empty. User config only.
 	AuditLogMaxBytes int64 `json:"-"`
 	// AuditLogMaxBytesRaw keeps a wrong JSON type from invalidating the whole file.
 	AuditLogMaxBytesRaw         json.RawMessage `json:"audit_log_max_bytes,omitempty"`
@@ -1213,23 +1215,33 @@ func applySessionConfig(cfg *Config, fileCfg *Config) {
 	}
 }
 
-// applyAuditLogMaxBytes applies the user config's audit_log_max_bytes: 0 turns
-// rotation off and a positive value is the limit in bytes. Anything else is a
-// user config error that keeps the default limit, so a typo never turns
-// trimming off.
+// AuditLogOffByMaxBytes is the AuditLogOffReason when the user config sets
+// audit_log_max_bytes to 0, which turns audit logging off by choice.
+const AuditLogOffByMaxBytes = "user config sets audit_log_max_bytes to 0"
+
+// applyAuditLogMaxBytes applies the user config's audit_log_max_bytes: a
+// positive value is the limit in bytes, a negative value lifts the limit so
+// the log is never rotated, and 0 turns audit logging off, whatever
+// audit_log_path says. Anything but a whole number is a user config error that
+// keeps the default limit, so a typo never lifts the limit or turns the log
+// off. Call it after audit_log_path is applied.
 func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || string(raw) == "null" {
 		return
 	}
 	var limit int64
-	if err := json.Unmarshal(raw, &limit); err != nil || limit < 0 {
+	if err := json.Unmarshal(raw, &limit); err != nil {
 		cfg.Sources["audit_log_max_bytes"] = "safe fallback after invalid user config"
-		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config audit_log_max_bytes ignored: expected 0 (no limit) or a positive whole number of bytes, using the default %d", auditlog.DefaultMaxBytes))
+		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config audit_log_max_bytes ignored: expected a whole number of bytes (positive: the limit, negative: no limit, 0: no audit log), using the default %d", auditlog.DefaultMaxBytes))
 		return
 	}
 	cfg.AuditLogMaxBytes = limit
 	cfg.Sources["audit_log_max_bytes"] = "user config"
+	if limit == 0 {
+		cfg.AuditLogPath = ""
+		cfg.AuditLogOffReason = AuditLogOffByMaxBytes
+	}
 }
 
 // anchorAuditLogPath makes the user config's audit_log_path absolute by anchoring a relative

@@ -4,6 +4,7 @@ package auditlog_test
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,14 +62,17 @@ func TestAppendRotatesAtLimit(t *testing.T) {
 	}
 }
 
-func TestAppendWithoutLimitNeverRotates(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	appendAll(t, path, 0, "line1", "line2", "line3", "line4")
-	if got := readLines(t, path); len(got) != 4 {
-		t.Fatalf("log = %q, want all four lines", got)
-	}
-	if _, err := os.Lstat(path + ".1"); !os.IsNotExist(err) {
-		t.Fatalf(".1 exists with no limit (err %v)", err)
+// A negative limit is the user config's "no limit": the log is never rotated.
+func TestAppendWithNegativeLimitNeverRotates(t *testing.T) {
+	for _, limit := range []int64{-1, math.MinInt64} {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		appendAll(t, path, limit, "line1", "line2", "line3", "line4")
+		if got := readLines(t, path); len(got) != 4 {
+			t.Fatalf("limit %d: log = %q, want all four lines", limit, got)
+		}
+		if _, err := os.Lstat(path + ".1"); !os.IsNotExist(err) {
+			t.Fatalf("limit %d: .1 exists with no limit (err %v)", limit, err)
+		}
 	}
 }
 

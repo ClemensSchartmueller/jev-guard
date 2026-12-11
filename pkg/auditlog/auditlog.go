@@ -53,6 +53,8 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 //
 // When maxBytes is positive and the open log is already maxBytes or larger,
 // Append first rotates it (see rotate) and writes the entry to the fresh log.
+// A negative maxBytes (the user config's "no limit") never rotates; so does 0,
+// although config never passes it, since 0 turns audit logging off at load.
 // If rotation fails, the entry is still written to the log that was open, and
 // Append returns a *RotateError: the entry is safe, only the trim was missed,
 // and the next append tries again. Any other error means the entry was not

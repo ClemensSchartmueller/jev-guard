@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -635,14 +637,34 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 	}
 }
 
+// A negative limit means no limit: doctor says the log is never rotated.
 func TestDoctorAuditLogShowsNoLimit(t *testing.T) {
+	for _, limit := range []int64{-1, math.MinInt64} {
+		cfg := doctorConfig(t)
+		cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+		cfg.AuditLogMaxBytes = limit
+		cfg.Sources["audit_log_max_bytes"] = "user config"
+		out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+		want := fmt.Sprintf("[OK]   Audit log size: 0 B (not created yet), no limit (user config sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", limit)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("limit %d: expected %q, exit %d:\n%s", limit, want, code, out)
+		}
+	}
+}
+
+// audit_log_max_bytes 0 turns the log off by the user's choice: doctor says
+// so without failing, and reports no size.
+func TestDoctorAuditLogOffByMaxBytesIsOK(t *testing.T) {
 	cfg := doctorConfig(t)
-	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
 	cfg.AuditLogMaxBytes = 0
+	cfg.AuditLogOffReason = config.AuditLogOffByMaxBytes
 	cfg.Sources["audit_log_max_bytes"] = "user config"
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 0 B (not created yet), no limit (user config sets audit_log_max_bytes to 0)") {
-		t.Fatalf("expected no limit, exit %d:\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log: off (user config sets audit_log_max_bytes to 0)\n") {
+		t.Fatalf("expected the audit log reported off by choice, exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "Audit log size") {
+		t.Fatalf("no size line expected when the log is off:\n%s", out)
 	}
 }
 

@@ -173,7 +173,10 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 6. Audit log target and directory.
-	if cfg.AuditLogPath == "" && cfg.AuditLogOffReason != "" {
+	if cfg.AuditLogPath == "" && cfg.AuditLogOffReason == config.AuditLogOffByMaxBytes {
+		// The user turned the log off; that is a choice, not a fault.
+		report(doctorOK, "Audit log: off (%s)", cfg.AuditLogOffReason)
+	} else if cfg.AuditLogPath == "" && cfg.AuditLogOffReason != "" {
 		report(doctorFail, "Audit log: off; %s", cfg.AuditLogOffReason)
 	} else if cfg.AuditLogPath == "" {
 		report(doctorOK, "Audit log: not configured")
@@ -511,7 +514,7 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 	}
 	source := effectiveValue(cfg.Sources["audit_log_max_bytes"], "built-in default")
 	if cfg.AuditLogMaxBytes <= 0 {
-		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to 0); the log keeps every entry and grows without bound", size, source)
+		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
 		return
 	}
 	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
