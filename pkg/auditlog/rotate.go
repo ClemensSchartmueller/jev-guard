@@ -105,20 +105,6 @@ func lockRotation(lockPath string) (unlock func(), err error) {
 	}, nil
 }
 
-// CheckRotationLock opens the rotation lock of the log at path the way
-// rotation does, without creating it, so doctor's verdict matches what
-// rotation will find. A missing lock file is fine: rotation creates it.
-func CheckRotationLock(path string) error {
-	f, err := openLockFile(LockPath(path), false)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return f.Close()
-}
-
 // RotationSupported reports whether this platform has the cross-process lock
 // rotation needs. Without it the log is never rotated, whatever the limit.
 const RotationSupported = rotationSupported

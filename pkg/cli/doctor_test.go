@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -20,10 +19,7 @@ import (
 
 func doctorRun(t *testing.T, r *Runner, cfg *config.Config, cwd, home string, offline bool) (string, int) {
 	t.Helper()
-	var out bytes.Buffer
-	r.Stdout = &out
-	code := r.runDoctor(cfg, cwd, home, offline)
-	return out.String(), code
+	return doctorRunReadOnly(t, r, cfg, cwd, home, offline)
 }
 
 func doctorConfig(t *testing.T) *config.Config {
@@ -407,8 +403,8 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 	}
 }
 
-// doctor opens the audit log with the gate's no-follow opener, so a symlinked
-// log fails and its target is left alone.
+// doctor refuses a symlinked log as the gate's no-follow opener does, and
+// leaves its target alone.
 func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
@@ -430,9 +426,9 @@ func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
 	}
 }
 
-// doctor clamps an existing audit log to 0600 as the gate does, and leaves
-// the directory's permissions alone.
-func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
+// doctor never changes permissions: an existing audit log wider than 0600
+// is reported, with what the next audit write does, and left as it is.
+func TestDoctorAuditTargetReportsLoosePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -450,12 +446,39 @@ func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log:") {
-		t.Fatalf("writable audit target should pass, exit %d:\n%s", code, out)
+	want := "[WARN] Audit log: " + path + " has mode 0664; the next audit write restricts it to 0600"
+	if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "[OK]   Audit log: directory for") {
+		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 	}
-	for p, want := range map[string]os.FileMode{path: 0600, dir: 0755} {
+	for p, want := range map[string]os.FileMode{path: 0664, dir: 0755} {
 		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
 			t.Fatalf("%s mode = %v (err %v), want %#o", p, info.Mode().Perm(), err, want)
+		}
+	}
+}
+
+// The rotated file and the lock are inspected only with a limit, and loose
+// permissions there are reported, not fixed.
+func TestDoctorAuditLogReportsLooseRotationSiblings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	for _, p := range []string{path + ".1", path + ".lock"} {
+		if err := os.WriteFile(p, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	for _, p := range []string{path + ".1", path + ".lock"} {
+		want := "[WARN] Audit log: " + p + " has mode 0644; the next rotation restricts it to 0600"
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 		}
 	}
 }
@@ -679,8 +702,9 @@ func TestDoctorAuditLogNoLimitIgnoresRotationSiblings(t *testing.T) {
 	}
 }
 
-// doctor probes the rotation lock with rotation's own open: a missing lock is
-// fine and is not created, and a link there fails without being followed.
+// doctor checks the rotation lock as rotation's open would, without opening
+// it: a missing lock is fine and is not created, and a link there fails
+// without being followed.
 func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.jsonl")

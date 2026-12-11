@@ -141,13 +141,6 @@ func (e *RotateError) Error() string {
 
 func (e *RotateError) Unwrap() error { return e.Err }
 
-// OpenExisting opens an existing audit log at path for appending without
-// creating it or its directory. A missing log is reported as fs.ErrNotExist.
-func OpenExisting(path string) (*os.File, error) {
-	f, _, err := open(path, false)
-	return f, err
-}
-
 // open opens path for appending after checking it is a regular file with one
 // link, and returns the file with the Stat it made of the open handle.
 func open(path string, create bool) (*os.File, os.FileInfo, error) {
