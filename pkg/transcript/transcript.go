@@ -110,7 +110,15 @@ func pathsEqual(a, b string) bool {
 }
 
 func scanBackwards(r io.ReaderAt, size int64) (string, error) {
-	var carry []byte // start of a line whose beginning has not been read yet
+	if size <= 0 {
+		return "", ErrNoUserInput
+	}
+	bufSize := int64(chunkSize)
+	if size < bufSize {
+		bufSize = size
+	}
+	readBuf := make([]byte, bufSize)
+	var carry lineCarry
 	pos := size
 	var scanned int64
 	for pos > 0 && scanned < maxScanBytes {
@@ -121,36 +129,76 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 		if rest := maxScanBytes - scanned; n > rest {
 			n = rest
 		}
-		buf := make([]byte, n+int64(len(carry)))
-		if _, err := r.ReadAt(buf[:n], pos-n); err != nil && err != io.EOF {
+		chunk := readBuf[:n]
+		read, err := r.ReadAt(chunk, pos-n)
+		if err != nil && err != io.EOF {
 			return "", fmt.Errorf("read transcript: %w", err)
 		}
-		copy(buf[n:], carry)
+		if int64(read) != n {
+			// The file shrank after stat; the buffer tail would hold stale bytes.
+			// Wrap ErrUnusableUserInput so the gate clears any cached session intent.
+			return "", fmt.Errorf("read transcript: short read: %w: %w", io.ErrUnexpectedEOF, ErrUnusableUserInput)
+		}
 		pos -= n
 		scanned += n
 
-		lines := bytes.Split(buf, []byte{'\n'})
-		start := 0
-		carry = nil
-		if pos > 0 {
-			// The first element may be an incomplete line. Keep it for the next
-			// chunk unless the scan limit is reached, in which case drop it.
-			start = 1
-			if scanned < maxScanBytes {
-				carry = lines[0]
+		end := len(chunk)
+		for {
+			nl := bytes.LastIndexByte(chunk[:end], '\n')
+			if nl < 0 {
+				break
 			}
+			if text, found, err := inspectLine(carry.assemble(chunk[nl+1 : end])); err != nil || found {
+				return text, err
+			}
+			end = nl
 		}
-		for i := len(lines) - 1; i >= start; i-- {
-			text, found, err := inspectLine(lines[i])
-			if err != nil {
-				return "", err
+
+		// chunk[:end] has no '\n' and is the start of the line ending with carry.
+		if pos == 0 {
+			if text, found, err := inspectLine(carry.assemble(chunk[:end])); err != nil || found {
+				return text, err
 			}
-			if found {
-				return text, nil
-			}
+		} else if scanned < maxScanBytes {
+			carry.push(chunk[:end])
+		} else {
+			carry.reset()
 		}
 	}
 	return "", ErrNoUserInput
+}
+
+type lineCarry struct {
+	parts [][]byte // suffix segments of an unfinished line, stored right-to-left
+	size  int
+}
+
+func (c *lineCarry) push(prefix []byte) {
+	if len(prefix) == 0 {
+		return
+	}
+	c.parts = append(c.parts, bytes.Clone(prefix))
+	c.size += len(prefix)
+}
+
+func (c *lineCarry) reset() {
+	c.parts = nil
+	c.size = 0
+}
+
+// assemble joins prefix with any carried suffix segments and resets c.
+// When nothing is carried, prefix is returned directly without allocating.
+func (c *lineCarry) assemble(prefix []byte) []byte {
+	if c.size == 0 {
+		return prefix
+	}
+	line := make([]byte, len(prefix)+c.size)
+	off := copy(line, prefix)
+	for i := len(c.parts) - 1; i >= 0; i-- {
+		off += copy(line[off:], c.parts[i])
+	}
+	c.reset()
+	return line
 }
 
 // inspectLine reports whether line is the latest explicit user record. found is
