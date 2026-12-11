@@ -7,7 +7,7 @@ Stitch Loop runs standing **loops** (objective + autonomy level) against this re
 1. `stitch --version`; if missing, `npm install -g @google/stitch` (Node 20+).
 2. `stitch enable loop`.
 3. `stitch agent-skills add --target claude` installs the Stitch skill into `.claude/skills/stitch/` (git-ignored; reinstall to update). Its `references/priorities-and-insights.md` and `references/chat.md` are the source of truth for the commands below.
-4. Auth: `stitch status --json` must show `"authenticated": true`. Interactive: `stitch login` (opens a browser; ask the maintainer first). Headless or scheduled: `STITCH_API_KEY` in the environment, or `stitch login --api-key` (stored in `~/.stitch.json`, never in the repo).
+4. Auth: `stitch status --json` must show `"authenticated": true`. Interactive: `stitch login` (opens a browser; ask the maintainer first). Headless or scheduled: `STITCH_API_KEY` in the environment, or `stitch login --api-key "$STITCH_API_KEY"` to persist it in `~/.stitch.json` (never in the repo).
 5. Bind the workspace: `stitch config set workspace <workspace-id>`. This writes `./.stitch.json`, which is git-ignored; the workspace id is in the maintainer's private notes.
 
 ## Triage run
@@ -15,11 +15,11 @@ Stitch Loop runs standing **loops** (objective + autonomy level) against this re
 Always pass `--json`, which keeps the CLI out of its interactive TUI. Field masks (`--fields`) reject unknown fields with `VALIDATION_ERROR`, so fetch whole records and project with `jq`.
 
 1. **Loops**: `stitch find loops --json`. Note each loop's `id`, `title`, `autonomyLevel`, and `isBlocked`.
-2. **Insights**: `stitch find insights --json`, then
-   `jq -r '.data.items[] | [.priority,.altitude,.state,(.read//false),(.goals[0]|split("/")|last),.id,.title] | @tsv' | sort`.
-   `goals[0]` is the owning loop id; `read: false` marks insights nobody has opened yet. Fetch one in full with `stitch get insight <id> --json`.
+2. **Insights**:
+   `stitch find insights --json | jq -r '.data.items[] | [.priority,.altitude,.state,(.read//false),((.goals//[])[0]//""|split("/")|last),.id,.title] | @tsv' | sort`.
+   `goals[0]` is the owning loop id (empty column if the insight has no goal); `read: false` marks insights nobody has opened yet. Fetch one in full with `stitch get insight <id> --json`.
 3. **Solutions**: `stitch find solutions --json`. `insights[]` links each to its insight, `spec.summary` is the proposal, `comparisonData.axes` grades value / scope / risk, `solutionSetInfo.recommendedRank` is Stitch's pick, and `taskCreated: true` means Stitch opened a branch or PR for it. Full spec: `stitch get solution <id> --json`.
-4. **Cross-check** every P0/P1 insight and every `taskCreated` solution against the repo before reporting: open issues and PRs (`gh issue list`, `gh pr list`, including `stitch/*` heads), commits on `main` and active branches, and the maintainer's private security notes. Mark each as new, already tracked (name the issue/PR/commit), or already fixed.
+4. **Cross-check** every P0/P1 insight and every `taskCreated` solution against the repo before reporting: all open issues and PRs (`gh issue list --limit 1000`, `gh pr list --limit 1000`, including `stitch/*` heads; the default limit is 30), commits on `main` and active branches, and the maintainer's private security notes. Mark each as new, already tracked (name the issue/PR/commit), or already fixed.
 5. **Classify**:
    - **Urgent**: any P0; any P1 from the security loop; any blocked loop.
    - **Major**: other P1s; `taskCreated` solutions whose PR is open and unreviewed.
