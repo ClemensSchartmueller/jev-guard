@@ -609,3 +609,61 @@ func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
 		})
 	}
 }
+
+// doctor shows the audit log limit in effect, where it comes from, and how
+// large the log and its rotated file are.
+func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 1536)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 25 MiB limit (built-in default)") {
+		t.Fatalf("expected the default limit and size, exit %d:\n%s", code, out)
+	}
+
+	if err := os.WriteFile(path+".1", []byte(strings.Repeat("x", 2048)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuditLogMaxBytes = 2048
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 2 KiB limit (user config), plus 2 KiB in "+path+".1") {
+		t.Fatalf("expected the user limit and the rotated size, exit %d:\n%s", code, out)
+	}
+}
+
+func TestDoctorAuditLogShowsNoLimit(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg.AuditLogMaxBytes = 0
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 0 B (not created yet), no limit (user config sets audit_log_max_bytes to 0)") {
+		t.Fatalf("expected no limit, exit %d:\n%s", code, out)
+	}
+}
+
+// A link at the rotated path is reported, and not followed.
+func TestDoctorAuditLogRotatedSymlinkFails(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.Symlink(victim, path+".1"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotated file "+path+".1 is unusable") || !strings.Contains(out, "symbolic link") {
+		t.Fatalf("symlinked rotated file should fail, exit %d:\n%s", code, out)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "original\n" {
+		t.Fatalf("symlink target changed: %q, %v", data, err)
+	}
+}

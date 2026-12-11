@@ -39,12 +39,17 @@ type Config struct {
 	// AuditLogPath is empty or absolute once config has loaded; the audit writer uses it as is.
 	AuditLogPath string `json:"audit_log_path,omitempty"`
 	// AuditLogOffReason says why a configured audit_log_path was turned off at load.
-	AuditLogOffReason           string `json:"-"`
-	FastpathEnabled             *bool  `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
-	ContextAwarenessEnabled     *bool  `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
-	IntentTTLMinutes            *int   `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
-	TaintMode                   string `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
-	AntigravityTranscriptIntent *bool  `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
+	AuditLogOffReason string `json:"-"`
+	// AuditLogMaxBytes is the size at which the audit log is rotated; 0 means never.
+	// User config only.
+	AuditLogMaxBytes int64 `json:"-"`
+	// AuditLogMaxBytesRaw keeps a wrong JSON type from invalidating the whole file.
+	AuditLogMaxBytesRaw         json.RawMessage `json:"audit_log_max_bytes,omitempty"`
+	FastpathEnabled             *bool           `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
+	ContextAwarenessEnabled     *bool           `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
+	IntentTTLMinutes            *int            `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
+	TaintMode                   string          `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
+	AntigravityTranscriptIntent *bool           `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
 	// AntigravityTranscriptIntentRaw keeps a wrong JSON type from invalidating the whole file, which is what a *bool would do.
 	AntigravityTranscriptIntentRaw json.RawMessage `json:"antigravity_transcript_intent,omitempty"`
 	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
@@ -95,12 +100,14 @@ func DefaultConfig() *Config {
 		IntentTTLMinutes:            &intentTTL,
 		AntigravityTranscriptIntent: &transcriptIntent,
 		TaintMode:                   TaintModeAudit,
+		AuditLogMaxBytes:            auditlog.DefaultMaxBytes,
 		SensitiveFiles:              DefaultSensitiveFiles(),
 		TrustedCommands:             DefaultTrustedCommands(),
 		Sources: map[string]string{
 			"mode": "built-in default", "base_url": "built-in default", "api_key": "environment or user config",
 			"model": "built-in default", "timeout_ms": "built-in default", "audit_log_path": "built-in default",
-			"fastpath_enabled": "built-in default", "context_awareness_enabled": "built-in default",
+			"audit_log_max_bytes": "built-in default",
+			"fastpath_enabled":    "built-in default", "context_awareness_enabled": "built-in default",
 			"intent_ttl_minutes": "built-in default", "taint_mode": "built-in default", "antigravity_transcript_intent": "built-in default",
 			"sensitive_files": "built-in defaults", "trusted_commands": "built-in defaults",
 			"mcp": "built-in default",
@@ -1146,6 +1153,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.AuditLogPath, cfg.AuditLogOffReason = anchorAuditLogPath(fileCfg.AuditLogPath, configDir)
 		cfg.Sources["audit_log_path"] = "user config"
 	}
+	applyAuditLogMaxBytes(cfg, fileCfg.AuditLogMaxBytesRaw)
 	if fileCfg.FastpathEnabled != nil {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
@@ -1203,6 +1211,25 @@ func applySessionConfig(cfg *Config, fileCfg *Config) {
 			cfg.Diagnostics = append(cfg.Diagnostics, "user config taint_mode ignored: expected off, audit or enforce, using enforce")
 		}
 	}
+}
+
+// applyAuditLogMaxBytes applies the user config's audit_log_max_bytes: 0 turns
+// rotation off and a positive value is the limit in bytes. Anything else is a
+// user config error that keeps the default limit, so a typo never turns
+// trimming off.
+func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return
+	}
+	var limit int64
+	if err := json.Unmarshal(raw, &limit); err != nil || limit < 0 {
+		cfg.Sources["audit_log_max_bytes"] = "safe fallback after invalid user config"
+		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config audit_log_max_bytes ignored: expected 0 (no limit) or a positive whole number of bytes, using the default %d", auditlog.DefaultMaxBytes))
+		return
+	}
+	cfg.AuditLogMaxBytes = limit
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 }
 
 // anchorAuditLogPath makes the user config's audit_log_path absolute by anchoring a relative
@@ -1508,7 +1535,11 @@ func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.Eva
 	if err != nil {
 		return fmt.Errorf("failed to marshal audit entry: %w", err)
 	}
-	if err := auditlog.Append(c.AuditLogPath, data); err != nil {
+	if err := auditlog.Append(c.AuditLogPath, data, c.AuditLogMaxBytes); err != nil {
+		var rotateErr *auditlog.RotateError
+		if errors.As(err, &rotateErr) {
+			return err // the entry was written; only rotation failed
+		}
 		return fmt.Errorf("failed to write audit log file %s: %w", c.AuditLogPath, err)
 	}
 	return nil

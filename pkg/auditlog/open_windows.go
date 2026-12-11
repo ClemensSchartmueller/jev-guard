@@ -52,6 +52,8 @@ func requireDiskFile(path string, h syscall.Handle) error {
 		return fmt.Errorf("audit log %s is a reparse point (all reparse points are refused, including non-link types such as cloud or deduplicated files)", path)
 	case info.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0:
 		return fmt.Errorf("audit log %s is not a regular file", path)
+	case info.NumberOfLinks == 0:
+		return fmt.Errorf("audit log %s %w", path, errRemoved)
 	case info.NumberOfLinks != 1:
 		return fmt.Errorf("audit log %s must have exactly one hard link", path)
 	}

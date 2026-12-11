@@ -31,11 +31,21 @@ func runGateAudited(t *testing.T, logPath string) string {
 // log at logPath, and returns stderr.
 func runGateLogged(t *testing.T, logPath, mode string, payload map[string]interface{}) string {
 	t.Helper()
+	_, stderr := runGateConfigured(t, func(cfg *config.Config) {
+		cfg.AuditLogPath = logPath
+		cfg.Mode = mode
+	}, payload)
+	return stderr
+}
+
+// runGateConfigured runs payload through the hook entry point with the
+// default config changed by configure, and returns the reply and stderr.
+func runGateConfigured(t *testing.T, configure func(*config.Config), payload map[string]interface{}) (stdout, stderr string) {
+	t.Helper()
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
-		cfg.AuditLogPath = logPath
-		cfg.Mode = mode
+		configure(cfg)
 		return cfg
 	}
 	t.Cleanup(func() { gateLoadConfig = origLoad })
@@ -43,9 +53,9 @@ func runGateLogged(t *testing.T, logPath, mode string, payload map[string]interf
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, &stderr})
-	return stderr.String()
+	var out, errOut bytes.Buffer
+	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(raw), &out, &errOut})
+	return out.String(), errOut.String()
 }
 
 // gateAuditEntry runs payload through the hook in mode and returns its one audit entry.
@@ -265,5 +275,36 @@ func TestGateAuditModeEntryRecordsOriginalDecision(t *testing.T) {
 				t.Errorf("mode = %v, want audit", entry["mode"])
 			}
 		})
+	}
+}
+
+// A rotation that fails (here a directory sits at <log>.1) changes neither the
+// hook reply nor whether the entry is written: the entry goes to the current
+// log and stderr says only that the log was not rotated.
+func TestGateAuditLogFailedRotationKeepsReplyAndEntry(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	payload := claudePayload(t.TempDir(), sensitiveCommand)
+	baseline, _ := runGateConfigured(t, func(cfg *config.Config) {
+		cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	}, payload)
+
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(logPath, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(logPath+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	reply, stderr := runGateConfigured(t, func(cfg *config.Config) {
+		cfg.AuditLogPath = logPath
+		cfg.AuditLogMaxBytes = 1
+	}, payload)
+
+	if reply != baseline {
+		t.Errorf("reply changed by a failed rotation:\n got %s\nwant %s", reply, baseline)
+	}
+	requireAuditEntries(t, logPath, 2)
+	if !strings.Contains(stderr, "not rotated") || strings.Contains(stderr, "failed to write") {
+		t.Errorf("stderr = %q, want a rotation warning that does not claim the entry was lost", stderr)
 	}
 }

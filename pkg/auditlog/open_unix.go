@@ -22,6 +22,9 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 // prepareFile checks the opened file's link count before changing its mode.
 func prepareFile(f *os.File, info os.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
+	if ok && st.Nlink == 0 {
+		return fmt.Errorf("audit log %s %w", f.Name(), errRemoved)
+	}
 	if !ok || st.Nlink != 1 {
 		return fmt.Errorf("audit log %s must have exactly one hard link", f.Name())
 	}

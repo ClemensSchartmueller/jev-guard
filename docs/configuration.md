@@ -52,6 +52,7 @@ The TypeSafe client connects directly: proxy environment variables (`HTTP_PROXY`
   "intent_ttl_minutes": 30,
   "antigravity_transcript_intent": false,
   "audit_log_path": ".jevguard.log",
+  "audit_log_max_bytes": 26214400,
   "sensitive_files": [
     ".env",
     "*.pem",
@@ -89,6 +90,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Intent TTL** | `intent_ttl_minutes` | — | `30` | Backstop lifetime of a stored prompt intent in minutes (1–1440); the Claude Code or Codex `Stop` hook normally ends it sooner. Does not apply to Antigravity transcript intent. User config only |
 | **Antigravity transcript intent** | `antigravity_transcript_intent` | — | `false` | Opt-in. Read Antigravity prompt intent from the conversation transcript at `PreToolUse`, and run the transcript guard for every agent. An agent with shell access can still forge a transcript, so turning this on trusts your agents not to. See [Intent per agent](security-model.md#intent-per-agent). Codex and Claude Code intent do not depend on it. User config only |
 | **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. User config only. A relative path is anchored to the user config directory (`~/.jevguard`) when the config loads, never to a workspace or working directory. If that directory is not an absolute path, audit logging is off and `jev-guard doctor` says why |
+| **Audit log size limit** | `audit_log_max_bytes` | — | `26214400` (25 MiB) | Size in bytes at which the audit log is rotated to `<log>.1`, replacing the older rotated file, so the log is a rolling window of recent entries (see [Size limit and rotation](#size-limit-and-rotation)). `0` keeps every entry and never rotates. User config only; a negative or non-integer value is a config error and the default applies |
 | **Sensitive files** | `sensitive_files` | — | *(built-in defaults)* | User config adds patterns; a trusted project config can only add more |
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
 | **MCP policy** | `mcp` | — | *(every MCP call is evaluated)* | Per-server and per-tool rules for MCP calls (see [MCP policy](#mcp-policy)). User config only |
@@ -306,11 +308,29 @@ Entries for MCP calls whose server and tool identity is verified also have `"mcp
 
 When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents this as the versioned id that answered, for example a specific Jev version behind `jev-latest`, so comparing entries shows when the version behind a floating alias changed. jev-guard records the reported value as is and does not verify it; pin a version (see [Model pinning](#model-pinning)) to fix which version is requested. Fast-path and fail-safe entries have no `model`.
 
+### Size limit and rotation
+
+The audit log is bounded by size. When a write finds the log at or over `audit_log_max_bytes` (25 MiB unless you set it), the log is renamed to `<log>.1` and a fresh log is started. An older `<log>.1` is replaced. There is one rotated file, no compression and no age-based trimming.
+
+**With a limit, the log is a rolling window, not a complete record.** The log and `<log>.1` together hold roughly the most recent 25 to 50 MiB of entries, and a burst of tool calls can push older entries out. If you need every entry, for example as evidence, set `"audit_log_max_bytes": 0`: the log is then never rotated and grows without bound, so trim or archive it yourself.
+
+The limit is read from the user config only. A project config cannot change or turn off the trimming of your log, just as it cannot set `audit_log_path`; the key is ignored there.
+
+Rotation keeps whole entries and never rewrites a file in place:
+
+- Several hook processes can write at once. A rotation is serialised by a lock on the sibling file `<log>.lock` (`flock` on Linux and macOS, `LockFileEx` on Windows). A process that finds the lock held skips rotation rather than waiting, and the process holding it checks the size again before renaming, so a log is never rotated twice. A process that opened the log just before a rotation may still write its entry into `<log>.1`.
+- If rotation fails, for example because another program holds the log open on Windows without sharing delete access, the entry is still written to the current log, the hook's decision is unchanged, and the hook prints a warning. The next write tries again.
+- `<log>.1` and `<log>.lock` get the same protections as the log: mode `0600` and never followed if they are a link. If anything but a regular file sits at `<log>.1` (a symbolic link, a junction, a directory) or at `<log>.lock`, rotation is refused and `jev-guard doctor` reports it as `[FAIL]`. `<log>.lock` is empty and stays in place.
+
+`jev-guard doctor` shows the limit in effect, where it comes from (built-in default or user config), and the current size of the log and of `<log>.1`.
+
 ## Recommended `.gitignore` entries
 
 Keep local audit logs out of your repository:
 
 ```gitignore
 .jevguard.log
+.jevguard.log.*
 *.jevguard.log
+*.jevguard.log.*
 ```

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
@@ -242,7 +243,11 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 		}
 	}
 	details := config.AuditDetails{Model: model, Duration: time.Since(start)}
-	if auditErr := cfg.LogAuditWith(call, result, details); auditErr != nil {
+	var rotateErr *auditlog.RotateError
+	if auditErr := cfg.LogAuditWith(call, result, details); errors.As(auditErr, &rotateErr) {
+		// The entry was written; a later call retries the rotation.
+		fmt.Fprintf(stderr, "Warning: %v\n", auditErr)
+	} else if auditErr != nil {
 		fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
 	}
 	return formatHookReply(call, *result)

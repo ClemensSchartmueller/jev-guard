@@ -195,6 +195,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 			report(doctorOK, "Audit log: directory for %s is writable", cfg.AuditLogPath)
 		}
 	}
+	if cfg.AuditLogPath != "" {
+		reportAuditLogRotation(cfg, report)
+	}
 
 	// 7. Hooks.
 	for _, agent := range doctorAgents {
@@ -483,6 +486,55 @@ func checkAuditTargetWritable(path string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// reportAuditLogRotation reports the audit log's size limit, where the limit
+// comes from, and the current size, and fails when the rotated file or the
+// rotation lock is something rotation refuses to touch, such as a link.
+func reportAuditLogRotation(cfg *config.Config, report func(level, format string, a ...interface{})) {
+	path := cfg.AuditLogPath
+	rotated := auditlog.RotatedPath(path)
+	for _, sibling := range []struct{ name, path string }{
+		{"rotated file", rotated},
+		{"rotation lock", auditlog.LockPath(path)},
+	} {
+		if err := checkAuditTargetWritable(sibling.path); err != nil {
+			report(doctorFail, "Audit log: %s %s is unusable, so the log is never rotated: %v", sibling.name, sibling.path, err)
+		}
+	}
+
+	size := "size unknown"
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		size = formatBytes(info.Size())
+	} else if errors.Is(err, fs.ErrNotExist) {
+		size = "0 B (not created yet)"
+	}
+	source := effectiveValue(cfg.Sources["audit_log_max_bytes"], "built-in default")
+	if cfg.AuditLogMaxBytes <= 0 {
+		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to 0); the log keeps every entry and grows without bound", size, source)
+		return
+	}
+	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
+	if info, err := os.Lstat(rotated); err == nil && info.Mode().IsRegular() {
+		line += fmt.Sprintf(", plus %s in %s", formatBytes(info.Size()), rotated)
+	}
+	report(doctorOK, "%s; at the limit the log moves to %s, replacing the older entries there", line, rotated)
+}
+
+// formatBytes renders n in binary units with at most one decimal: 512 B, 1.5 KiB, 25 MiB.
+func formatBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, suffix := float64(n)/unit, "KiB"
+	for _, next := range []string{"MiB", "GiB", "TiB"} {
+		if value < unit {
+			break
+		}
+		value, suffix = value/unit, next
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0") + " " + suffix
 }
 
 // nearestExistingDir returns dir or its closest ancestor that exists.
