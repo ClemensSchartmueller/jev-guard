@@ -70,6 +70,11 @@ func newMarkerPath(sessionID, kind string) string {
 	if dir == "" {
 		return ""
 	}
+	return markerPathIn(dir, kind)
+}
+
+// markerPathIn returns a fresh, unique marker path in a session directory.
+func markerPathIn(dir, kind string) string {
 	id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatUint(markerSeq.Add(1), 36)
 	return filepath.Join(dir, kind+"."+id)
 }

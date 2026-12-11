@@ -56,7 +56,12 @@ func sessionLockPath(sessionID string) string {
 // holding the lock, that the path still names the locked file, and retries on
 // a fresh file otherwise. Two processes therefore never hold locks on
 // different files at the same path at the same time.
+//
+// It first moves the session's flat files from older releases into its
+// directory (legacy_migrate.go). A failure there is not returned: a clear must
+// still run, and LoadSession reports it, so the gate fails closed.
 func withSessionLock(sessionID string, fn func() error) error {
+	_ = migrateLegacySessions(SafeSessionDirName(sessionID))
 	return withLockFile(sessionLockPath(sessionID), fn)
 }
 

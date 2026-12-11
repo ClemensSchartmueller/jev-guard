@@ -49,7 +49,10 @@ import (
 //     opening the directory, before each chunk, and before each lstat.
 //   - Visiting sessions charges one unit of a sweepMaxOps budget before each
 //     filesystem call (open, lock, stat, read, remove) and checks the shared
-//     sweepBudget deadline at the same point. Closing or unlocking a file the
+//     sweepBudget deadline at the same point. A session directory is
+//     inspected (at most sweepMaxDirNames names) only when the visit reaches
+//     it, charged the same way; a run that cannot finish inspecting one stops
+//     in front of it. Closing or unlocking a file the
 //     sweep holds is never skipped and is not charged. At most
 //     sweepMaxSessions sessions and sweepMaxMarkers markers per session are
 //     visited. A session file larger than sweepMaxSessionFile is kept without
@@ -108,6 +111,7 @@ var (
 	sweepMaxSessions = 128
 	sweepMaxNames    = 16384 // directory names read per run, skipped ones included
 	sweepMaxEntries  = 1024  // entries in one run's window (each lstat'ed at most once)
+	sweepMaxDirNames = 256   // names inspected in one session directory per run
 	sweepMaxMarkers  = 64    // markers handled per session per run
 	sweepMaxOps      = 1024  // filesystem calls on sessions per run
 	// sweepMaxSessionFile caps how much of a session file the sweep reads.
@@ -298,10 +302,7 @@ func sweepFrom(start int) (visited, next int) {
 	markers := map[string][]string{}
 	for i, e := range window {
 		if e.isDir {
-			if c := inspectSessionDir(filepath.Join(dir, e.name), e.name, i, staleAge, lockIdle, budget.deadline); c != nil {
-				ordered[i] = c
-			}
-			continue
+			continue // inspected when the visit reaches it, below
 		}
 		base := ""
 		if b, _, isMarker := parseMarkerName(e.name); isMarker {
@@ -387,7 +388,20 @@ func sweepFrom(start int) (visited, next int) {
 		}
 		return n
 	}
-	for _, c := range ordered {
+	for i, c := range ordered {
+		if window[i].isDir {
+			// Inspection shares the visiting budget, so it can never use up
+			// the run before any session is visited, and a directory it could
+			// not finish stops the cursor in front of it.
+			if visited >= sweepMaxSessions || budget.expired() || budget.out {
+				return visited, cursor(i)
+			}
+			var done bool
+			c, done = inspectSessionDir(filepath.Join(dir, window[i].name), window[i].name, i, staleAge, lockIdle, budget)
+			if !done {
+				return visited, cursor(i)
+			}
+		}
 		if c == nil {
 			continue
 		}
@@ -423,15 +437,18 @@ func capSweepMarkers(c *sweepCandidate) {
 }
 
 // inspectSessionDir scans one per-session directory to decide whether
-// sweepSession needs to visit it. It reads at most sweepMaxEntries names and
-// stops if deadline passes.
-func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle time.Duration, deadline time.Time) *sweepCandidate {
-	if !sweepNow().Before(deadline) {
-		return nil
+// sweepSession needs to visit it. It charges budget before each filesystem
+// call (open, each read of names, each lstat) and reads at most
+// sweepMaxDirNames names, so inspecting the first directory of a run always
+// leaves most of the op budget for visiting it. done is false when the budget
+// ran out first; the directory then counts as not inspected.
+func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle time.Duration, budget *sweepBudgetState) (c *sweepCandidate, done bool) {
+	if !budget.step() {
+		return nil, false
 	}
-	f, err := os.Open(sessionDir)
+	f, err := sweepOpen(sessionDir)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	defer f.Close()
 
@@ -446,24 +463,22 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 		readTruncated bool
 		seen          int
 	)
-	for seen < sweepMaxEntries {
-		if !sweepNow().Before(deadline) {
-			readTruncated = true
-			break
-		}
+	for seen < sweepMaxDirNames {
 		want := sweepReadChunk
-		if rem := sweepMaxEntries - seen; rem < want {
+		if rem := sweepMaxDirNames - seen; rem < want {
 			want = rem
 		}
-		names, err := f.Readdirnames(want)
+		if !budget.step() {
+			return nil, false
+		}
+		names, err := sweepReadNames(f, want)
 		for _, child := range names {
 			seen++
-			if !sweepNow().Before(deadline) {
-				readTruncated = true
-				break
+			if !budget.step() {
+				return nil, false
 			}
 			childPath := filepath.Join(sessionDir, child)
-			info, statErr := os.Lstat(childPath)
+			info, statErr := sweepLstat(childPath)
 			if statErr != nil {
 				if os.IsNotExist(statErr) {
 					continue
@@ -494,18 +509,18 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 				}
 			}
 		}
-		if readTruncated {
-			break
-		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				return nil
+				return nil, true
 			}
 			break
 		}
-		if seen >= sweepMaxEntries {
+		if seen >= sweepMaxDirNames {
 			// Check if more entries remain beyond the cap.
-			if more, moreErr := f.Readdirnames(1); len(more) > 0 || (moreErr != nil && !errors.Is(moreErr, io.EOF)) {
+			if !budget.step() {
+				return nil, false
+			}
+			if more, moreErr := sweepReadNames(f, 1); len(more) > 0 || (moreErr != nil && !errors.Is(moreErr, io.EOF)) {
 				readTruncated = true
 			}
 			break
@@ -513,15 +528,15 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 	}
 
 	if !hasLock && !hasState && totalMarkers == 0 && !hasOther && !readTruncated {
-		return &sweepCandidate{base: name, isDir: true, emptyDir: true, first: first}
+		return &sweepCandidate{base: name, isDir: true, emptyDir: true, first: first}, true
 	}
 	needsVisit := len(staleMarkers) > 0 ||
 		(hasState && stateAge > staleAge) ||
 		(hasLock && lockAge > lockIdle && !hasState && totalMarkers == 0 && !hasOther && !readTruncated)
 	if !needsVisit {
-		return nil
+		return nil, true
 	}
-	c := &sweepCandidate{
+	c = &sweepCandidate{
 		base:      name,
 		isDir:     true,
 		hasOther:  hasOther,
@@ -530,7 +545,7 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 		first:     first,
 	}
 	capSweepMarkers(c)
-	return c
+	return c, true
 }
 
 // windowEntry is one inspected directory entry.

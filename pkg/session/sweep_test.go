@@ -786,7 +786,7 @@ func countVisitCalls(t *testing.T) *int {
 		}
 	}
 	oldOpenLock, oldStatLock := openLockFile, statLockPath
-	oldLstat, oldOpen, oldOpenFile, oldRemove := sweepLstat, sweepOpen, sweepOpenFile, sweepRemove
+	oldLstat, oldOpen, oldOpenFile, oldRemove, oldReadNames := sweepLstat, sweepOpen, sweepOpenFile, sweepRemove, sweepReadNames
 	openLockFile = func(p string, flag int, perm os.FileMode) (*os.File, error) {
 		visiting = true // the first lock acquisition ends the listing
 		count()
@@ -795,17 +795,18 @@ func countVisitCalls(t *testing.T) *int {
 	statLockPath = func(p string) (os.FileInfo, error) { count(); return oldStatLock(p) }
 	sweepLstat = func(p string) (os.FileInfo, error) { count(); return oldLstat(p) }
 	sweepOpen = func(p string) (*os.File, error) {
-		if p == GetSessionsDir() {
-			visiting = false // a new run lists the directory
-		}
+		// A new run lists the sessions directory; opening a session
+		// directory starts inspecting it, which visiting is charged for.
+		visiting = p != GetSessionsDir()
 		count()
 		return oldOpen(p)
 	}
+	sweepReadNames = func(f *os.File, n int) ([]string, error) { count(); return oldReadNames(f, n) }
 	sweepOpenFile = func(p string) (*os.File, error) { count(); return oldOpenFile(p) }
 	sweepRemove = func(p string) error { count(); return oldRemove(p) }
 	t.Cleanup(func() {
 		openLockFile, statLockPath = oldOpenLock, oldStatLock
-		sweepLstat, sweepOpen, sweepOpenFile, sweepRemove = oldLstat, oldOpen, oldOpenFile, oldRemove
+		sweepLstat, sweepOpen, sweepOpenFile, sweepRemove, sweepReadNames = oldLstat, oldOpen, oldOpenFile, oldRemove, oldReadNames
 	})
 	return &calls
 }

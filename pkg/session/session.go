@@ -338,6 +338,10 @@ func readFileWithRetry(path string) ([]byte, error) {
 // An expired session is removed, under the session lock and only if it is
 // still expired, so a concurrent ingest is never deleted.
 func LoadSession(sessionID string) (*SessionState, error) {
+	// Flat files of older releases carry live signals; move them first.
+	if err := migrateLegacySessions(SafeSessionDirName(sessionID)); err != nil {
+		return nil, err
+	}
 	markers, err := markersFor(sessionID)
 	if err != nil {
 		return nil, err
@@ -555,14 +559,16 @@ func EndTurn(sessionID string) (aborted bool, err error) {
 	return aborted, err
 }
 
-// ClearSession deletes the session cache file and markers for a specific session ID.
+// ClearSession deletes the session cache file and markers for a specific
+// session ID, including flat files of older releases that could not be moved
+// into its directory.
 func ClearSession(sessionID string) error {
 	return withSessionLock(sessionID, func() error {
 		markers, err := markersFor(sessionID)
 		if err != nil {
 			return err
 		}
-		return removeSessionFile(sessionID, markers)
+		return errors.Join(removeSessionFile(sessionID, markers), removeLegacyFiles(sessionID))
 	})
 }
 
@@ -592,6 +598,12 @@ func ClearAllSessions() error {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
 
+	var errs []error
+	remove := func(path string) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
+		}
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		fullPath := filepath.Join(sessionsDir, name)
@@ -601,6 +613,9 @@ func ClearAllSessions() error {
 		if entry.IsDir() {
 			subEntries, err := os.ReadDir(fullPath)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					errs = append(errs, fmt.Errorf("failed to read session directory %s: %w", fullPath, err))
+				}
 				continue
 			}
 			for _, sub := range subEntries {
@@ -610,7 +625,7 @@ func ClearAllSessions() error {
 				}
 				_, isMarker := parseSessionMarkerName(subName)
 				if subName == sessionStateFileName || isMarker || strings.Contains(subName, ".tmp.") {
-					_ = os.Remove(filepath.Join(fullPath, subName))
+					remove(filepath.Join(fullPath, subName))
 				}
 			}
 			continue
@@ -618,10 +633,10 @@ func ClearAllSessions() error {
 		// Legacy flat files from prior versions.
 		_, _, isLegacyMarker := parseMarkerName(name)
 		if strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".json.lock") || isLegacyMarker || strings.Contains(name, ".tmp.") {
-			_ = os.Remove(fullPath)
+			remove(fullPath)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // UnreadableSession describes a session file that exists but could not be
