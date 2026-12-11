@@ -8,6 +8,12 @@ import (
 // Evaluation shares lexical results, path lookups, and an optional boundary
 // resolution scope among the checks for one tool call. Each check still
 // enforces its own budget and shell interpretation.
+//
+// The package-level helpers (CheckAntiTampering, Filter.Evaluate,
+// Filter.SensitiveReason) each start a fresh Scope; they do not join an
+// enclosing boundary.BeginEvaluation. To hold the checks for one tool call to a
+// single path-resolution budget, use one Evaluation for all of them
+// (Evaluation.CheckAntiTampering, Filter.EvaluateWith, Filter.SensitiveReasonWith).
 type Evaluation struct {
 	Scope *boundary.Scope
 	Paths *boundary.PathLookups

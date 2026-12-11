@@ -101,7 +101,9 @@ func TestSelfInvocationReviewRegressions(t *testing.T) {
 	}{{deny, harness.DecisionDeny}, {ask, harness.DecisionAsk}, {negative, ""}} {
 		for _, cmd := range group.commands {
 			t.Run(cmd, func(t *testing.T) {
-				got := checkSelfInvocation(&harness.NormalizedToolCall{Command: cmd})
+				// No deadline: under parallel load a read could pass the 250ms budget
+				// and fail closed with ASK, which is not what these cases test.
+				got := checkSelfInvocationUntil(&harness.NormalizedToolCall{Command: cmd}, time.Time{})
 				if group.want == "" {
 					if got != nil {
 						t.Fatalf("got %+v", got)
