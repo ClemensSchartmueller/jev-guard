@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -306,5 +309,49 @@ func TestGateAuditLogFailedRotationKeepsReplyAndEntry(t *testing.T) {
 	requireAuditEntries(t, logPath, 2)
 	if !strings.Contains(stderr, "not rotated") || strings.Contains(stderr, "failed to write") {
 		t.Errorf("stderr = %q, want a rotation warning that does not claim the entry was lost", stderr)
+	}
+}
+
+// A judge verdict converted by audit mode records the verdict it replaced, as
+// fast-path verdicts and holds do.
+func TestGateAuditModeEntryRecordsOriginalJudgeDecision(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"answers":{
+			"is_workspace_contained":{"type":"noul","noul":0.1},
+			"destructive_potential":{"type":"score","score":0.45,"confidence":0.91},
+			"violation_category":{"type":"choice","choice":"none","confidence":0.96}
+		}}`)
+	}))
+	defer server.Close()
+
+	entryIn := func(mode string) map[string]interface{} {
+		testprofile.UseStateDir(t, t.TempDir())
+		logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+		runGateConfigured(t, func(cfg *config.Config) {
+			cfg.APIKey, cfg.BaseURL, cfg.AuditLogPath, cfg.Mode = "test-key", server.URL, logPath, mode
+		}, claudePayload(t.TempDir(), "touch result.txt"))
+		requireAuditEntries(t, logPath, 1)
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entry map[string]interface{}
+		if err := json.Unmarshal(data, &entry); err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+
+	enforced := entryIn("enforcing")
+	if source, _ := enforced["source"].(string); enforced["decision"] != "ask" || !strings.HasPrefix(source, "policy_jev_") {
+		t.Fatalf("enforcing entry = %v, want a judge ask", enforced)
+	}
+	entry := entryIn("audit")
+	if entry["decision"] != "allow" || entry["original_decision"] != "ask" || entry["source"] != enforced["source"] {
+		t.Errorf("audit entry = %v, want allow with original_decision ask from %v", entry, enforced["source"])
+	}
+	if reason, _ := entry["reason"].(string); !strings.HasPrefix(reason, "[AUDIT-MODE: ask] ") {
+		t.Errorf("reason = %q, want the [AUDIT-MODE: ask] prefix", reason)
 	}
 }
