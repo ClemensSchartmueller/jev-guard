@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,9 +222,25 @@ func TestLatestUserInput_SymlinkedHomeIsAccepted(t *testing.T) {
 	}
 }
 
+func modelLine(tb testing.TB, totalBytes int) string {
+	tb.Helper()
+	return modelLineEnding(tb, totalBytes, "\n")
+}
+
+func modelLineEnding(tb testing.TB, totalBytes int, ending string) string {
+	tb.Helper()
+	const prefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
+	suffix := `"}` + ending
+	padLen := totalBytes - len(prefix) - len(suffix)
+	if padLen < 0 {
+		tb.Fatalf("model line size %d too small (min %d)", totalBytes, len(prefix)+len(suffix))
+	}
+	return prefix + strings.Repeat("x", padLen) + suffix
+}
+
 func TestScanBackwards_LargeLineOverChunkSize(t *testing.T) {
 	t.Run("large model line after user input", func(t *testing.T) {
-		largeModel := `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"` + strings.Repeat("m", 3*chunkSize+123) + "\"}\n"
+		largeModel := modelLine(t, 3*chunkSize+200)
 		data := []byte(user("after large") + largeModel)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
 		if err != nil || got != "after large" {
@@ -268,13 +285,7 @@ func TestScanBackwards_SplitUTF8AcrossChunkBoundary(t *testing.T) {
 	// Bytes after the split point inside uLine (2nd half of marker + rest of uLine).
 	tailInUserLine := len(uLine) - (markerIdx + 2)
 	// Pad trailing model line so total bytes after split point equals exactly chunkSize.
-	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
-	const modelSuffix = "\"}\n"
-	padLen := chunkSize - tailInUserLine - len(modelPrefix) - len(modelSuffix)
-	if padLen < 0 {
-		t.Fatalf("unexpected negative padLen: %d", padLen)
-	}
-	data := []byte(uLine + modelPrefix + strings.Repeat("x", padLen) + modelSuffix)
+	data := []byte(uLine + modelLine(t, chunkSize-tailInUserLine))
 	if len(data)-(markerIdx+2) != chunkSize {
 		t.Fatalf("split offset mismatch: got %d, want %d", len(data)-(markerIdx+2), chunkSize)
 	}
@@ -285,13 +296,9 @@ func TestScanBackwards_SplitUTF8AcrossChunkBoundary(t *testing.T) {
 }
 
 func TestScanBackwards_BoundaryNewlines(t *testing.T) {
-	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
-	const modelSuffix = "\"}\n"
-
 	t.Run("newline at start of last chunk", func(t *testing.T) {
 		// Last chunk has length chunkSize and starts with '\n'.
-		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
-		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		tail := "\n" + modelLine(t, chunkSize-1)
 		if len(tail) != chunkSize {
 			t.Fatalf("tail len = %d, want %d", len(tail), chunkSize)
 		}
@@ -304,8 +311,7 @@ func TestScanBackwards_BoundaryNewlines(t *testing.T) {
 
 	t.Run("newline at end of previous chunk", func(t *testing.T) {
 		// Last chunk has length chunkSize with no leading '\n'; previous chunk ends with '\n'.
-		padLen := chunkSize - len(modelPrefix) - len(modelSuffix)
-		tail := modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		tail := modelLine(t, chunkSize)
 		if len(tail) != chunkSize {
 			t.Fatalf("tail len = %d, want %d", len(tail), chunkSize)
 		}
@@ -317,8 +323,7 @@ func TestScanBackwards_BoundaryNewlines(t *testing.T) {
 	})
 
 	t.Run("consecutive newlines across chunk boundary", func(t *testing.T) {
-		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
-		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		tail := "\n" + modelLine(t, chunkSize-1)
 		data := []byte(user("double-newline") + tail)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
 		if err != nil || got != "double-newline" {
@@ -328,9 +333,6 @@ func TestScanBackwards_BoundaryNewlines(t *testing.T) {
 }
 
 func TestScanBackwards_CRLF(t *testing.T) {
-	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
-	const modelSuffix = "\"}\r\n"
-
 	t.Run("single chunk CRLF", func(t *testing.T) {
 		u := strings.TrimSuffix(user("windows line"), "\n") + "\r\n"
 		m := strings.TrimSuffix(model, "\n") + "\r\n"
@@ -343,8 +345,7 @@ func TestScanBackwards_CRLF(t *testing.T) {
 
 	t.Run("CRLF split across chunk boundary", func(t *testing.T) {
 		// '\r' is the last byte of the first chunk, '\n' is byte 0 of the second chunk.
-		padLen := chunkSize - 1 - len(modelPrefix) - len(modelSuffix)
-		tail := "\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		tail := "\n" + modelLineEnding(t, chunkSize-1, "\r\n")
 		u := strings.TrimSuffix(user("split crlf"), "\n") + "\r"
 		data := []byte(u + tail)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
@@ -355,8 +356,7 @@ func TestScanBackwards_CRLF(t *testing.T) {
 
 	t.Run("CR at start of chunk after user line", func(t *testing.T) {
 		// '\r\n' is at bytes 0..1 of the second chunk; user line ends at the end of the first chunk.
-		padLen := chunkSize - 2 - len(modelPrefix) - len(modelSuffix)
-		tail := "\r\n" + modelPrefix + strings.Repeat("x", padLen) + modelSuffix
+		tail := "\r\n" + modelLineEnding(t, chunkSize-2, "\r\n")
 		u := strings.TrimSuffix(user("cr at start"), "\n")
 		data := []byte(u + tail)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
@@ -367,21 +367,10 @@ func TestScanBackwards_CRLF(t *testing.T) {
 }
 
 func TestScanBackwards_MaxScanBytesBoundaries(t *testing.T) {
-	const modelPrefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
-	const modelSuffix = "\"}\n"
-
-	makeFiller := func(total int) string {
-		padLen := total - len(modelPrefix) - len(modelSuffix)
-		if padLen < 0 {
-			t.Fatalf("filler size %d too small", total)
-		}
-		return modelPrefix + strings.Repeat("f", padLen) + modelSuffix
-	}
-
 	t.Run("line starting inside window after leading newline is found", func(t *testing.T) {
 		u := user("inside window")
 		// Window covers the last maxScanBytes bytes: "\n" + u + filler == maxScanBytes.
-		filler := makeFiller(maxScanBytes - 1 - len(u))
+		filler := modelLine(t, maxScanBytes-1-len(u))
 		prefix := strings.Repeat("p", 100)
 		data := []byte(prefix + "\n" + u + filler)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
@@ -394,7 +383,7 @@ func TestScanBackwards_MaxScanBytesBoundaries(t *testing.T) {
 		u := user("straddles window")
 		// Put half of u before the 8 MiB window and half inside it, with pos > 0.
 		half := len(u) / 2
-		filler := makeFiller(maxScanBytes - (len(u) - half))
+		filler := modelLine(t, maxScanBytes-(len(u)-half))
 		data := []byte(strings.Repeat("p", 100) + "\n" + u + filler)
 		got, err := scanBackwards(bytes.NewReader(data), int64(len(data)))
 		if !errors.Is(err, ErrNoUserInput) || got != "" {
@@ -404,7 +393,7 @@ func TestScanBackwards_MaxScanBytesBoundaries(t *testing.T) {
 
 	t.Run("file exactly maxScanBytes inspects first line without leading newline", func(t *testing.T) {
 		u := user("exact limit start")
-		filler := makeFiller(maxScanBytes - len(u))
+		filler := modelLine(t, maxScanBytes-len(u))
 		data := []byte(u + filler)
 		if len(data) != maxScanBytes {
 			t.Fatalf("len = %d, want %d", len(data), maxScanBytes)
@@ -417,12 +406,9 @@ func TestScanBackwards_MaxScanBytesBoundaries(t *testing.T) {
 }
 
 func BenchmarkScanBackwardsLargeLine(b *testing.B) {
-	const prefix = `{"type":"PLANNER_RESPONSE","source":"MODEL","content":"`
-	const suffix = "\"}\n"
 	for _, mib := range []int{1, 2, 4} {
 		b.Run(fmt.Sprintf("%dMiB", mib), func(b *testing.B) {
-			padLen := (mib << 20) - len(prefix) - len(suffix)
-			data := []byte(user("fix the bug") + prefix + strings.Repeat("x", padLen) + suffix)
+			data := []byte(user("fix the bug") + modelLine(b, mib<<20))
 			r := bytes.NewReader(data)
 			size := int64(len(data))
 			b.ReportAllocs()
@@ -452,8 +438,12 @@ func (r *shrinkingReader) ReadAt(p []byte, off int64) (int, error) {
 	return bytes.NewReader(r.short).ReadAt(p, off)
 }
 
-// A short read must fail closed instead of scanning bytes left in the buffer by
-// the previous chunk, which could combine into a record the file never held.
+// Simulates a reused-buffer stale-byte splice: the first backward read loads
+// the trailing MODEL chunk whose "content":"injected"}\n starts at the exact
+// byte offset where a USER_INPUT header ends; the file then shrinks to just
+// that USER_INPUT header before the second read. Without a short-read check,
+// scanning the reused buffer would splice the USER_INPUT header onto the stale
+// MODEL suffix and return "injected" as explicit user intent.
 func TestScanBackwards_ShortReadFailsClosed(t *testing.T) {
 	header := strings.TrimSuffix(user(""), "\"}\n")
 	modelHeader := `{"source":"MODEL",`
@@ -464,7 +454,7 @@ func TestScanBackwards_ShortReadFailsClosed(t *testing.T) {
 	full := []byte(first + second)
 	r := &shrinkingReader{full: full, short: []byte(header)}
 	got, err := scanBackwards(r, int64(len(full)))
-	if err == nil || got != "" || errors.Is(err, ErrNoUserInput) {
-		t.Fatalf("expected read error, got %q, %v", got, err)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, ErrUnusableUserInput) || got != "" {
+		t.Fatalf("expected short-read error wrapping io.ErrUnexpectedEOF and ErrUnusableUserInput, got %q, %v", got, err)
 	}
 }

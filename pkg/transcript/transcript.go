@@ -118,8 +118,7 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 		bufSize = size
 	}
 	readBuf := make([]byte, bufSize)
-	var carryParts [][]byte // suffix segments of an unfinished line, stored right-to-left
-	carryLen := 0
+	var carry lineCarry
 	pos := size
 	var scanned int64
 	for pos > 0 && scanned < maxScanBytes {
@@ -137,7 +136,8 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 		}
 		if int64(read) != n {
 			// The file shrank after stat; the buffer tail would hold stale bytes.
-			return "", fmt.Errorf("read transcript: short read: %w", io.ErrUnexpectedEOF)
+			// Wrap ErrUnusableUserInput so the gate clears any cached session intent.
+			return "", fmt.Errorf("read transcript: short read: %w: %w", io.ErrUnexpectedEOF, ErrUnusableUserInput)
 		}
 		pos -= n
 		scanned += n
@@ -148,56 +148,56 @@ func scanBackwards(r io.ReaderAt, size int64) (string, error) {
 			if nl < 0 {
 				break
 			}
-			line := chunk[nl+1 : end]
-			if carryLen > 0 {
-				line = assembleLine(line, carryParts, carryLen)
-				carryParts = nil
-				carryLen = 0
-			}
-			text, found, err := inspectLine(line)
-			if err != nil {
-				return "", err
-			}
-			if found {
-				return text, nil
+			if text, found, err := inspectLine(carry.assemble(chunk[nl+1 : end])); err != nil || found {
+				return text, err
 			}
 			end = nl
 		}
 
-		// chunk[:end] has no '\n' and is the start of the line ending with carryParts.
+		// chunk[:end] has no '\n' and is the start of the line ending with carry.
 		if pos == 0 {
-			line := chunk[:end]
-			if carryLen > 0 {
-				line = assembleLine(line, carryParts, carryLen)
-				carryParts = nil
-				carryLen = 0
-			}
-			text, found, err := inspectLine(line)
-			if err != nil {
-				return "", err
-			}
-			if found {
-				return text, nil
+			if text, found, err := inspectLine(carry.assemble(chunk[:end])); err != nil || found {
+				return text, err
 			}
 		} else if scanned < maxScanBytes {
-			if end > 0 {
-				carryParts = append(carryParts, bytes.Clone(chunk[:end]))
-				carryLen += end
-			}
+			carry.push(chunk[:end])
 		} else {
-			carryParts = nil
-			carryLen = 0
+			carry.reset()
 		}
 	}
 	return "", ErrNoUserInput
 }
 
-func assembleLine(prefix []byte, carryParts [][]byte, carryLen int) []byte {
-	line := make([]byte, len(prefix)+carryLen)
-	off := copy(line, prefix)
-	for i := len(carryParts) - 1; i >= 0; i-- {
-		off += copy(line[off:], carryParts[i])
+type lineCarry struct {
+	parts [][]byte // suffix segments of an unfinished line, stored right-to-left
+	size  int
+}
+
+func (c *lineCarry) push(prefix []byte) {
+	if len(prefix) == 0 {
+		return
 	}
+	c.parts = append(c.parts, bytes.Clone(prefix))
+	c.size += len(prefix)
+}
+
+func (c *lineCarry) reset() {
+	c.parts = nil
+	c.size = 0
+}
+
+// assemble joins prefix with any carried suffix segments and resets c.
+// When nothing is carried, prefix is returned directly without allocating.
+func (c *lineCarry) assemble(prefix []byte) []byte {
+	if c.size == 0 {
+		return prefix
+	}
+	line := make([]byte, len(prefix)+c.size)
+	off := copy(line, prefix)
+	for i := len(c.parts) - 1; i >= 0; i-- {
+		off += copy(line[off:], c.parts[i])
+	}
+	c.reset()
 	return line
 }
 
