@@ -34,13 +34,20 @@ const (
 // openLockFile opens the rotation lock file without following a reparse point
 // and requires a regular file with one link, as for the log. LockFileEx needs
 // a handle with GENERIC_READ or GENERIC_WRITE, which the log's append-only
-// handle does not have, so the lock file is opened with both.
-func openLockFile(path string) (*os.File, error) {
+// handle does not have, so the lock file is opened with both. It is created
+// when create is set.
+const rotationSupported = true
+
+func openLockFile(path string, create bool) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shareAll, nil, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL|fileFlagOpenReparsePoint, 0)
+	disposition := uint32(syscall.OPEN_EXISTING)
+	if create {
+		disposition = syscall.OPEN_ALWAYS
+	}
+	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shareAll, nil, disposition, syscall.FILE_ATTRIBUTE_NORMAL|fileFlagOpenReparsePoint, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}

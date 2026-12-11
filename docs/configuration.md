@@ -337,7 +337,7 @@ Rotation keeps whole entries and never rewrites a file in place:
 - If rotation fails, for example because another program holds the log open on Windows without sharing delete access, the entry is still written to the current log, the hook's decision is unchanged, and the hook prints a warning. The next write tries again.
 - `<log>.1` and `<log>.lock` get the same protections as the log: mode `0600` and never followed if they are a link. If anything but a regular file sits at `<log>.1` (a symbolic link, a junction, a directory) or at `<log>.lock`, rotation is refused and `jev-guard doctor` reports it as `[FAIL]`. `<log>.lock` is empty and stays in place.
 
-`jev-guard doctor` shows the limit in effect, where it comes from (built-in default or user config), and the current size of the log and of `<log>.1`. With a negative value it says there is no limit and the log is never rotated, and it does not check `<log>.1` or `<log>.lock`, since nothing uses them.
+`jev-guard doctor` shows the limit in effect, where it comes from (built-in default or user config), and the current size of the log and of `<log>.1`. With a negative value it says there is no limit and the log is never rotated, and it does not check `<log>.1` or `<log>.lock`, since nothing uses them. On a platform other than Linux, macOS, the BSDs or Windows, where rotation is not supported, it warns that the limit does not apply and the log grows without bound.
 
 ## Recommended `.gitignore` entries
 

@@ -679,6 +679,53 @@ func TestDoctorAuditLogNoLimitIgnoresRotationSiblings(t *testing.T) {
 	}
 }
 
+// doctor probes the rotation lock with rotation's own open: a missing lock is
+// fine and is not created, and a link there fails without being followed.
+func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || strings.Contains(out, "rotation lock") {
+		t.Fatalf("a missing lock should pass, exit %d:\n%s", code, out)
+	}
+	if _, err := os.Lstat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("doctor created the lock file (err %v)", err)
+	}
+
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, path+".lock"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotation lock "+path+".lock is unusable") {
+		t.Fatalf("symlinked lock should fail, exit %d:\n%s", code, out)
+	}
+	if info, err := os.Stat(victim); err != nil || info.Mode().Perm() != 0644 {
+		t.Fatalf("symlink target changed (err %v)", err)
+	}
+}
+
+// Where rotation cannot run (no cross-process lock), doctor warns that the
+// limit does not apply instead of reporting it as if it did.
+func TestDoctorAuditLogWarnsWhenRotationUnsupported(t *testing.T) {
+	saved := auditRotationSupported
+	auditRotationSupported = false
+	t.Cleanup(func() { auditRotationSupported = saved })
+
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	want := "[WARN] Audit log size: 0 B (not created yet); the 25 MiB limit (built-in default) does not apply: rotation is not supported on this platform, so the log grows without bound"
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "at the limit the log moves") {
+		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
+	}
+}
+
 // audit_log_max_bytes 0 turns the log off by the user's choice: doctor says
 // so without failing, and reports no size.
 func TestDoctorAuditLogOffByMaxBytesIsOK(t *testing.T) {

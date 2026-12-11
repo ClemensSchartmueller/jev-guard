@@ -8,9 +8,12 @@ import (
 	"syscall"
 )
 
-// openLockFile opens the rotation lock file with the log's protections.
-func openLockFile(path string) (*os.File, error) {
-	f, _, err := open(path, true)
+// openLockFile opens the rotation lock file with the log's protections,
+// creating it when create is set.
+const rotationSupported = true
+
+func openLockFile(path string, create bool) (*os.File, error) {
+	f, _, err := open(path, create)
 	return f, err
 }
 

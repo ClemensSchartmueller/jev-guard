@@ -510,15 +510,17 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
 		return
 	}
+	if cfg.AuditLogMaxBytes > 0 && !auditRotationSupported {
+		report(doctorWarn, "Audit log size: %s; the %s limit (%s) does not apply: rotation is not supported on this platform, so the log grows without bound", size, formatBytes(cfg.AuditLogMaxBytes), source)
+		return
+	}
 	// Only a positive limit rotates, so only then does Append touch these.
 	if cfg.AuditLogMaxBytes > 0 {
-		for _, sibling := range []struct{ name, path string }{
-			{"rotated file", rotated},
-			{"rotation lock", auditlog.LockPath(path)},
-		} {
-			if err := checkAuditTargetWritable(sibling.path); err != nil {
-				report(doctorFail, "Audit log: %s %s is unusable, so the log is never rotated: %v", sibling.name, sibling.path, err)
-			}
+		if err := checkAuditTargetWritable(rotated); err != nil {
+			report(doctorFail, "Audit log: rotated file %s is unusable, so the log is never rotated: %v", rotated, err)
+		}
+		if err := auditlog.CheckRotationLock(path); err != nil {
+			report(doctorFail, "Audit log: rotation lock %s is unusable, so the log is never rotated: %v", auditlog.LockPath(path), err)
 		}
 	}
 	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
@@ -879,3 +881,6 @@ func parseModelListing(body []byte) ([]string, bool) {
 	}
 	return names, true
 }
+
+// auditRotationSupported is auditlog.RotationSupported, replaceable in tests.
+var auditRotationSupported = auditlog.RotationSupported

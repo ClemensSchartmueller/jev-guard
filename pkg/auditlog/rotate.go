@@ -86,7 +86,7 @@ func checkRotated(rotated string) error {
 // file is created and validated like the log. It is left in place afterwards:
 // removing it would let two processes lock different files.
 func lockRotation(lockPath string) (unlock func(), err error) {
-	f, err := openLockFile(lockPath)
+	f, err := openLockFile(lockPath, true)
 	if err != nil {
 		return nil, fmt.Errorf("open rotation lock: %w", err)
 	}
@@ -104,3 +104,21 @@ func lockRotation(lockPath string) (unlock func(), err error) {
 		_ = f.Close()
 	}, nil
 }
+
+// CheckRotationLock opens the rotation lock of the log at path the way
+// rotation does, without creating it, so doctor's verdict matches what
+// rotation will find. A missing lock file is fine: rotation creates it.
+func CheckRotationLock(path string) error {
+	f, err := openLockFile(LockPath(path), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// RotationSupported reports whether this platform has the cross-process lock
+// rotation needs. Without it the log is never rotated, whatever the limit.
+const RotationSupported = rotationSupported

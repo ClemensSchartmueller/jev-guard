@@ -7,8 +7,10 @@ import (
 	"os"
 )
 
-func openLockFile(path string) (*os.File, error) {
-	f, _, err := open(path, true)
+const rotationSupported = false
+
+func openLockFile(path string, create bool) (*os.File, error) {
+	f, _, err := open(path, create)
 	return f, err
 }
 
