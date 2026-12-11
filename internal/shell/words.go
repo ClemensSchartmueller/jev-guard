@@ -105,8 +105,18 @@ func Words(command string) []string {
 // because they are data unless a shell reads them. Only the transcript guard's spelled-out-name rule uses that; path resolution still
 // sees those words, so a heredoc that a shell runs, or a marker misread as a heredoc, cannot
 // hide a real path.
+// rawWordState records the form count and expansion state of a raw word already
+// processed by Read. A repeat that was only seen unexpanded can still add r.Expands
+// entries if a later dialect reading expands its $ or %; once expanded (or when the
+// word contains no $ or %), repeats only need their form-count budget charged.
+type rawWordState struct {
+	forms    int
+	expanded bool
+}
+
 func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []string) {
 	seen := map[string]bool{}
+	seenRaw := map[string]rawWordState{}
 	seenPatterns := map[string]bool{}
 	nested := map[string]bool{}
 	var visit func(text string, depth int)
@@ -167,23 +177,36 @@ func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []stri
 		if !r.Spend(0, len(posix.Patterns)+len(ps.Patterns)) {
 			return
 		}
+		var formsBuf []string
 		for n, reading := range readings {
 			if !r.Spend(0, len(reading)) {
 				return
 			}
 			for k, word := range reading {
-				forms := wordForms(word)
-				if !r.Spend(0, len(forms)) {
+				exp := expands[n][k]
+				if state, ok := seenRaw[word]; ok && (state.expanded || !exp) {
+					if !r.Spend(0, state.forms) {
+						return
+					}
+					continue
+				}
+				formsBuf = appendWordForms(formsBuf[:0], word)
+				if !r.Spend(0, len(formsBuf)) {
 					return
 				}
-				for _, form := range forms {
-					if expands[n][k] && strings.ContainsAny(form, "$%") {
+				hasVar := strings.IndexAny(word, "$%") >= 0
+				for _, form := range formsBuf {
+					if exp && hasVar && strings.IndexAny(form, "$%") >= 0 {
 						r.Expands[form] = true
 					}
 					if !seen[form] {
 						seen[form] = true
 						words = append(words, form)
 					}
+				}
+				seenRaw[word] = rawWordState{
+					forms:    len(formsBuf),
+					expanded: exp || !hasVar,
 				}
 			}
 			for _, payload := range r.CommandPayloads(reading) {
@@ -220,22 +243,31 @@ var interpreterFlags = map[string][]string{
 // spent, the payloads found so far are returned.
 func (r *Reader) CommandPayloads(words []string) []string {
 	var payloads []string
-	// Index the next shell command flag once, rather than searching every suffix.
-	next := make([]int, len(words)+1)
-	argument := make([]int, len(words)+1)
-	argument[len(words)] = len(words)
-	next[len(words)] = len(words)
+	// Charge the per-word scan budget up front before any lazy index allocation.
 	for i := len(words) - 1; i >= 0; i-- {
 		if !r.Spend(len(words[i]), 1) {
 			return payloads
 		}
-		argument[i] = argument[i+1]
-		if !strings.HasPrefix(words[i], "-") {
-			argument[i] = i
+	}
+	// Index the next shell command flag lazily, only when a shell program is seen.
+	var next, argument []int
+	ensureShellIndex := func() {
+		if next != nil {
+			return
 		}
-		next[i] = next[i+1]
-		if words[i] == "--command" || strings.HasPrefix(words[i], "--command=") || shortCommandFlag(words[i]) || oversizedShortFlag(words[i]) {
-			next[i] = i
+		next = make([]int, len(words)+1)
+		argument = make([]int, len(words)+1)
+		argument[len(words)] = len(words)
+		next[len(words)] = len(words)
+		for i := len(words) - 1; i >= 0; i-- {
+			argument[i] = argument[i+1]
+			if !strings.HasPrefix(words[i], "-") {
+				argument[i] = i
+			}
+			next[i] = next[i+1]
+			if words[i] == "--command" || strings.HasPrefix(words[i], "--command=") || shortCommandFlag(words[i]) || oversizedShortFlag(words[i]) {
+				next[i] = i
+			}
 		}
 	}
 	// suffix[i] is the length of strings.Join(words[i:], " "), so sizes are known before joining.
@@ -271,6 +303,7 @@ func (r *Reader) CommandPayloads(words []string) []string {
 			if !r.Spend(joinedSize(i+1), 2*len(rest)) {
 				return payloads
 			}
+			ensureShellIndex()
 			j := next[i+1]
 			if j < len(words) {
 				if oversizedShortFlag(words[j]) {
@@ -638,33 +671,98 @@ func readHeredocs(s string, capture func(string, bool) string, readers ...*Reade
 	return out.String()
 }
 
-// wordForms returns a word and the paths it may carry: parts split at operators and
-// separators, and values attached to a short flag or an @.
-func wordForms(word string) []string {
-	forms := []string{word}
-	add := func(parts []string) {
-		if len(parts) > 1 || (len(parts) == 1 && parts[0] != word) {
-			forms = append(forms, parts...)
+var wordFormOp = [256]bool{
+	';': true, '|': true, '&': true, '<': true, '>': true,
+	'(': true, ')': true, '`': true, '=': true, ',': true,
+}
+
+func hasShortFlagValue(s string) bool {
+	return len(s) > 2 && s[0] == '-' && s[1] != '-'
+}
+
+func hasAtPrefix(s string) bool {
+	return len(s) > 1 && s[0] == '@'
+}
+
+// appendWordForms appends a word and the paths it may carry to dst: parts split at
+// operators and separators, and values attached to a short flag or an @.
+func appendWordForms(dst []string, word string) []string {
+	base := len(dst)
+	dst = append(dst, word)
+	hasOp := false
+	hasColon := false
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		if wordFormOp[c] {
+			hasOp = true
+		} else if c == ':' {
+			hasColon = true
 		}
+	}
+	if !hasOp && !hasColon && !hasShortFlagValue(word) && !hasAtPrefix(word) {
+		return dst
 	}
 	// Operators first, so a drive-letter path after one (x>>C:/a) survives whole. Splitting at
 	// colons is a second pass, because a colon is also part of that path.
-	operatorParts := strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune(";|&<>()`=,", r) })
-	add(operatorParts)
-	for _, part := range operatorParts {
-		if colonParts := strings.Split(part, ":"); len(colonParts) > 1 {
-			forms = append(forms, colonParts...)
+	if hasOp {
+		opStart := len(dst)
+		dst = appendOperatorParts(dst, word)
+		opEnd := len(dst)
+		if hasColon {
+			for i := opStart; i < opEnd; i++ {
+				part := dst[i]
+				if strings.IndexByte(part, ':') >= 0 {
+					dst = appendColonParts(dst, part)
+				}
+			}
+		}
+	} else if hasColon {
+		dst = appendColonParts(dst, word)
+	}
+	end := len(dst)
+	for i := base; i < end; i++ {
+		form := dst[i]
+		if hasShortFlagValue(form) {
+			dst = append(dst, form[2:])
+		}
+		if hasAtPrefix(form) {
+			dst = append(dst, form[1:])
 		}
 	}
-	for _, form := range append([]string(nil), forms...) {
-		if len(form) > 2 && form[0] == '-' && form[1] != '-' {
-			forms = append(forms, form[2:])
-		}
-		if len(form) > 1 && form[0] == '@' {
-			forms = append(forms, form[1:])
+	return dst
+}
+
+// appendOperatorParts appends non-empty substrings of word separated by wordFormOp
+// bytes (matching strings.FieldsFunc semantics).
+func appendOperatorParts(dst []string, word string) []string {
+	start := -1
+	for i := 0; i < len(word); i++ {
+		if wordFormOp[word[i]] {
+			if start >= 0 {
+				dst = append(dst, word[start:i])
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
 		}
 	}
-	return forms
+	if start >= 0 {
+		dst = append(dst, word[start:])
+	}
+	return dst
+}
+
+// appendColonParts appends substrings of part separated by ':' (matching strings.Split
+// semantics, including empty segments).
+func appendColonParts(dst []string, part string) []string {
+	start := 0
+	for i := 0; i < len(part); i++ {
+		if part[i] == ':' {
+			dst = append(dst, part[start:i])
+			start = i + 1
+		}
+	}
+	return append(dst, part[start:])
 }
 
 // IsSpace reports whether c is shell whitespace.
@@ -674,9 +772,16 @@ func IsSpace(c byte) bool {
 
 // wordBuilder collects words, keeping an empty quoted word distinct from no word. With track
 // set, it also collects the words a shell would expand as glob patterns (see Reader.Read).
+// When a word consists solely of contiguous unmodified bytes from src, it slices src directly
+// in flush() to avoid per-word heap allocations.
 type wordBuilder struct {
+	src      string
+	raw      bool
+	rawStart int
+	rawEnd   int
+
 	words   []string
-	current strings.Builder
+	current []byte
 	started bool
 	// expanded[i] is set when words[i] holds a variable reference the shell expands: a $
 	// (POSIX, PowerShell) or % (cmd.exe) that was not quoted literally or escaped.
@@ -685,24 +790,43 @@ type wordBuilder struct {
 
 	track    bool // collect patterns
 	braces   bool // an unquoted { starts a brace expansion
+	hasBrace bool // an unquoted { was seen in the current word
 	patterns []string
-	pattern  strings.Builder
+	pattern  []byte
 	glob     bool
 }
 
 // PatternMeta are the characters escaped when they are literal in a pattern.
 const PatternMeta = `*?[]{},\`
 
+func (b *wordBuilder) materialize() {
+	if !b.raw {
+		return
+	}
+	chunk := b.src[b.rawStart:b.rawEnd]
+	b.current = append(b.current, chunk...)
+	if b.track {
+		b.pattern = append(b.pattern, chunk...)
+	}
+	b.raw = false
+}
+
+func (b *wordBuilder) startQuoted() {
+	b.materialize()
+	b.started = true
+}
+
 // writeByte adds a literal character: one that was quoted or escaped. A literal $ is also
 // escaped in a pattern, so that only a variable the shell expands is filled in.
 func (b *wordBuilder) writeByte(c byte) {
-	b.current.WriteByte(c)
+	b.materialize()
+	b.current = append(b.current, c)
 	b.started = true
 	if b.track {
 		if c == '$' || strings.IndexByte(PatternMeta, c) >= 0 {
-			b.pattern.WriteByte('\\')
+			b.pattern = append(b.pattern, '\\')
 		}
-		b.pattern.WriteByte(c)
+		b.pattern = append(b.pattern, c)
 	}
 }
 
@@ -713,17 +837,19 @@ func (b *wordBuilder) writeExpanding(c byte) {
 		b.writeByte(c)
 		return
 	}
-	b.current.WriteByte(c)
+	b.materialize()
+	b.current = append(b.current, c)
 	b.started = true
 	b.expands = true
 	if b.track {
-		b.pattern.WriteByte(c)
+		b.pattern = append(b.pattern, c)
 	}
 }
 
 func (b *wordBuilder) writeString(s string) {
+	b.materialize()
 	if !b.track {
-		b.current.WriteString(s)
+		b.current = append(b.current, s...)
 		b.started = true
 		return
 	}
@@ -733,33 +859,86 @@ func (b *wordBuilder) writeString(s string) {
 	}
 }
 
-// writeRaw adds an unquoted character, which the shell may expand as part of a pattern.
-func (b *wordBuilder) writeRaw(c byte) {
-	b.current.WriteByte(c)
-	b.started = true
+// writeRawAt adds an unquoted character at b.src[i], which the shell may expand as part of a pattern.
+func (b *wordBuilder) writeRawAt(i int) {
+	c := b.src[i]
+	if !b.started {
+		b.started = true
+		b.raw = true
+		b.rawStart = i
+		b.rawEnd = i + 1
+	} else if b.raw && b.rawEnd == i {
+		b.rawEnd = i + 1
+	} else {
+		b.materialize()
+		b.current = append(b.current, c)
+		if b.track {
+			b.pattern = append(b.pattern, c)
+		}
+	}
 	if c == '$' {
 		b.expands = true
 	}
 	if b.track {
-		b.pattern.WriteByte(c)
 		if c == '*' || c == '?' || c == '[' {
 			b.glob = true
+		} else if c == '{' {
+			b.hasBrace = true
 		}
 	}
 }
 
+// writeLiteralAt adds an unmodified literal byte at b.src[i] when track is false.
+func (b *wordBuilder) writeLiteralAt(i int) {
+	if !b.started {
+		b.started = true
+		b.raw = true
+		b.rawStart = i
+		b.rawEnd = i + 1
+		return
+	}
+	if b.raw && b.rawEnd == i {
+		b.rawEnd = i + 1
+		return
+	}
+	b.materialize()
+	b.current = append(b.current, b.src[i])
+}
+
 func (b *wordBuilder) flush() {
 	if b.started {
-		b.words = append(b.words, b.current.String())
+		var word string
+		if b.raw {
+			word = b.src[b.rawStart:b.rawEnd]
+		} else {
+			word = string(b.current)
+			b.current = b.current[:0]
+		}
+		b.words = append(b.words, word)
 		b.expanded = append(b.expanded, b.expands)
-		b.current.Reset()
 		b.started = false
 	}
 	b.expands = false
-	if b.glob || (b.braces && hasBraceExpansion(b.pattern.String())) {
-		b.patterns = append(b.patterns, b.pattern.String())
+	if b.glob {
+		if b.raw {
+			b.patterns = append(b.patterns, b.src[b.rawStart:b.rawEnd])
+		} else {
+			b.patterns = append(b.patterns, string(b.pattern))
+		}
+	} else if b.braces && b.hasBrace {
+		var pat string
+		if b.raw {
+			pat = b.src[b.rawStart:b.rawEnd]
+		} else {
+			pat = string(b.pattern)
+		}
+		if hasBraceExpansion(pat) {
+			b.patterns = append(b.patterns, pat)
+		}
 	}
-	b.pattern.Reset()
+	b.raw = false
+	b.hasBrace = false
+	b.pattern = b.pattern[:0]
 	b.glob = false
 }
 
@@ -814,7 +993,7 @@ func POSIXWords(s string) []string {
 // also reports which words hold a variable the shell expands (see wordBuilder.expanded).
 // Optional commands mode preserves unquoted control operators as commandSeparator tokens.
 func posixRead(s string, track bool, commands ...bool) (words, patterns []string, expanded []bool) {
-	b := wordBuilder{track: track, braces: true}
+	b := wordBuilder{src: s, track: track, braces: true}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
@@ -890,7 +1069,7 @@ func posixRead(s string, track bool, commands ...bool) (words, patterns []string
 				b.writeByte(s[i])
 			}
 		case c == '\'':
-			b.started = true
+			b.startQuoted()
 			end := strings.IndexByte(s[i+1:], '\'')
 			if end < 0 {
 				b.writeString(s[i+1:])
@@ -907,7 +1086,7 @@ func posixRead(s string, track bool, commands ...bool) (words, patterns []string
 			if c == '$' {
 				i++
 			}
-			b.started = true
+			b.startQuoted()
 			for i++; i < len(s) && s[i] != '"'; i++ {
 				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\\n", s[i+1]) >= 0 {
 					i++
@@ -920,7 +1099,7 @@ func posixRead(s string, track bool, commands ...bool) (words, patterns []string
 				b.writeExpanding(s[i])
 			}
 		default:
-			b.writeRaw(c)
+			b.writeRawAt(i)
 		}
 	}
 	b.flush()
@@ -1063,7 +1242,7 @@ func PowerShellRejects(s string) bool {
 // powerShellLex reads s as PowerShellRead does. It also reports whether an unquoted '<'
 // outside comments was seen; that is only meaningful when commands is set.
 func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool) {
-	b = wordBuilder{track: track}
+	b = wordBuilder{src: s, track: track}
 	var noHereEnd [2]bool
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -1071,7 +1250,7 @@ func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool)
 			// A here-string: @' or @" ends its line, and the string runs to a line that
 			// starts with a quote of the same kind followed by @.
 			if quote, body, end := powerShellHereString(s, i, &noHereEnd); end > 0 {
-				b.started = true
+				b.startQuoted()
 				for j := 0; j < len(body); j++ {
 					if quote == '"' && body[j] == '`' && j+1 < len(body) {
 						j++
@@ -1139,7 +1318,7 @@ func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool)
 			// A doubled quote of the same kind is one literal quote: the second one.
 			quote, width := powerShellQuote(s, i)
 			startsWord := !b.started
-			b.started = true
+			b.startQuoted()
 			for i += width; i < len(s); i++ {
 				if quote == '"' && s[i] == '`' && i+1 < len(s) {
 					i++
@@ -1165,7 +1344,7 @@ func powerShellLex(s string, track, command bool) (b wordBuilder, lessThan bool)
 			}
 		default:
 			lessThan = lessThan || c == '<'
-			b.writeRaw(c)
+			b.writeRawAt(i)
 		}
 	}
 	b.flush()
@@ -1318,26 +1497,37 @@ func CmdWords(s string) []string {
 // before it reads quotes and carets. With commands set, unquoted ; & | ( ) and
 // newline split the line into commands unless a caret escaped them.
 func CmdRead(s string, commands ...bool) (words []string, expanded []bool) {
-	var line strings.Builder
+	cmdMode := len(commands) > 0 && commands[0]
 	var escaped []bool
-	quoted := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '^' && !quoted && i+1 < len(s) {
-			i++
-			line.WriteByte(s[i])
-			escaped = append(escaped, true)
-			continue
+	if strings.IndexByte(s, '^') >= 0 {
+		var line strings.Builder
+		line.Grow(len(s))
+		if cmdMode {
+			escaped = make([]bool, 0, len(s))
 		}
-		if c == '"' {
-			quoted = !quoted
+		quoted := false
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c == '^' && !quoted && i+1 < len(s) {
+				i++
+				line.WriteByte(s[i])
+				if cmdMode {
+					escaped = append(escaped, true)
+				}
+				continue
+			}
+			if c == '"' {
+				quoted = !quoted
+			}
+			line.WriteByte(c)
+			if cmdMode {
+				escaped = append(escaped, false)
+			}
 		}
-		line.WriteByte(c)
-		escaped = append(escaped, false)
+		s = line.String()
 	}
-	s = line.String()
-	var b wordBuilder
-	quoted = false
+	b := wordBuilder{src: s}
+	quoted := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == '%' {
@@ -1368,14 +1558,14 @@ func CmdRead(s string, commands ...bool) (words []string, expanded []bool) {
 		}
 		switch {
 		case c == '"':
-			b.started = true
+			b.startQuoted()
 			if quoted && i+1 < len(s) && s[i+1] == '"' {
 				b.writeByte('"')
 				i++
 			} else {
 				quoted = !quoted
 			}
-		case len(commands) > 0 && commands[0] && !quoted && !escaped[i] && strings.ContainsRune(";&|()\n", rune(c)):
+		case cmdMode && !quoted && (escaped == nil || !escaped[i]) && strings.ContainsRune(";&|()\n", rune(c)):
 			b.flush()
 			if c == '|' && (i+1 == len(s) || s[i+1] != '|') && (i == 0 || s[i-1] != '|') {
 				b.writeString(pipelineSeparator)
@@ -1389,7 +1579,7 @@ func CmdRead(s string, commands ...bool) (words []string, expanded []bool) {
 		case IsSpace(c) && !quoted:
 			b.flush()
 		default:
-			b.writeByte(c)
+			b.writeLiteralAt(i)
 		}
 	}
 	b.flush()

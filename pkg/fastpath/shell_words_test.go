@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,6 +37,23 @@ func BenchmarkTranscriptGuardLargeCommand(b *testing.B) {
 		sb.WriteString("some/path/word" + strings.Repeat("x", i%7) + " ")
 	}
 	call := &harness.NormalizedToolCall{Command: sb.String(), Cwd: b.TempDir()}
+	for range b.N {
+		CheckTranscriptTampering(call)
+	}
+}
+
+func BenchmarkTranscriptGuardLargeDistinctCommand(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("cat > out.txt <<'EOF'\n")
+	for i := 0; sb.Len() < 1<<20; i++ {
+		sb.WriteString("dir/sub/word")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("=val")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(":x ")
+	}
+	call := &harness.NormalizedToolCall{Command: sb.String(), Cwd: b.TempDir()}
+	b.ResetTimer()
 	for range b.N {
 		CheckTranscriptTampering(call)
 	}
