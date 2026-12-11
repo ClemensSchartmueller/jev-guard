@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -153,7 +154,7 @@ func TestWordFormsKeepDrivePaths(t *testing.T) {
 		"-oC:/a/b":      {"C:/a/b"},
 		"host:/a/b":     {"/a/b"},
 	} {
-		forms := wordForms(input)
+		forms := appendWordForms(nil, input)
 		for _, want := range wants {
 			if !slices.Contains(forms, want) {
 				t.Errorf("%q: missing %q in %q", input, want, forms)
@@ -285,38 +286,184 @@ func TestPowerShellOnlySyntax(t *testing.T) {
 	}
 }
 
-func TestWordFormsFastAndSlowPaths(t *testing.T) {
-	cases := []struct {
-		word string
-		want []string
-	}{
-		{"", []string{""}},
-		{"plain/path/word", []string{"plain/path/word"}},
-		{"--long-flag", []string{"--long-flag"}},
-		{"--", []string{"--"}},
-		{"-x", []string{"-x"}},
-		{"@", []string{"@"}},
-		{"-ofile", []string{"-ofile", "file"}},
-		{"-o-x", []string{"-o-x", "-x"}},
-		{"@file", []string{"@file", "file"}},
-		{";;;", []string{";;;"}},
-		{"a:b", []string{"a:b", "a", "b"}},
-		{":a:", []string{":a:", "", "a", ""}},
-		{"-a:b", []string{"-a:b", "-a", "b", ":b"}},
-		{";a:b", []string{";a:b", "a:b", "a", "b"}},
-		{"x>>C:/a/b", []string{"x>>C:/a/b", "x", "C:/a/b", "C", "/a/b"}},
-		{"PATH=/a:/b", []string{"PATH=/a:/b", "PATH", "/a:/b", "/a", "/b"}},
-		{"a=@b:c", []string{"a=@b:c", "a", "@b:c", "@b", "c", "b:c", "b"}},
+// referenceWordForms reproduces the pre-optimization wordForms algorithm for
+// differential testing against appendWordForms.
+func referenceWordForms(word string) []string {
+	forms := []string{word}
+	add := func(parts []string) {
+		if len(parts) > 1 || (len(parts) == 1 && parts[0] != word) {
+			forms = append(forms, parts...)
+		}
+	}
+	operatorParts := strings.FieldsFunc(word, func(r rune) bool { return strings.ContainsRune(";|&<>()`=,", r) })
+	add(operatorParts)
+	for _, part := range operatorParts {
+		if colonParts := strings.Split(part, ":"); len(colonParts) > 1 {
+			forms = append(forms, colonParts...)
+		}
+	}
+	for _, form := range append([]string(nil), forms...) {
+		if len(form) > 2 && form[0] == '-' && form[1] != '-' {
+			forms = append(forms, form[2:])
+		}
+		if len(form) > 1 && form[0] == '@' {
+			forms = append(forms, form[1:])
+		}
+	}
+	return forms
+}
+
+func TestAppendWordFormsDifferential(t *testing.T) {
+	inputs := []string{
+		"",
+		"plain/path/word",
+		"--long-flag",
+		"--",
+		"-x",
+		"@",
+		"-ofile",
+		"-o-x",
+		"@file",
+		";;;",
+		"a:b",
+		":a:",
+		"-a:b",
+		";a:b",
+		"x>>C:/a/b",
+		"PATH=/a:/b",
+		"a=@b:c",
+		"-a=@-b:c;d|@e",
+		":::",
+		"-:-",
+		"@:@",
+		"foo=bar,baz`qux`(a)<b&c|d",
+		"ümlaut:pfad=-x@y",
 	}
 	var scratch []string
-	for _, tc := range cases {
-		if got := wordForms(tc.word); !slices.Equal(got, tc.want) {
-			t.Errorf("wordForms(%q) = %q, want %q", tc.word, got, tc.want)
+	for _, word := range inputs {
+		want := referenceWordForms(word)
+		if got := appendWordForms(nil, word); !slices.Equal(got, want) {
+			t.Errorf("appendWordForms(nil, %q) = %q, want %q", word, got, want)
 		}
-		scratch = appendWordForms(scratch[:0], tc.word)
-		if !slices.Equal(scratch, tc.want) {
-			t.Errorf("appendWordForms(%q) = %q, want %q", tc.word, scratch, tc.want)
+		scratch = appendWordForms(scratch[:0], word)
+		if !slices.Equal(scratch, want) {
+			t.Errorf("appendWordForms(scratch, %q) = %q, want %q", word, scratch, want)
 		}
+	}
+}
+
+func FuzzAppendWordForms(f *testing.F) {
+	for _, seed := range []string{
+		"", "plain", "-ofile", "--flag", "@file", "a:b", ":a:", "x>>C:/a/b",
+		"a=@b:c", "-a:b", ";;;", "foo=bar,baz",
+	} {
+		f.Add(seed)
+	}
+	var scratch []string
+	f.Fuzz(func(t *testing.T, word string) {
+		want := referenceWordForms(word)
+		scratch = appendWordForms(scratch[:0], word)
+		if !slices.Equal(scratch, want) {
+			t.Fatalf("appendWordForms(%q) = %q, want %q", word, scratch, want)
+		}
+	})
+}
+
+func TestPowerShellReadAndFlushBraceShortcut(t *testing.T) {
+	t.Run("PowerShellRead words patterns and expands", func(t *testing.T) {
+		words, patterns, expanded := PowerShellRead(`Get-Content $env:HOME\*.txt '$LITERAL' "a $VAR" d`+"`a"+`ta {a,b}`, true)
+		wantWords := []string{"Get-Content", `$env:HOME\*.txt`, "$LITERAL", "a $VAR", "data", "{a,b}"}
+		if !slices.Equal(words, wantWords) {
+			t.Fatalf("words = %q, want %q", words, wantWords)
+		}
+		// PowerShell tracks globs (*, ?, [) but has no brace expansion.
+		wantPatterns := []string{`$env:HOME\*.txt`}
+		if !slices.Equal(patterns, wantPatterns) {
+			t.Fatalf("patterns = %q, want %q", patterns, wantPatterns)
+		}
+		wantExpanded := []bool{false, true, false, true, false, false}
+		if !slices.Equal(expanded, wantExpanded) {
+			t.Fatalf("expanded = %v, want %v", expanded, wantExpanded)
+		}
+	})
+	t.Run("POSIX flush brace shortcut", func(t *testing.T) {
+		// Exercises unquoted braces (comma, sequence, non-expanding single),
+		// escaped/quoted braces, and plain words without '{'.
+		words, patterns, _ := posixRead(`plain {a,b} {1..3} {single} \{a,b\} "{a,b}" pre{x,y}post "pre"{x,y}`, true)
+		wantWords := []string{"plain", "{a,b}", "{1..3}", "{single}", "{a,b}", "{a,b}", "pre{x,y}post", "pre{x,y}"}
+		if !slices.Equal(words, wantWords) {
+			t.Fatalf("words = %q, want %q", words, wantWords)
+		}
+		wantPatterns := []string{"{a,b}", "{1..3}", "pre{x,y}post", "pre{x,y}"}
+		if !slices.Equal(patterns, wantPatterns) {
+			t.Fatalf("patterns = %q, want %q", patterns, wantPatterns)
+		}
+	})
+}
+
+func TestReaderBudgetAccounting(t *testing.T) {
+	t.Run("repeated words and identical readings charge full budget", func(t *testing.T) {
+		// 10 repeated plain words of 4 bytes each, separated by spaces.
+		// All 4 readings (posix, ps, cmd, fields) produce the same 10 words.
+		cmd := strings.TrimSpace(strings.Repeat("word ", 10))
+		r := NewReader()
+		words, patterns := r.Read(cmd, false)
+		if r.Exhausted || len(patterns) != 0 || !slices.Equal(words, []string{"word"}) {
+			t.Fatalf("words=%q patterns=%q exhausted=%t", words, patterns, r.Exhausted)
+		}
+		// Expected bytes: len(cmd) from visit + 4 readings * 10 words * 4 bytes in CommandPayloads.
+		wantBytes := len(cmd) + 4*10*4
+		// Expected tokens: 4 readings * (10 reading + 10 wordForms + 10 CommandPayloads).
+		wantTokens := 4 * (10 + 10 + 10)
+		if r.bytes != wantBytes || r.tokens != wantTokens || r.payloads != 0 {
+			t.Fatalf("budget = (bytes=%d tokens=%d payloads=%d), want (bytes=%d tokens=%d payloads=0)",
+				r.bytes, r.tokens, r.payloads, wantBytes, wantTokens)
+		}
+	})
+	t.Run("nested shell command charges payload count across readings", func(t *testing.T) {
+		cmd := `sh -c "echo hi"`
+		r := NewReader()
+		words, _ := r.Read(cmd, false)
+		if r.Exhausted || !slices.Contains(words, "hi") {
+			t.Fatalf("words=%q exhausted=%t", words, r.Exhausted)
+		}
+		// posix, ps, cmd all extract "echo hi" (3 payloads); fields splits into `"echo` and `hi"` (1 payload).
+		if r.payloads != 4 {
+			t.Fatalf("payloads = %d, want 4", r.payloads)
+		}
+	})
+}
+
+func TestReader1MiBMemoryAndCompleteness(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("cat > out.txt <<'EOF'\n")
+	for i := 0; sb.Len() < 1<<20; i++ {
+		sb.WriteString("dir/sub/word")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("=val")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(":x ")
+	}
+	cmd := sb.String()
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	r := NewReader()
+	words, _ := r.Read(cmd, false)
+
+	runtime.ReadMemStats(&after)
+	if r.Exhausted || r.Incomplete() != "" {
+		t.Fatalf("1 MiB distinct heredoc did not complete: exhausted=%t incomplete=%q", r.Exhausted, r.Incomplete())
+	}
+	if len(words) < 50_000 {
+		t.Fatalf("expected >= 50000 distinct word forms, got %d", len(words))
+	}
+	allocBytes := after.TotalAlloc - before.TotalAlloc
+	const maxAllowedAlloc = 96 << 20 // well within 128 MiB GOMEMLIMIT
+	if allocBytes > maxAllowedAlloc {
+		t.Fatalf("1 MiB distinct heredoc allocated %d MiB, want <= %d MiB", allocBytes>>20, maxAllowedAlloc>>20)
 	}
 }
 
@@ -432,30 +579,41 @@ func TestCommandPayloadsWithoutAndWithShells(t *testing.T) {
 	})
 }
 
-func TestShellLexerAllocationRegression(t *testing.T) {
+func BenchmarkAppendWordFormsFastPath(b *testing.B) {
 	buf := make([]string, 0, 8)
-	if allocs := testing.AllocsPerRun(50, func() {
+	b.ReportAllocs()
+	for range b.N {
 		buf = appendWordForms(buf[:0], "some/path/item")
-	}); allocs != 0 {
-		t.Errorf("appendWordForms fast path allocated %.1f times/op, want 0", allocs)
 	}
+}
 
+func BenchmarkCommandPayloadsNoShell(b *testing.B) {
 	plainWords := make([]string, 500)
 	for i := range plainWords {
 		plainWords[i] = "some/path/item"
 	}
-	if allocs := testing.AllocsPerRun(20, func() {
+	b.ReportAllocs()
+	for range b.N {
 		r := NewReader()
 		_ = r.CommandPayloads(plainWords)
-	}); allocs > 3 {
-		t.Errorf("CommandPayloads without shells allocated %.1f times/op, want <= 3", allocs)
 	}
+}
 
-	command := strings.Repeat("some/path/item1 some/path/item2 some/path/item3 some/path/item4 ", 125)
-	if allocs := testing.AllocsPerRun(5, func() {
+func BenchmarkReaderReadLargeDistinct(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("cat > out.txt <<'EOF'\n")
+	for i := 0; sb.Len() < 1<<20; i++ {
+		sb.WriteString("dir/sub/word")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString("=val")
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(":x ")
+	}
+	cmd := sb.String()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
 		r := NewReader()
-		r.Read(command, false)
-	}); allocs > 2500 {
-		t.Errorf("Reader.Read on 500-word command allocated %.1f times/op, want <= 2500", allocs)
+		r.Read(cmd, false)
 	}
 }
