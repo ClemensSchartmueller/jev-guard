@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// writeLegacyState writes a flat session file as releases before per-session
-// directories stored it (<sessions>/<key>.json).
-func writeLegacyState(t *testing.T, sessionID string, state SessionState) string {
+// writeFlatState writes a pre-upgrade flat session file (<sessions>/<key>.json).
+func writeFlatState(t *testing.T, sessionID string, state SessionState) string {
 	t.Helper()
 	dir := GetSessionsDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -22,29 +21,29 @@ func writeLegacyState(t *testing.T, sessionID string, state SessionState) string
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, SafeSessionDirName(sessionID)+".json")
+	path := filepath.Join(dir, SafeSessionFileName(sessionID))
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-// writeLegacyMarker writes a flat marker (<sessions>/<key>.json.<kind>.<id>).
-func writeLegacyMarker(t *testing.T, sessionID, kind, id string, rec markerRecord) string {
+// writeFlatMarker writes a pre-upgrade flat marker (<sessions>/<key>.json.<kind>.<id>).
+func writeFlatMarker(t *testing.T, sessionID, kind, id string, rec markerRecord) string {
 	t.Helper()
 	dir := GetSessionsDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(rec)
-	path := filepath.Join(dir, SafeSessionDirName(sessionID)+".json."+kind+"."+id)
+	path := filepath.Join(dir, SafeSessionFileName(sessionID)+"."+kind+"."+id)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-func TestLoadSession_KeepsLegacyFlatSignals(t *testing.T) {
+func TestLoadSession_ReadsFlatSignalsWithoutTakingLocks(t *testing.T) {
 	now := time.Now().UTC()
 	cases := []struct {
 		name        string
@@ -56,26 +55,26 @@ func TestLoadSession_KeepsLegacyFlatSignals(t *testing.T) {
 	}{
 		{
 			name: "aborted state file",
-			id:   "legacy-abort",
+			id:   "flat-abort",
 			setup: func(t *testing.T, id string) {
-				writeLegacyState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: now})
+				writeFlatState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: now})
 			},
 			wantAborted: true,
 		},
 		{
 			name: "abort marker only",
-			id:   "legacy-abort-marker",
+			id:   "flat-abort-marker",
 			setup: func(t *testing.T, id string) {
-				writeLegacyMarker(t, id, abortMarkerKind, "e1", markerRecord{SessionID: id})
+				writeFlatMarker(t, id, abortMarkerKind, "e1", markerRecord{SessionID: id})
 			},
 			wantAborted: true,
 		},
 		{
 			name: "taint marker beside a prompt",
-			id:   "legacy-taint",
+			id:   "flat-taint",
 			setup: func(t *testing.T, id string) {
-				writeLegacyState(t, id, SessionState{SessionID: id, Prompt: "run tests", UpdatedAt: now})
-				writeLegacyMarker(t, id, taintMarkerKind, "e2", markerRecord{SessionID: id, ToolName: "WebFetch", At: now})
+				writeFlatState(t, id, SessionState{SessionID: id, Prompt: "run tests", UpdatedAt: now})
+				writeFlatMarker(t, id, taintMarkerKind, "e2", markerRecord{SessionID: id, ToolName: "WebFetch", At: now})
 			},
 			wantTainted: true,
 			wantPrompt:  "run tests",
@@ -84,7 +83,7 @@ func TestLoadSession_KeepsLegacyFlatSignals(t *testing.T) {
 			name: "hashed session ID",
 			id:   "Mixed Case Session",
 			setup: func(t *testing.T, id string) {
-				writeLegacyState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: now})
+				writeFlatState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: now})
 			},
 			wantAborted: true,
 		},
@@ -93,31 +92,37 @@ func TestLoadSession_KeepsLegacyFlatSignals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setupTestJevguardDir(t)
 			tc.setup(t, tc.id)
+
+			// Hold the per-session lock to verify LoadSession remains lock-free (invariant 5).
+			held, err := acquireLock(sessionLockPath(tc.id), false, false, nil)
+			if err != nil || held == nil {
+				t.Fatalf("acquireLock: %v", err)
+			}
+			t.Cleanup(func() { held.release(false) })
+
 			got, err := LoadSession(tc.id)
 			if err != nil {
 				t.Fatalf("LoadSession: %v", err)
 			}
 			if got == nil {
-				t.Fatal("LoadSession returned nil: legacy signal lost")
+				t.Fatal("LoadSession returned nil: flat signal lost")
 			}
 			if got.Aborted != tc.wantAborted || got.Tainted != tc.wantTainted || got.Prompt != tc.wantPrompt {
 				t.Fatalf("LoadSession = aborted %v tainted %v prompt %q, want %v %v %q",
 					got.Aborted, got.Tainted, got.Prompt, tc.wantAborted, tc.wantTainted, tc.wantPrompt)
 			}
-			// The legacy files now live in the session's directory.
-			entries, _ := os.ReadDir(GetSessionsDir())
-			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), SafeSessionDirName(tc.id)+".json") && !strings.HasSuffix(e.Name(), ".lock") {
-					t.Errorf("legacy file %s left after migration", e.Name())
-				}
+			// LoadSession must never create a flat .json.lock file.
+			flatLock := filepath.Join(GetSessionsDir(), SafeSessionFileName(tc.id)+".lock")
+			if exists(flatLock) {
+				t.Fatalf("LoadSession created flat lock file %s", flatLock)
 			}
 		})
 	}
 }
 
-func TestLoadSession_LegacyMarkerKeepsItsAge(t *testing.T) {
+func TestLoadSession_FlatMarkerKeepsItsAge(t *testing.T) {
 	setupTestJevguardDir(t)
-	p := writeLegacyMarker(t, "aged", abortMarkerKind, "e1", markerRecord{SessionID: "aged"})
+	p := writeFlatMarker(t, "aged", abortMarkerKind, "e1", markerRecord{SessionID: "aged"})
 	old := time.Now().Add(-2 * SessionTTL())
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
@@ -127,7 +132,7 @@ func TestLoadSession_LegacyMarkerKeepsItsAge(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	if got != nil {
-		t.Fatalf("expired legacy abort marker revived: %+v", got)
+		t.Fatalf("expired flat abort marker revived: %+v", got)
 	}
 }
 
@@ -147,36 +152,42 @@ func TestLoadSession_IgnoresBareHashLegacyNames(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	if !exists(path) {
-		t.Fatal("bare-hash legacy file was moved")
+		t.Fatal("bare-hash legacy file was removed")
 	}
 	if exists(filepath.Join(dir, bare)) {
 		t.Fatal("bare-hash legacy file got a session directory")
 	}
 }
 
-func TestLegacyAbortBesideNewState_HoldsUntilNextPrompt(t *testing.T) {
+func TestFlatAbortBesideNewState_HoldsUntilNextPrompt(t *testing.T) {
 	setupTestJevguardDir(t)
 	id := "mixed"
 	if err := SaveSession(&SessionState{SessionID: id, Prompt: "deploy"}); err != nil {
 		t.Fatal(err)
 	}
 	// A previous release recorded a stop after the new state was written.
-	legacy := writeLegacyState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: time.Now().UTC()})
+	flat := writeFlatState(t, id, SessionState{SessionID: id, Aborted: true, UpdatedAt: time.Now().UTC()})
 
 	got, err := LoadSession(id)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
 	if got == nil || !got.Aborted || got.Prompt != "" {
-		t.Fatalf("legacy abort lost beside new state: %+v", got)
-	}
-	if exists(legacy) {
-		t.Fatal("legacy state left in place after its signal moved")
+		t.Fatalf("flat abort lost beside new state: %+v", got)
 	}
 
-	// A positive prompt retires the moved abort, as for any abort marker.
+	// EndTurn preserves the flat abort.
+	aborted, err := EndTurn(id)
+	if err != nil || !aborted {
+		t.Fatalf("EndTurn = %v, %v; want aborted=true", aborted, err)
+	}
+
+	// A positive prompt retires the flat state file and resumes work.
 	if err := SaveSession(&SessionState{SessionID: id, Prompt: "continue"}); err != nil {
 		t.Fatal(err)
+	}
+	if exists(flat) {
+		t.Fatal("flat state left in place after next prompt")
 	}
 	got, err = LoadSession(id)
 	if err != nil || got == nil || got.Aborted || got.Prompt != "continue" {
@@ -184,54 +195,67 @@ func TestLegacyAbortBesideNewState_HoldsUntilNextPrompt(t *testing.T) {
 	}
 }
 
-func TestLegacyFileWrittenAfterCheck_StillMigrated(t *testing.T) {
+func TestFlatCheckStamp_SticksImmediatelyAndDetectsLateFlatMarker(t *testing.T) {
 	setupTestJevguardDir(t)
+	oldSettle := flatCheckSettle
+	flatCheckSettle = 0
+	t.Cleanup(func() { flatCheckSettle = oldSettle })
+
 	if err := SaveSession(&SessionState{SessionID: "first", Prompt: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	// Age the directory past the settle time so the next loads record a check.
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(GetSessionsDir(), past, past); err != nil {
+	if _, err := LoadSession("first"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
-		if _, err := LoadSession("first"); err != nil {
-			t.Fatal(err)
-		}
+	checkPath := filepath.Join(GetSessionsDir(), flatCheckName)
+	checkInfo, err := os.Lstat(checkPath)
+	if err != nil {
+		t.Fatalf("flat check stamp not created: %v", err)
 	}
-	check := filepath.Join(GetSessionsDir(), legacyCheckName)
-	if info, err := os.Stat(check); err != nil || !info.ModTime().Equal(past) {
-		t.Fatalf("check not recorded at the directory time: %v", err)
+	rootInfo, err := os.Stat(GetSessionsDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	writeLegacyMarker(t, "late", abortMarkerKind, "e1", markerRecord{SessionID: "late"})
+	if checkInfo.ModTime().Before(rootInfo.ModTime()) {
+		t.Fatalf("first flat check stamp did not stick: check=%v < root=%v", checkInfo.ModTime(), rootInfo.ModTime())
+	}
+
+	// Backdate the stamp file (regular file, works on Windows too) so a newly
+	// written flat marker is guaranteed to be newer than the stamp even within
+	// the same coarse filesystem timer tick.
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(checkPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	writeFlatMarker(t, "late", abortMarkerKind, "e1", markerRecord{SessionID: "late"})
 	got, err := LoadSession("late")
 	if err != nil || got == nil || !got.Aborted {
 		t.Fatalf("LoadSession(late) = %+v, %v; want aborted", got, err)
 	}
 }
 
-func TestUnreadableLegacyBesideNewState_FailsClosedAndClearRecovers(t *testing.T) {
+func TestUnreadableFlatBesideNewState_FailsClosedAndClearRecovers(t *testing.T) {
 	setupTestJevguardDir(t)
-	id := "bad-legacy"
+	id := "bad-flat"
 	if err := SaveSession(&SessionState{SessionID: id, Prompt: "work"}); err != nil {
 		t.Fatal(err)
 	}
-	legacy := filepath.Join(GetSessionsDir(), id+".json")
-	if err := os.WriteFile(legacy, []byte("{corrupt"), 0600); err != nil {
+	flat := filepath.Join(GetSessionsDir(), id+".json")
+	if err := os.WriteFile(flat, []byte("{corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	marker := writeLegacyMarker(t, id, taintMarkerKind, "e9", markerRecord{SessionID: id})
+	marker := writeFlatMarker(t, id, taintMarkerKind, "e9", markerRecord{SessionID: id})
 	if _, err := LoadSession(id); err == nil {
-		t.Fatal("LoadSession ignored an unreadable legacy session file")
+		t.Fatal("LoadSession ignored an unreadable flat session file")
 	}
 	if err := ClearSession(id); err != nil {
 		t.Fatalf("ClearSession: %v", err)
 	}
-	if exists(legacy) {
-		t.Fatal("ClearSession left the legacy session file")
+	if exists(flat) {
+		t.Fatal("ClearSession left the flat session file")
 	}
 	if exists(marker) {
-		t.Fatal("ClearSession left the legacy marker")
+		t.Fatal("ClearSession left the flat marker")
 	}
 	got, err := LoadSession(id)
 	if err != nil || got != nil {

@@ -70,6 +70,13 @@ func TestMarkersFor_RejectsSymlinks(t *testing.T) {
 		if _, err := LoadSession("symdir"); err == nil {
 			t.Fatal("LoadSession must fail closed on a symlink session directory")
 		}
+		scan, err := ScanSessions()
+		if err != nil {
+			t.Fatalf("ScanSessions: %v", err)
+		}
+		if len(scan.Unreadable) != 1 || scan.Unreadable[0].FileName != "symdir" {
+			t.Fatalf("ScanSessions Unreadable = %+v, want [symdir]", scan.Unreadable)
+		}
 	})
 
 	t.Run("symlink marker file", func(t *testing.T) {
@@ -215,7 +222,7 @@ func TestUpgradeCompatibility_ScanClearAndSweepMixedLayout(t *testing.T) {
 		}
 	})
 
-	t.Run("ClearAllSessions cleans both new dirs and legacy flat files", func(t *testing.T) {
+	t.Run("ClearAllSessions cleans both new dirs and flat files without unlinking lock files", func(t *testing.T) {
 		setupTestJevguardDir(t)
 		dir := GetSessionsDir()
 		if err := SaveSession(&SessionState{SessionID: "new-s", Prompt: "work"}); err != nil {
@@ -224,14 +231,14 @@ func TestUpgradeCompatibility_ScanClearAndSweepMixedLayout(t *testing.T) {
 		if err := writeMarker(taintMarkerPath("new-s"), markerRecord{SessionID: "new-s"}); err != nil {
 			t.Fatal(err)
 		}
-		legacyFiles := []string{
+		flatRemovable := []string{
 			filepath.Join(dir, "old.json"),
-			filepath.Join(dir, "old.json.lock"),
 			filepath.Join(dir, "old.json.taint.1"),
 			filepath.Join(dir, "old.json.abort.2"),
 			filepath.Join(dir, "old.json.tmp.999"),
 		}
-		for _, p := range legacyFiles {
+		flatLock := filepath.Join(dir, "old.json.lock")
+		for _, p := range append(flatRemovable, flatLock) {
 			if err := os.WriteFile(p, []byte("{}"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -243,10 +250,13 @@ func TestUpgradeCompatibility_ScanClearAndSweepMixedLayout(t *testing.T) {
 		if got, err := LoadSession("new-s"); err != nil || got != nil {
 			t.Fatalf("new session survived ClearAllSessions: %+v, %v", got, err)
 		}
-		for _, p := range legacyFiles {
+		for _, p := range flatRemovable {
 			if exists(p) {
-				t.Errorf("legacy file survived ClearAllSessions: %s", p)
+				t.Errorf("flat file survived ClearAllSessions: %s", p)
 			}
+		}
+		if !exists(flatLock) {
+			t.Errorf("ClearAllSessions unlinked flat lock file %s without holding its lock", flatLock)
 		}
 	})
 

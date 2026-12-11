@@ -173,23 +173,8 @@ type sessionMarkers struct {
 	abort []string
 }
 
-// listMarkers groups the marker files in the sessions directory by session
-// file base name.
-func listMarkers() (map[string]*sessionMarkers, error) {
-	dir := GetSessionsDir()
-	if dir == "" {
-		return nil, errSessionStateUnavailable
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]*sessionMarkers{}, nil
-		}
-		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
-	}
-	return groupMarkers(entries), nil
-}
-
+// groupMarkers groups flat-layout marker files in the sessions directory by
+// session file base name, ignoring bare-hash legacy names.
 func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	groups := map[string]*sessionMarkers{}
 	dir := GetSessionsDir()

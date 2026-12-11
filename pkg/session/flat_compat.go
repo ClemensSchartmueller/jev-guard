@@ -1,0 +1,238 @@
+package session
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+// Releases before per-session directories stored every session as flat files
+// directly inside ~/.jevguard/sessions/: <key>.json, <key>.json.lock, and
+// markers <key>.json.taint.<id> / <key>.json.abort.<id>, where <key> is
+// SafeSessionDirName(sessionID).
+//
+// To preserve active abort and taint holds across an upgrade without taking
+// locks on the read path (preserving marker ordering invariant 5) and without
+// scanning unrelated sessions on every hook:
+//
+//   - LoadSession reads <key>.json directly (O(1) single-path lookup, no lock)
+//     and checks for flat markers only when the sessions directory has changed
+//     since the last check that found none (tracked by flatCheckName).
+//   - Writers (SaveSession, EndTurn, ClearSession, ClearPositiveIntent,
+//     MarkTainted) retire flat markers and remove <key>.json under the
+//     session's own session.lock so cleared signals never resurrect.
+//   - Bare 32-hex legacy hash names (legacySessionHash) remain ignored.
+//   - Flat lock files (<key>.json.lock) are never created or unlinked here;
+//     the sweep reaps idle ones only while holding their lock.
+const flatCheckName = ".flat-checked"
+
+// flatCheckSettle is how old the sessions directory's modification time must
+// be before a no-flat-markers check is stamped, covering coarse OS timer ticks
+// (Linux ~4 ms, Windows ~15.6 ms) without delaying hot-path caching for seconds.
+var flatCheckSettle = 50 * time.Millisecond
+
+// flatStatePath returns the flat-layout state file path (<sessions>/<key>.json)
+// for sessionID, or "" when the account home is unavailable.
+func flatStatePath(sessionID string) string {
+	dir := GetSessionsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, SafeSessionFileName(sessionID))
+}
+
+// readFlatState reads a session's pre-upgrade flat state file (<key>.json)
+// without taking any lock. Returns nil, nil when absent or expired, and an
+// error (fail closed) if the path is a symlink, non-regular, unreadable, or
+// corrupt.
+func readFlatState(sessionID string) (*SessionState, error) {
+	path := flatStatePath(sessionID)
+	if path == "" {
+		return nil, errSessionStateUnavailable
+	}
+	info, err := statWithRetry(os.Lstat, path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to inspect flat session file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing symlink session file %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("flat session path is not a regular file: %s", path)
+	}
+	state, expired, err := readSessionFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if expired {
+		return nil, nil
+	}
+	return state, nil
+}
+
+// removeFlatState deletes a session's flat state file (<key>.json) if present.
+func removeFlatState(sessionID string) error {
+	path := flatStatePath(sessionID)
+	if path == "" {
+		return errSessionStateUnavailable
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove flat session file: %w", err)
+	}
+	return nil
+}
+
+// mergeFlatState combines a session's per-session state.json with any active
+// signals from a pre-upgrade flat <key>.json file. When state is nil, flat
+// becomes the state; when both exist, active abort and taint signals from flat
+// are folded conservatively into state.
+func mergeFlatState(state, flat *SessionState) *SessionState {
+	if flat == nil {
+		return state
+	}
+	if state == nil {
+		return flat
+	}
+	if flat.Tainted && !state.Tainted {
+		state.Tainted = true
+		state.TaintSource = flat.TaintSource
+	}
+	if flat.Aborted {
+		state.Aborted = true
+		state.Prompt = ""
+	}
+	return state
+}
+
+// flatMarkersFor lists any flat-layout markers (<key>.json.taint.* and
+// <key>.json.abort.*) for sessionID without taking any lock. When the sessions
+// directory has not changed since the last check that found no flat markers,
+// it skips listing the directory entirely (O(1)).
+func flatMarkersFor(sessionID string) (*sessionMarkers, error) {
+	root := GetSessionsDir()
+	if root == "" {
+		return nil, errSessionStateUnavailable
+	}
+	m := &sessionMarkers{}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return m, nil
+		}
+		return nil, fmt.Errorf("failed to inspect sessions directory: %w", err)
+	}
+	checkPath := filepath.Join(root, flatCheckName)
+	if info, err := os.Lstat(checkPath); err == nil && info.Mode().IsRegular() && !info.ModTime().Before(rootInfo.ModTime()) {
+		return m, nil
+	}
+
+	f, err := os.Open(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return m, nil
+		}
+		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+	}
+	defer f.Close()
+
+	wantBase := SafeSessionFileName(sessionID)
+	anyFlatMarkers := false
+	for {
+		names, readErr := f.Readdirnames(256)
+		for _, name := range names {
+			base, _, ok := parseMarkerName(name)
+			if !ok || isLegacySessionFile(base) {
+				continue
+			}
+			anyFlatMarkers = true
+			if base != wantBase {
+				continue
+			}
+			path := filepath.Join(root, name)
+			info, statErr := statWithRetry(os.Lstat, path)
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			if statErr != nil {
+				return nil, fmt.Errorf("failed to inspect flat marker %s: %w", path, statErr)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("refusing symlink marker %s", path)
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			m.Paths = append(m.Paths, path)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("failed to read sessions directory: %w", readErr)
+		}
+	}
+
+	if !anyFlatMarkers && time.Since(rootInfo.ModTime()) >= flatCheckSettle {
+		recordFlatCheck(root, checkPath, rootInfo.ModTime())
+	}
+
+	if len(m.Paths) > 0 {
+		sort.Strings(m.Paths)
+		for _, path := range m.Paths {
+			_, kind, _ := parseMarkerName(filepath.Base(path))
+			if kind == taintMarkerKind {
+				m.taint = append(m.taint, path)
+			} else {
+				m.abort = append(m.abort, path)
+			}
+		}
+	}
+	return m, nil
+}
+
+// recordFlatCheck stamps checkPath with the sessions directory's modification
+// time after confirming no flat markers exist. When creating checkPath for the
+// first time, it re-stats root afterwards so the directory mtime bump caused
+// by creating checkPath does not immediately invalidate the stamp.
+func recordFlatCheck(root, checkPath string, rootModTime time.Time) {
+	if info, err := os.Lstat(checkPath); err == nil && info.Mode().IsRegular() {
+		_ = os.Chtimes(checkPath, rootModTime, rootModTime)
+		return
+	}
+	f, err := os.OpenFile(checkPath, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	_ = f.Close()
+	if after, err := os.Stat(root); err == nil {
+		rootModTime = after.ModTime()
+	}
+	_ = os.Chtimes(checkPath, rootModTime, rootModTime)
+}
+
+// allMarkersFor returns both per-session directory markers and any pre-upgrade
+// flat markers for sessionID, without taking any lock.
+func allMarkersFor(sessionID string) (*sessionMarkers, error) {
+	dirMarkers, err := markersFor(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	flatMarkers, err := flatMarkersFor(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(flatMarkers.Paths) == 0 {
+		return dirMarkers, nil
+	}
+	return &sessionMarkers{
+		Paths: append(append([]string{}, dirMarkers.Paths...), flatMarkers.Paths...),
+		taint: append(append([]string{}, dirMarkers.taint...), flatMarkers.taint...),
+		abort: append(append([]string{}, dirMarkers.abort...), flatMarkers.abort...),
+	}, nil
+}
