@@ -693,7 +693,7 @@ func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
 
 func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
 	const reason = "Blocked café 🔒 with a \"quote\" and \\"
-	for _, decision := range []Decision{DecisionDeny, DecisionAllow} {
+	for _, decision := range []Decision{DecisionDeny, DecisionAsk} {
 		t.Run(string(decision), func(t *testing.T) {
 			code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: decision, Reason: reason})
 			if err != nil || code != 0 {
@@ -715,15 +715,35 @@ func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
 	}
 }
 
-func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
-	for _, h := range []HarnessType{HarnessCodex, HarnessClaudeCode} {
-		code, out, err := FormatResponse(h, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code != 0 || string(out) != `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"ok"}}` {
-			t.Fatalf("%s: exit = %d, output = %q", h, code, out)
-		}
+// Codex rejects a bare "permissionDecision":"allow" (it reads it as a hook failure, and from 0.173
+// with onFailure "block" then blocks the call), so a Codex ALLOW is exit 0 with no output.
+func TestFormatResponse_CodexAllowIsSilent(t *testing.T) {
+	pwd := &NormalizedToolCall{Harness: HarnessCodex, TurnKey: "t1", ToolName: "Bash", Command: "pwd", RawArgs: map[string]interface{}{"command": "pwd"}}
+	code, out, err := FormatResponseForCall(pwd, EvaluationResult{Decision: DecisionAllow, Reason: "Trusted read-only operation verified by fast-path"})
+	if err != nil || code != 0 || len(out) != 0 {
+		t.Fatalf("pwd: exit = %d, output = %q, err = %v; want exit 0 with no output", code, out, err)
+	}
+	code, out, err = FormatResponse(HarnessCodex, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+	if err != nil || code != 0 || len(out) != 0 {
+		t.Fatalf("no call context: exit = %d, output = %q, err = %v; want exit 0 with no output", code, out, err)
+	}
+}
+
+func TestFormatResponse_CodexUnknownDecisionDenies(t *testing.T) {
+	code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: Decision("maybe"), Reason: "odd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCodexDeny(t, code, out, "odd")
+}
+
+func TestFormatResponse_ClaudeAllowUnchanged(t *testing.T) {
+	code, out, err := FormatResponse(HarnessClaudeCode, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || string(out) != `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"ok"}}` {
+		t.Fatalf("exit = %d, output = %q", code, out)
 	}
 }
 
