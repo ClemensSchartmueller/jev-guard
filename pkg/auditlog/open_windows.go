@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"unsafe"
 )
 
 // openNoFollow opens path for appending with FILE_FLAG_OPEN_REPARSE_POINT, so a
@@ -62,3 +63,29 @@ func requireDiskFile(path string, h syscall.Handle) error {
 
 // requireDiskFile already validated the handle, and Windows has no Unix mode to clamp.
 func prepareFile(*os.File, os.FileInfo) error { return nil }
+
+var procGetFileInformationByHandleEx = kernel32.NewProc("GetFileInformationByHandleEx")
+
+const fileStandardInfo = 1 // FILE_INFO_BY_HANDLE_CLASS FileStandardInfo
+
+// fileStandardInfoData mirrors FILE_STANDARD_INFO.
+type fileStandardInfoData struct {
+	AllocationSize int64
+	EndOfFile      int64
+	NumberOfLinks  uint32
+	DeletePending  byte
+	Directory      byte
+}
+
+// isRemoved reports whether the open file f no longer has a name: rotation
+// replaced it after it was opened. A POSIX-semantics rename that replaces an
+// open file leaves it delete-pending, possibly still counting its link, so
+// both are checked.
+func isRemoved(f *os.File) (bool, error) {
+	var info fileStandardInfoData
+	r, _, err := procGetFileInformationByHandleEx.Call(f.Fd(), fileStandardInfo, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+	if r == 0 {
+		return false, &os.PathError{Op: "stat", Path: f.Name(), Err: err}
+	}
+	return info.NumberOfLinks == 0 || info.DeletePending != 0, nil
+}

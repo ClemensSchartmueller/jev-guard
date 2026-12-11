@@ -37,3 +37,14 @@ func prepareFile(f *os.File, info os.FileInfo) error {
 	}
 	return nil
 }
+
+// isRemoved reports whether the open file f no longer has a name: rotation
+// replaced it after it was opened.
+func isRemoved(f *os.File) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink == 0, nil
+}

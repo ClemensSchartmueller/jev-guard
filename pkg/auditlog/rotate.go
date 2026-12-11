@@ -17,7 +17,9 @@ import (
 // size again by path before renaming, so a log that another process already
 // rotated is not rotated twice, which would drop a generation. An appender
 // that opened the log before the rename writes its line into the rotated file;
-// lines are never split, because each is one append-mode write.
+// lines are never split, because each is one append-mode write. If a second
+// rotation removed that file before the write, Append notices after writing
+// and writes the line again to the current log (see Append).
 
 // DefaultMaxBytes is the audit log size limit when the user config sets none.
 const DefaultMaxBytes int64 = 25 << 20

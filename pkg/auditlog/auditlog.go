@@ -59,10 +59,37 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 // Append returns a *RotateError: the entry is safe, only the trim was missed,
 // and the next append tries again. Any other error means the entry was not
 // written.
+//
+// Between opening the log and writing, other processes may rotate it twice,
+// so the file this process holds is renamed to .1 and then replaced, and the
+// write lands in a removed file. Append checks the handle after writing and,
+// if the file is gone, writes the entry again to the current log. The removed
+// copy can no longer be read, so this never duplicates an entry. A removal
+// after the check is the normal expiry of an entry already recorded in .1.
 func Append(path string, entry []byte, maxBytes int64) error {
+	line := append(entry, '\n')
+	for attempt := 1; ; attempt++ {
+		removed, err := appendOnce(path, line, maxBytes)
+		if !removed {
+			return err
+		}
+		if attempt == appendRetries {
+			return fmt.Errorf("audit log %s: entry not written: the log was rotated away under each of %d writes", path, appendRetries)
+		}
+	}
+}
+
+// appendRetries bounds how often Append writes an entry again after finding
+// that rotation removed the file it was written to.
+const appendRetries = 5
+
+// appendOnce opens the log, rotates it if due, and writes line. It reports
+// removed when the write went to a file that rotation has since removed, in
+// which case the entry was lost and must be written again.
+func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err error) {
 	f, info, err := openAppend(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var rotateErr error
 	if maxBytes > 0 && info.Size() >= maxBytes {
@@ -82,15 +109,24 @@ func Append(path string, entry []byte, maxBytes int64) error {
 			}
 		}
 	}
-	_, err = f.Write(append(entry, '\n'))
+	if beforeWrite != nil {
+		beforeWrite()
+	}
+	_, err = f.Write(line)
+	if err == nil {
+		removed, err = isRemoved(f)
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return err
+	if err != nil || removed {
+		return removed, err
 	}
-	return rotateErr
+	return false, rotateErr
 }
+
+// beforeWrite, when set by a test, runs between opening the log and writing.
+var beforeWrite func()
 
 // RotateError reports that an entry was written but the log it went to could
 // not be rotated. Callers should warn and carry on: nothing was lost.
