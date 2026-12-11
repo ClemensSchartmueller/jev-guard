@@ -47,3 +47,6 @@ func touchLockFile(f *os.File) error {
 	ft := syscall.NsecToFiletime(time.Now().UnixNano())
 	return syscall.SetFileTime(syscall.Handle(f.Fd()), nil, nil, &ft)
 }
+
+// openNoFollow is zero on Windows; openSweepStamp checks the opened file instead.
+const openNoFollow = 0

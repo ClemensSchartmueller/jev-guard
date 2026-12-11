@@ -580,61 +580,8 @@ func ClearAllSessions() error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
-	if err := clearJudgmentCacheDir(GetJudgmentCacheDir()); err != nil {
+	if _, err := ClearJudgmentCache(); err != nil {
 		return err
-	}
-	return nil
-}
-
-// clearJudgmentCacheDir removes cached judgment files and empty shard directories
-// inside cacheDir without following symlinks.
-func clearJudgmentCacheDir(cacheDir string) error {
-	if cacheDir == "" {
-		return nil
-	}
-	info, err := os.Lstat(cacheDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to inspect judgment cache directory: %w", err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-	entries, err := os.ReadDir(cacheDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to read judgment cache directory: %w", err)
-	}
-	for _, entry := range entries {
-		entryPath := filepath.Join(cacheDir, entry.Name())
-		entryInfo, statErr := os.Lstat(entryPath)
-		if statErr != nil {
-			continue
-		}
-		if entryInfo.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(entryPath)
-			continue
-		}
-		if entryInfo.IsDir() {
-			subEntries, readErr := os.ReadDir(entryPath)
-			if readErr == nil {
-				for _, sub := range subEntries {
-					subPath := filepath.Join(entryPath, sub.Name())
-					if subInfo, err := os.Lstat(subPath); err == nil && !subInfo.IsDir() {
-						_ = os.Remove(subPath)
-					}
-				}
-			}
-			_ = os.Remove(entryPath)
-			continue
-		}
-		if entryInfo.Mode().IsRegular() {
-			_ = os.Remove(entryPath)
-		}
 	}
 	return nil
 }

@@ -14,3 +14,6 @@ func tryLockFile(*os.File) (bool, error) {
 func unlockFile(*os.File) error { return nil }
 
 func touchLockFile(*os.File) error { return nil }
+
+// openNoFollow is zero where no portable flag exists; openSweepStamp checks the opened file instead.
+const openNoFollow = 0

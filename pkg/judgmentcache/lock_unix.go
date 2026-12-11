@@ -33,3 +33,6 @@ func touchLockFile(f *os.File) error {
 	tv := syscall.NsecToTimeval(time.Now().UnixNano())
 	return syscall.Futimes(int(f.Fd()), []syscall.Timeval{tv, tv})
 }
+
+// openNoFollow makes opening the sweep stamp fail on a final symlink.
+const openNoFollow = syscall.O_NOFOLLOW

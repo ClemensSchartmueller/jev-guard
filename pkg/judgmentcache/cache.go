@@ -46,8 +46,9 @@ type CacheStats struct {
 
 // Test seams.
 var (
-	cacheNow = time.Now
-	tempSeq  atomic.Uint64
+	cacheNow       = time.Now
+	tempSeq        atomic.Uint64
+	storeWriteFile = os.WriteFile
 )
 
 // CacheDir returns the user-owned judgment cache directory (~/.jevguard/cache/judgments),
@@ -96,11 +97,11 @@ func isHexShard(name string) bool {
 // Unreadable, corrupt, symlinked, invalid, or expired files are treated as
 // cache misses and removed safely without failing closed.
 func Lookup(key string, hasIntent, pathVerified bool) (*evaluator.JevJudgments, bool) {
-	dir := CacheDir()
-	if dir == "" || !isValidKey(key) {
+	if !isValidKey(key) {
 		return nil, false
 	}
-	if !isSafeExistingDir(dir) {
+	dir, err := session.CheckJudgmentCacheDir()
+	if err != nil {
 		return nil, false
 	}
 	shardDir := filepath.Join(dir, key[:2])
@@ -168,7 +169,8 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) err
 
 	targetPath := filepath.Join(shardDir, key+".json")
 	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", targetPath, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
-	if err := os.WriteFile(tempPath, data, 0600); err != nil {
+	if err := storeWriteFile(tempPath, data, 0600); err != nil {
+		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to write temporary judgment cache file: %w", err)
 	}
 	if err := replaceFile(tempPath, targetPath); err != nil {
@@ -185,15 +187,11 @@ func Stats() (*CacheStats, error) {
 		return nil, ErrCacheUnavailable
 	}
 	stats := &CacheStats{Dir: dir}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
+	if _, err := session.CheckJudgmentCacheDir(); err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrUnsafeJudgmentCacheDir) {
 			return stats, nil
 		}
 		return nil, fmt.Errorf("failed to inspect judgment cache directory: %w", err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return stats, nil
 	}
 	shards, err := os.ReadDir(dir)
 	if err != nil {
@@ -254,62 +252,13 @@ func Stats() (*CacheStats, error) {
 
 // Clear removes all cached judgment files and empty shard directories under
 // ~/.jevguard/cache/judgments/ without following symlinks. It returns the
-// number of cache entry files removed.
+// number of cache entry files removed, and an error when any file could not be
+// inspected or removed or when the cache directory or a parent is a symlink.
 func Clear() (int, error) {
-	dir := CacheDir()
-	if dir == "" {
+	if CacheDir() == "" {
 		return 0, ErrCacheUnavailable
 	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("failed to inspect judgment cache directory: %w", err)
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return 0, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("failed to read judgment cache directory: %w", err)
-	}
-	removed := 0
-	for _, entry := range entries {
-		entryPath := filepath.Join(dir, entry.Name())
-		entryInfo, statErr := os.Lstat(entryPath)
-		if statErr != nil {
-			continue
-		}
-		if entryInfo.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(entryPath)
-			continue
-		}
-		if entryInfo.IsDir() {
-			subEntries, readErr := os.ReadDir(entryPath)
-			if readErr == nil {
-				for _, sub := range subEntries {
-					subPath := filepath.Join(entryPath, sub.Name())
-					if subInfo, err := os.Lstat(subPath); err == nil && !subInfo.IsDir() {
-						if os.Remove(subPath) == nil && strings.HasSuffix(sub.Name(), ".json") {
-							removed++
-						}
-					}
-				}
-			}
-			_ = os.Remove(entryPath)
-			continue
-		}
-		if entryInfo.Mode().IsRegular() {
-			if os.Remove(entryPath) == nil && strings.HasSuffix(entry.Name(), ".json") {
-				removed++
-			}
-		}
-	}
-	return removed, nil
+	return session.ClearJudgmentCache()
 }
 
 func decodeEntry(data []byte) (*CacheEntry, bool) {

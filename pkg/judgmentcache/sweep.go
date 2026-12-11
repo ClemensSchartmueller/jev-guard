@@ -2,11 +2,14 @@ package judgmentcache
 
 import (
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"jev-guard/pkg/session"
 )
 
 // Sweep parameters. Variables so tests can shorten or override them.
@@ -22,6 +25,10 @@ var (
 	sweepOpenFile = openSharedFile
 	sweepRemove   = os.Remove
 
+	// sweepStartShard picks the shard a pass starts from, so passes that run
+	// out of budget still cover every shard over time.
+	sweepStartShard = func(n int) int { return rand.IntN(n) }
+
 	// sweepLockedHook runs after MaybeSweep takes the coordination lock.
 	// Tests use it to hold the lock while another MaybeSweep runs.
 	sweepLockedHook func()
@@ -34,23 +41,20 @@ const sweepStampName = ".sweep"
 // when no sweep has started within sweepInterval and no other sweep is running.
 // It never creates the cache directory and never reports an error.
 func MaybeSweep(maxEntries int, maxBytes int64) {
-	dir := CacheDir()
-	if dir == "" {
+	dir, err := session.CheckJudgmentCacheDir()
+	if err != nil {
 		return
 	}
 	stamp := filepath.Join(dir, sweepStampName)
-	if info, err := os.Stat(stamp); err == nil {
-		if recentSweep(info) {
+	if info, err := os.Lstat(stamp); err == nil {
+		if !info.Mode().IsRegular() || recentSweep(info) {
 			return
 		}
 	} else if !os.IsNotExist(err) {
 		return
 	}
-	if !isSafeExistingDir(dir) {
-		return
-	}
-	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
+	f, ok := openSweepStamp(stamp)
+	if !ok {
 		return
 	}
 	defer f.Close()
@@ -71,6 +75,28 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 	Sweep(maxEntries, maxBytes)
 }
 
+// openSweepStamp opens or creates the stamp without following a final symlink
+// where the platform supports it, and returns ok only when the opened file is
+// the regular file named by stamp. Anything else skips maintenance so the
+// stamp's truncate and write never reach another file.
+func openSweepStamp(stamp string) (*os.File, bool) {
+	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_RDWR|openNoFollow, 0600)
+	if err != nil {
+		return nil, false
+	}
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
+		f.Close()
+		return nil, false
+	}
+	named, err := os.Lstat(stamp)
+	if err != nil || !named.Mode().IsRegular() || !os.SameFile(opened, named) {
+		f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
 func recentSweep(info os.FileInfo) bool {
 	age := time.Since(info.ModTime())
 	return info.Size() > 0 && age >= 0 && age < sweepInterval
@@ -88,18 +114,33 @@ func markSweepStamp(f *os.File) bool {
 }
 
 type sweepBudgetState struct {
-	deadline time.Time
-	ops      int
-	out      bool
+	deadline     time.Time
+	scanDeadline time.Time
+	ops          int
+	reserve      int
+	out          bool
+	scanOut      bool
 }
 
+// step spends one unit of the whole pass budget.
 func (b *sweepBudgetState) step() bool {
 	if b.out || b.ops <= 0 || !sweepNow().Before(b.deadline) {
 		b.out = true
+		b.scanOut = true
 		return false
 	}
 	b.ops--
 	return true
+}
+
+// scanStep spends one unit of the scan budget, which stops short of the
+// whole budget so quota eviction always keeps a reserve.
+func (b *sweepBudgetState) scanStep() bool {
+	if b.scanOut || b.ops <= b.reserve || !sweepNow().Before(b.scanDeadline) {
+		b.scanOut = true
+		return false
+	}
+	return b.step()
 }
 
 type liveEntry struct {
@@ -114,39 +155,59 @@ type liveEntry struct {
 // symlinked, and stale temporary files, and evicting the oldest/soonest-to-expire
 // active entries when maxEntries or maxBytes is exceeded. Returns the count of
 // files removed.
+//
+// A pass starts at a varying shard and keeps part of its budget for eviction.
+// When the scan cannot cover every shard, the quotas are applied to the fully
+// scanned shards in proportion to their share of all shards; keys are SHA-256
+// digests, so entries spread evenly and repeated passes bring the whole cache
+// under quota.
 func Sweep(maxEntries int, maxBytes int64) int {
-	dir := CacheDir()
-	if dir == "" || !isSafeExistingDir(dir) {
+	dir, err := session.CheckJudgmentCacheDir()
+	if err != nil {
 		return 0
 	}
 	now := sweepNow()
 	budget := &sweepBudgetState{
-		deadline: now.Add(sweepBudget),
-		ops:      sweepMaxOps,
+		deadline:     now.Add(sweepBudget),
+		scanDeadline: now.Add(sweepBudget - sweepBudget/8),
+		ops:          sweepMaxOps,
+		reserve:      sweepMaxOps / 8,
 	}
-	if !budget.step() {
+	if !budget.scanStep() {
 		return 0
 	}
 	shards, err := sweepReadDir(dir)
 	if err != nil {
 		return 0
 	}
+	hexShards := 0
+	for _, shard := range shards {
+		if isHexShard(shard.Name()) {
+			hexShards++
+		}
+	}
 
 	removed := 0
 	var live []liveEntry
 	var totalBytes int64
+	scannedShards := 0
 	emptyCandidates := make([]string, 0, len(shards))
 
-	for _, shard := range shards {
-		if budget.out {
+	start := 0
+	if len(shards) > 0 {
+		start = sweepStartShard(len(shards)) % len(shards)
+	}
+	for i := range shards {
+		if budget.scanOut {
 			break
 		}
+		shard := shards[(start+i)%len(shards)]
 		name := shard.Name()
 		if name == sweepStampName {
 			continue
 		}
 		shardPath := filepath.Join(dir, name)
-		if !budget.step() {
+		if !budget.scanStep() {
 			break
 		}
 		shardInfo, err := sweepLstat(shardPath)
@@ -154,7 +215,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			continue
 		}
 		if shardInfo.Mode()&os.ModeSymlink != 0 {
-			if budget.step() && sweepRemove(shardPath) == nil {
+			if budget.scanStep() && sweepRemove(shardPath) == nil {
 				removed++
 			}
 			continue
@@ -162,22 +223,23 @@ func Sweep(maxEntries int, maxBytes int64) int {
 		if !shardInfo.IsDir() || !isHexShard(name) {
 			continue
 		}
-		if !budget.step() {
+		if !budget.scanStep() {
 			break
 		}
 		entries, err := sweepReadDir(shardPath)
 		if err != nil {
 			continue
 		}
+		liveBefore, bytesBefore := len(live), totalBytes
 		remainingInShard := 0
 		for _, ent := range entries {
-			if budget.out {
+			if budget.scanOut {
 				remainingInShard++
 				break
 			}
 			entName := ent.Name()
 			fullPath := filepath.Join(shardPath, entName)
-			if !budget.step() {
+			if !budget.scanStep() {
 				remainingInShard++
 				break
 			}
@@ -186,7 +248,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				if budget.step() && sweepRemove(fullPath) == nil {
+				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
 					remainingInShard++
@@ -195,7 +257,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			}
 			if strings.Contains(entName, ".tmp.") {
 				if now.Sub(info.ModTime()) > sweepStaleTempAge {
-					if budget.step() && sweepRemove(fullPath) == nil {
+					if budget.scanStep() && sweepRemove(fullPath) == nil {
 						removed++
 					} else {
 						remainingInShard++
@@ -210,20 +272,20 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
-				if budget.step() && sweepRemove(fullPath) == nil {
+				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
 					remainingInShard++
 				}
 				continue
 			}
-			if !budget.step() {
+			if !budget.scanStep() {
 				remainingInShard++
 				break
 			}
 			data, err := readSweepFile(fullPath, maxCacheEntryBytes)
 			if err != nil {
-				if !os.IsNotExist(err) && budget.step() && sweepRemove(fullPath) == nil {
+				if !os.IsNotExist(err) && budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
 					remainingInShard++
@@ -232,7 +294,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			}
 			parsed, ok := decodeEntry(data)
 			if !ok || !now.Before(parsed.ExpiresAt) {
-				if budget.step() && sweepRemove(fullPath) == nil {
+				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
 					remainingInShard++
@@ -249,13 +311,31 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			})
 			totalBytes += info.Size()
 		}
+		if budget.scanOut {
+			// A partly scanned shard says nothing reliable about its share of
+			// the quota; leave its entries to a later pass.
+			live, totalBytes = live[:liveBefore], bytesBefore
+			break
+		}
+		scannedShards++
 		if remainingInShard == 0 {
 			emptyCandidates = append(emptyCandidates, shardPath)
 		}
 	}
 
+	// Scale the quotas to the share of shards this pass fully scanned.
+	entryLimit, byteLimit := maxEntries, maxBytes
+	if scannedShards < hexShards {
+		if maxEntries > 0 {
+			entryLimit = int(int64(maxEntries) * int64(scannedShards) / int64(hexShards))
+		}
+		if maxBytes > 0 {
+			byteLimit = maxBytes * int64(scannedShards) / int64(hexShards)
+		}
+	}
+
 	// Enforce entry count and disk byte quotas by evicting soonest-to-expire / oldest entries first.
-	needEvict := (maxEntries > 0 && len(live) > maxEntries) || (maxBytes > 0 && totalBytes > maxBytes)
+	needEvict := (maxEntries > 0 && len(live) > entryLimit) || (maxBytes > 0 && totalBytes > byteLimit)
 	if needEvict && !budget.out {
 		sort.Slice(live, func(i, j int) bool {
 			if !live[i].expiresAt.Equal(live[j].expiresAt) {
@@ -268,8 +348,8 @@ func Sweep(maxEntries int, maxBytes int64) int {
 		})
 		remainingCount := len(live)
 		for _, item := range live {
-			overCount := maxEntries > 0 && remainingCount > maxEntries
-			overBytes := maxBytes > 0 && totalBytes > maxBytes
+			overCount := maxEntries > 0 && remainingCount > entryLimit
+			overBytes := maxBytes > 0 && totalBytes > byteLimit
 			if !overCount && !overBytes {
 				break
 			}
