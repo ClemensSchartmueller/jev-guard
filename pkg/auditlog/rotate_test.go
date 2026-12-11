@@ -118,6 +118,26 @@ func TestAppendRefusesDirectoryAtRotatedPath(t *testing.T) {
 	requireRotateRefused(t, path, "not a regular file")
 }
 
+// A hard link at <log>.1 is refused like the log itself, and the file it
+// shares is left untouched.
+func TestAppendRefusesHardLinkAtRotatedPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	shared := filepath.Join(dir, "shared.txt")
+	if err := os.WriteFile(shared, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(shared, path+".1"); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	appendAll(t, path, 12, "line1", "line2")
+
+	requireRotateRefused(t, path, "hard link")
+	if data, err := os.ReadFile(shared); err != nil || string(data) != "original\n" {
+		t.Fatalf("linked file changed: %q, %v", data, err)
+	}
+}
+
 // The rotation lock file is not followed either.
 func TestAppendRefusesSymlinkedLockFile(t *testing.T) {
 	dir := t.TempDir()
