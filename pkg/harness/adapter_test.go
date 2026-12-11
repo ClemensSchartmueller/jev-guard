@@ -715,7 +715,7 @@ func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
 	}
 }
 
-// Codex rejects a bare "permissionDecision":"allow" (it reads it as a hook failure, and 0.176
+// Codex rejects a bare "permissionDecision":"allow" (it reads it as a hook failure, and from 0.173
 // with onFailure "block" then blocks the call), so a Codex ALLOW is exit 0 with no output.
 func TestFormatResponse_CodexAllowIsSilent(t *testing.T) {
 	pwd := &NormalizedToolCall{Harness: HarnessCodex, TurnKey: "t1", ToolName: "Bash", Command: "pwd", RawArgs: map[string]interface{}{"command": "pwd"}}

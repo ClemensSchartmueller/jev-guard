@@ -390,7 +390,7 @@ func FormatResponseForCall(call *NormalizedToolCall, result EvaluationResult) (i
 // Antigravity's "allow" already defers to them (its "auto_approve" would not).
 //
 // Codex gets no output for every ALLOW: it rejects "allow" without "updatedInput" as an
-// unsupported decision and marks the hook run failed, and from 0.176 a hook installed with
+// unsupported decision and marks the hook run failed, and from 0.173 a hook installed with
 // "onFailure": "block" then blocks the call. No output also leaves MCP calls to Codex's own
 // permission rules, as for Claude Code.
 func allowWithoutOutput(call *NormalizedToolCall, decision Decision) bool {
