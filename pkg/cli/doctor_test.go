@@ -698,6 +698,10 @@ func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("original\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(victim)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(victim, path+".lock"); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -705,8 +709,8 @@ func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotation lock "+path+".lock is unusable") {
 		t.Fatalf("symlinked lock should fail, exit %d:\n%s", code, out)
 	}
-	if info, err := os.Stat(victim); err != nil || info.Mode().Perm() != 0644 {
-		t.Fatalf("symlink target changed (err %v)", err)
+	if after, err := os.Stat(victim); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("symlink target changed: mode %v -> %v (err %v)", before.Mode(), after.Mode(), err)
 	}
 }
 
