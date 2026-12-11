@@ -198,7 +198,8 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 			report(doctorOK, "Audit log: directory for %s is writable", cfg.AuditLogPath)
 		}
 	}
-	if cfg.AuditLogPath != "" {
+	if cfg.AuditLogPath != "" && cfg.AuditLogMaxBytes != 0 {
+		// 0 means no audit log at all, not a log without a limit.
 		reportAuditLogRotation(cfg, report)
 	}
 
@@ -513,7 +514,7 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 		size = "0 B (not created yet)"
 	}
 	source := effectiveValue(cfg.Sources["audit_log_max_bytes"], "built-in default")
-	if cfg.AuditLogMaxBytes <= 0 {
+	if cfg.AuditLogMaxBytes < 0 {
 		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
 		return
 	}

@@ -668,6 +668,19 @@ func TestDoctorAuditLogOffByMaxBytesIsOK(t *testing.T) {
 	}
 }
 
+// A limit of 0 is never described as "no limit", even on a config that still
+// carries a path: 0 means no audit log, not a log that is never rotated.
+func TestDoctorAuditLogZeroLimitIsNotNoLimit(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg.AuditLogMaxBytes = 0
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, _ := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if strings.Contains(out, "Audit log size") || strings.Contains(out, "never rotated") {
+		t.Fatalf("a 0 limit was reported as a size limit or as no limit:\n%s", out)
+	}
+}
+
 // A link at the rotated path is reported, and not followed.
 func TestDoctorAuditLogRotatedSymlinkFails(t *testing.T) {
 	dir := t.TempDir()
