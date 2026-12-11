@@ -49,7 +49,10 @@ import (
 //     opening the directory, before each chunk, and before each lstat.
 //   - Visiting sessions charges one unit of a sweepMaxOps budget before each
 //     filesystem call (open, lock, stat, read, remove) and checks the shared
-//     sweepBudget deadline at the same point. Closing or unlocking a file the
+//     sweepBudget deadline at the same point. A session directory is
+//     inspected (at most sweepMaxDirNames names) only when the visit reaches
+//     it, charged the same way; a run that cannot finish inspecting one stops
+//     in front of it. Closing or unlocking a file the
 //     sweep holds is never skipped and is not charged. At most
 //     sweepMaxSessions sessions and sweepMaxMarkers markers per session are
 //     visited. A session file larger than sweepMaxSessionFile is kept without
@@ -108,6 +111,7 @@ var (
 	sweepMaxSessions = 128
 	sweepMaxNames    = 16384 // directory names read per run, skipped ones included
 	sweepMaxEntries  = 1024  // entries in one run's window (each lstat'ed at most once)
+	sweepMaxDirNames = 256   // names inspected in one session directory per run
 	sweepMaxMarkers  = 64    // markers handled per session per run
 	sweepMaxOps      = 1024  // filesystem calls on sessions per run
 	// sweepMaxSessionFile caps how much of a session file the sweep reads.
@@ -254,14 +258,31 @@ func (b *sweepBudgetState) expired() bool {
 	return !sweepNow().Before(b.deadline)
 }
 
-// sweepCandidate is one session the sweep visits: its session file base name,
-// the marker files listed for it, and the position of its first entry in the
-// run's window.
+// sweepCandidate is one session the sweep visits: either a per-session
+// directory (isDir == true) or a pre-upgrade flat session file (isDir == false).
 type sweepCandidate struct {
-	base      string
+	base      string // directory name when isDir, or flat "<name>.json"
+	isDir     bool
+	emptyDir  bool // per-session directory has no files and can be removed directly
+	hasOther  bool // per-session directory contains non-marker/non-state/non-lock entries
 	markers   []string
 	truncated bool // more markers were listed than this run handles
 	first     int
+}
+
+func (c *sweepCandidate) paths(dir string) (sessionDir, sessionPath, lockPath string) {
+	if c.isDir {
+		sessionDir = filepath.Join(dir, c.base)
+		return sessionDir, filepath.Join(sessionDir, sessionStateFileName), filepath.Join(sessionDir, sessionLockFileName)
+	}
+	sessionPath = filepath.Join(dir, c.base)
+	return "", sessionPath, sessionPath + ".lock"
+}
+
+func (c *sweepCandidate) reportFlatGone(gone func(string), path string) {
+	if !c.isDir {
+		gone(path)
+	}
 }
 
 // sweepFrom runs one bounded sweep over the directory entries starting at
@@ -285,11 +306,19 @@ func sweepFrom(start int) (visited, next int) {
 	staleAge := maxDuration(sweepStaleAge, 2*sessionTTL)
 	lockIdle := maxDuration(sweepLockIdle, 4*sessionTTL)
 
-	// Window positions of each entry's session, and ages of regular files.
+	// Visit in listing order, so a run that stops early can resume at the
+	// first session it did not finish: every entry before that session's
+	// first entry belongs to a finished session or to none.
+	ordered := make([]*sweepCandidate, len(window))
+
+	// Legacy flat entries in the top-level sessions directory.
 	ages := map[string]time.Duration{}
 	firsts := map[string]int{}
 	markers := map[string][]string{}
 	for i, e := range window {
+		if e.isDir {
+			continue // inspected when the visit reaches it, below
+		}
 		base := ""
 		if b, _, isMarker := parseMarkerName(e.name); isMarker {
 			base = b
@@ -321,7 +350,7 @@ func sweepFrom(start int) (visited, next int) {
 	for name, age := range ages {
 		switch {
 		case strings.HasSuffix(name, ".json") && age > staleAge:
-			// The modification time bounds the recorded activity from above; it
+			// The modification time bounds the recorded activity from above; its
 			// recorded activity is checked under the lock.
 			candidates[name] = true
 		case strings.HasSuffix(name, ".json.lock") && age > lockIdle:
@@ -332,10 +361,6 @@ func sweepFrom(start int) (visited, next int) {
 			}
 		}
 	}
-	// Visit in listing order, so a run that stops early can resume at the
-	// first session it did not finish: every entry before that session's
-	// first entry belongs to a finished session or to none.
-	ordered := make([]*sweepCandidate, len(window))
 	for base := range candidates {
 		c := &sweepCandidate{base: base, first: firsts[base]}
 		// Only markers already seen to be stale count against the cap, so
@@ -348,18 +373,7 @@ func sweepFrom(start int) (visited, next int) {
 			}
 		}
 		c.truncated = len(c.markers) < len(all)
-		if n := len(c.markers); n > sweepMaxMarkers {
-			// Start at a random stale marker, so markers whose removal keeps
-			// failing cannot hide the rest forever. The rest stay for a
-			// later run.
-			off := rand.IntN(n)
-			rotated := make([]string, 0, sweepMaxMarkers)
-			for i := 0; i < sweepMaxMarkers; i++ {
-				rotated = append(rotated, c.markers[(off+i)%n])
-			}
-			c.markers = rotated
-			c.truncated = true
-		}
+		capSweepMarkers(c)
 		ordered[c.first] = c
 	}
 
@@ -389,7 +403,20 @@ func sweepFrom(start int) (visited, next int) {
 		}
 		return n
 	}
-	for _, c := range ordered {
+	for i, c := range ordered {
+		if window[i].isDir {
+			// Inspection shares the visiting budget, so it can never use up
+			// the run before any session is visited, and a directory it could
+			// not finish stops the cursor in front of it.
+			if visited >= sweepMaxSessions || budget.expired() || budget.out {
+				return visited, cursor(i)
+			}
+			var done bool
+			c, done = inspectSessionDir(filepath.Join(dir, window[i].name), window[i].name, i, staleAge, lockIdle, budget)
+			if !done {
+				return visited, cursor(i)
+			}
+		}
 		if c == nil {
 			continue
 		}
@@ -410,9 +437,142 @@ func sweepFrom(start int) (visited, next int) {
 	return visited, cursor(len(window))
 }
 
+// capSweepMarkers limits c.markers to sweepMaxMarkers, starting at a random
+// offset so markers whose removal keeps failing cannot hide the rest forever.
+func capSweepMarkers(c *sweepCandidate) {
+	if n := len(c.markers); n > sweepMaxMarkers {
+		off := rand.IntN(n)
+		rotated := make([]string, 0, sweepMaxMarkers)
+		for i := 0; i < sweepMaxMarkers; i++ {
+			rotated = append(rotated, c.markers[(off+i)%n])
+		}
+		c.markers = rotated
+		c.truncated = true
+	}
+}
+
+// dirInspect summarizes the entries of one per-session directory during sweep.
+type dirInspect struct {
+	hasLock       bool
+	lockAge       time.Duration
+	hasState      bool
+	stateAge      time.Duration
+	hasOther      bool
+	totalMarkers  int
+	staleMarkers  []string
+	readTruncated bool
+}
+
+func (d *dirInspect) classify(sessionDir, child string, staleAge time.Duration) {
+	childPath := filepath.Join(sessionDir, child)
+	info, statErr := sweepLstat(childPath)
+	if statErr != nil {
+		if !os.IsNotExist(statErr) {
+			d.hasOther = true
+		}
+		return
+	}
+	if !info.Mode().IsRegular() {
+		d.hasOther = true
+		return
+	}
+	age := time.Since(info.ModTime())
+	switch {
+	case child == sessionLockFileName:
+		d.hasLock = true
+		d.lockAge = age
+	case child == sessionStateFileName:
+		d.hasState = true
+		d.stateAge = age
+	default:
+		if _, ok := parseSessionMarkerName(child); ok {
+			d.totalMarkers++
+			if age > staleAge {
+				d.staleMarkers = append(d.staleMarkers, childPath)
+			}
+		} else {
+			d.hasOther = true
+		}
+	}
+}
+
+// inspectSessionDir scans one per-session directory to decide whether
+// sweepSession needs to visit it. It charges budget before each filesystem
+// call (open, each read of names, each lstat) and reads at most
+// sweepMaxDirNames names, so inspecting the first directory of a run always
+// leaves most of the op budget for visiting it. done is false when the budget
+// ran out first; the directory then counts as not inspected.
+func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle time.Duration, budget *sweepBudgetState) (c *sweepCandidate, done bool) {
+	if !budget.step() {
+		return nil, false
+	}
+	f, err := sweepOpen(sessionDir)
+	if err != nil {
+		return nil, true
+	}
+	defer f.Close()
+
+	var d dirInspect
+	seen := 0
+	for seen < sweepMaxDirNames {
+		want := sweepReadChunk
+		if rem := sweepMaxDirNames - seen; rem < want {
+			want = rem
+		}
+		if !budget.step() {
+			return nil, false
+		}
+		names, err := sweepReadNames(f, want)
+		for _, child := range names {
+			seen++
+			if !budget.step() {
+				return nil, false
+			}
+			d.classify(sessionDir, child, staleAge)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return nil, true
+			}
+			break
+		}
+		if seen >= sweepMaxDirNames {
+			// Check if more entries remain beyond the cap.
+			if !budget.step() {
+				return nil, false
+			}
+			if more, moreErr := sweepReadNames(f, 1); len(more) > 0 || (moreErr != nil && !errors.Is(moreErr, io.EOF)) {
+				d.readTruncated = true
+			}
+			break
+		}
+	}
+
+	if !d.hasLock && !d.hasState && d.totalMarkers == 0 && !d.hasOther && !d.readTruncated {
+		return &sweepCandidate{base: name, isDir: true, emptyDir: true, first: first}, true
+	}
+	needsVisit := len(d.staleMarkers) > 0 ||
+		(d.hasState && d.stateAge > staleAge) ||
+		(d.hasLock && d.lockAge > lockIdle && !d.hasState && d.totalMarkers == 0 && !d.hasOther && !d.readTruncated)
+	if !needsVisit {
+		return nil, true
+	}
+	c = &sweepCandidate{
+		base:      name,
+		isDir:     true,
+		hasOther:  d.hasOther,
+		markers:   d.staleMarkers,
+		truncated: d.readTruncated || len(d.staleMarkers) < d.totalMarkers,
+		first:     first,
+	}
+	capSweepMarkers(c)
+	return c, true
+}
+
 // windowEntry is one inspected directory entry.
 type windowEntry struct {
 	name    string
+	isDir   bool
 	regular bool
 	age     time.Duration
 }
@@ -444,13 +604,20 @@ func readWindow(dir string, start int, deadline time.Time) (window []windowEntry
 	// at it. It reports false, appending nothing, when the deadline passed.
 	inspect := func(name string) bool {
 		we := windowEntry{name: name}
-		if sweepRelevant(name) {
+		if name != sweepStampName && name != flatCheckName {
 			if !sweepNow().Before(deadline) {
 				return false
 			}
-			if info, err := sweepLstat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() {
-				we.regular = true
-				we.age = time.Since(info.ModTime())
+			if info, err := sweepLstat(filepath.Join(dir, name)); err == nil {
+				switch {
+				case info.Mode()&os.ModeSymlink != 0:
+					// Never follow symlinks inside the sessions directory.
+				case info.IsDir():
+					we.isDir = true
+				case info.Mode().IsRegular() && sweepRelevant(name):
+					we.regular = true
+					we.age = time.Since(info.ModTime())
+				}
 			}
 		}
 		window = append(window, we)
@@ -519,10 +686,21 @@ func sweepRelevant(name string) bool {
 // sweepSession cleans one session under its lock, taken without waiting. It
 // reports whether it got the lock and whether it finished within the budget;
 // an unfinished session keeps everything it did not check. It calls gone for
-// each file it found absent or removed. Every filesystem call is charged to
-// budget first.
+// each top-level entry it found absent or removed. Every filesystem call is
+// charged to budget first.
 func sweepSession(dir string, c *sweepCandidate, staleAge, lockIdle time.Duration, budget *sweepBudgetState, gone func(path string)) (got, done bool) {
-	l, err := acquireLock(filepath.Join(dir, c.base+".lock"), false, false, budget.step)
+	sessionDir, sessionPath, lockPath := c.paths(dir)
+	if c.emptyDir {
+		if !budget.step() {
+			return false, false
+		}
+		if err := sweepRemove(sessionDir); err == nil || os.IsNotExist(err) {
+			gone(sessionDir)
+		}
+		return false, true
+	}
+
+	l, err := acquireLock(lockPath, false, false, budget.step)
 	if err != nil || l == nil {
 		// A held or unusable lock skips the session; an exhausted budget
 		// leaves it unfinished.
@@ -531,7 +709,7 @@ func sweepSession(dir string, c *sweepCandidate, staleAge, lockIdle time.Duratio
 	remaining := 0
 	for _, p := range c.markers {
 		if removeIfOlder(p, staleAge, budget.step) {
-			gone(p)
+			c.reportFlatGone(gone, p)
 		} else {
 			remaining++
 		}
@@ -540,19 +718,18 @@ func sweepSession(dir string, c *sweepCandidate, staleAge, lockIdle time.Duratio
 			return true, false
 		}
 	}
-	sessionPath := filepath.Join(dir, c.base)
 	sessionGone := reapStaleSessionFile(sessionPath, staleAge, budget.step)
 	if budget.out {
 		l.release(false)
 		return true, false
 	}
 	if sessionGone {
-		gone(sessionPath)
+		c.reportFlatGone(gone, sessionPath)
 	}
 	idle := time.Since(l.info.ModTime()) > lockIdle
 	// Markers created after the listing are fresh signals; they survive
 	// (they are not touched) and do not need this lock file to exist.
-	remove := remaining == 0 && !c.truncated && sessionGone && idle
+	remove := remaining == 0 && !c.truncated && sessionGone && !c.hasOther && idle
 	if remove && !budget.step() {
 		// No budget left to delete the lock file: finish on a later run.
 		l.release(false)
@@ -561,9 +738,16 @@ func sweepSession(dir string, c *sweepCandidate, staleAge, lockIdle time.Duratio
 	l.release(remove)
 	if remove && budget.step() {
 		// Windows may refuse the deletion (an open handle); only a lock
-		// file that is really gone shifts the listing.
+		// file that is really gone shifts the listing or allows removing the
+		// empty session directory.
 		if _, err := sweepLstat(l.path); os.IsNotExist(err) {
-			gone(l.path)
+			if !c.isDir {
+				gone(l.path)
+			} else if budget.step() {
+				if err := sweepRemove(sessionDir); err == nil || os.IsNotExist(err) {
+					gone(sessionDir)
+				}
+			}
 		}
 	}
 	return true, true

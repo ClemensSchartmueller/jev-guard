@@ -29,7 +29,7 @@ func TestSessionStateIgnoresEnvironmentHome(t *testing.T) {
 
 	ingest(t, `{"session_id":"cx","turn_id":"turn-A","prompt":"delete the build folder"}`)
 
-	if _, err := os.Stat(filepath.Join(stateDir, "sessions", "cx.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(stateDir, "sessions", "cx", "state.json")); err != nil {
 		t.Fatalf("session not stored in the account state directory: %v", err)
 	}
 	for _, decoy := range []string{decoyGuardHome, decoyHome} {
@@ -167,7 +167,7 @@ func TestFailedIngestPreservesSafetyState(t *testing.T) {
 	})
 	t.Run("unreadable", func(t *testing.T) {
 		testprofile.UseStateDir(t, t.TempDir())
-		if err := os.MkdirAll(session.GetSessionsDir(), 0o700); err != nil {
+		if err := os.MkdirAll(session.SessionDirPath("cx"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		corrupt := []byte("{not json")

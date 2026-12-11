@@ -156,8 +156,11 @@ func BenchmarkGateSessionMarkerLookup(b *testing.B) {
 		b.Fatal(err)
 	}
 	for i := 0; i < 2048; i++ {
-		name := fmt.Sprintf("other-%04d.json.taint.fixture", i)
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+		sessDir := filepath.Join(dir, fmt.Sprintf("other-%04d", i))
+		if err := os.MkdirAll(sessDir, 0700); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sessDir, "taint.fixture"), nil, 0600); err != nil {
 			b.Fatal(err)
 		}
 	}

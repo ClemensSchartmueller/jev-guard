@@ -16,7 +16,7 @@ import (
 
 // Marker files make taint and abort signals durable when the session lock or
 // the session file cannot be updated. Each signal event writes its own marker
-// file, named <session file>.taint.<event id> or <session file>.abort.<event
+// file inside the session's directory, named taint.<event id> or abort.<event
 // id>, without the lock (O_CREATE|O_EXCL, so a held or wedged lock cannot
 // block it). Existence is the signal: an empty or undecodable marker still
 // counts. A marker expires with the session TTL, measured from its
@@ -63,14 +63,20 @@ const (
 // markerSeq makes event IDs unique within a process.
 var markerSeq atomic.Uint64
 
-// newMarkerPath returns a fresh, unique marker path for one signal event.
+// newMarkerPath returns a fresh, unique marker path for one signal event
+// inside the session's directory (~/.jevguard/sessions/<session-key>/<kind>.<event-id>).
 func newMarkerPath(sessionID, kind string) string {
-	path := SessionFilePath(sessionID)
-	if path == "" {
+	dir := SessionDirPath(sessionID)
+	if dir == "" {
 		return ""
 	}
+	return markerPathIn(dir, kind)
+}
+
+// markerPathIn returns a fresh, unique marker path in a session directory.
+func markerPathIn(dir, kind string) string {
 	id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatUint(markerSeq.Add(1), 36)
-	return path + "." + kind + "." + id
+	return filepath.Join(dir, kind+"."+id)
 }
 
 func taintMarkerPath(sessionID string) string { return newMarkerPath(sessionID, taintMarkerKind) }
@@ -91,14 +97,31 @@ var (
 	statMarkerFunc  = os.Stat
 )
 
+// markerWriteRetries bounds ENOENT retries when a concurrent sweep removes an
+// empty session directory between MkdirAll and OpenFile.
+const markerWriteRetries = 5
+
 func writeMarker(path string, v interface{}) error {
 	if path == "" {
 		return errSessionStateUnavailable
 	}
-	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
-		return fmt.Errorf("failed to create sessions directory: %w", err)
+	sessionDir := filepath.Dir(path)
+	var (
+		f   *os.File
+		err error
+	)
+	for attempt := 0; attempt < markerWriteRetries; attempt++ {
+		if err = os.MkdirAll(sessionDir, 0700); err != nil {
+			return fmt.Errorf("failed to create session directory: %w", err)
+		}
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("failed to create marker %s: %w", path, err)
+		}
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to create marker %s: %w", path, err)
 	}
@@ -114,8 +137,21 @@ func writeMarker(path string, v interface{}) error {
 	return nil
 }
 
-// parseMarkerName splits a marker file name into its session file base name
-// and kind. ok is false for any other file.
+// parseSessionMarkerName reports whether a filename inside a per-session
+// directory is a taint or abort marker (taint.<event-id> or abort.<event-id>).
+func parseSessionMarkerName(name string) (kind string, ok bool) {
+	if strings.HasPrefix(name, taintMarkerKind+".") {
+		return taintMarkerKind, true
+	}
+	if strings.HasPrefix(name, abortMarkerKind+".") {
+		return abortMarkerKind, true
+	}
+	return "", false
+}
+
+// parseMarkerName splits a legacy flat marker file name (<base>.json.taint.*
+// or <base>.json.abort.*) into its session file base name and kind. ok is
+// false for any other file.
 func parseMarkerName(name string) (base, kind string, ok bool) {
 	for _, k := range []string{taintMarkerKind, abortMarkerKind} {
 		sep := ".json." + k
@@ -137,23 +173,8 @@ type sessionMarkers struct {
 	abort []string
 }
 
-// listMarkers groups the marker files in the sessions directory by session
-// file base name.
-func listMarkers() (map[string]*sessionMarkers, error) {
-	dir := GetSessionsDir()
-	if dir == "" {
-		return nil, errSessionStateUnavailable
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]*sessionMarkers{}, nil
-		}
-		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
-	}
-	return groupMarkers(entries), nil
-}
-
+// groupMarkers groups flat-layout marker files in the sessions directory by
+// session file base name, ignoring bare-hash legacy names.
 func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	groups := map[string]*sessionMarkers{}
 	dir := GetSessionsDir()
@@ -178,39 +199,58 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	return groups
 }
 
-// markersFor lists the markers of one session.
+// markersFor lists the markers of one session by reading only its per-session
+// directory (~/.jevguard/sessions/<session-key>/). Returns an empty
+// sessionMarkers when the session directory does not exist. Symlinks at the
+// session directory or marker paths are rejected (fail closed).
 func markersFor(sessionID string) (*sessionMarkers, error) {
-	dir := GetSessionsDir()
+	dir := SessionDirPath(sessionID)
 	if dir == "" {
 		return nil, errSessionStateUnavailable
 	}
 	m := &sessionMarkers{}
+	dirInfo, err := statWithRetry(os.Lstat, dir)
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect session directory: %w", err)
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing symlink session directory %s", dir)
+	}
+	if !dirInfo.IsDir() {
+		return nil, fmt.Errorf("session directory path is not a directory: %s", dir)
+	}
+
 	f, err := os.Open(dir)
 	if os.IsNotExist(err) {
 		return m, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+		return nil, fmt.Errorf("failed to read session directory: %w", err)
 	}
 	defer f.Close()
-	base := SafeSessionFileName(sessionID)
-	prefix := base + "."
+
 	for {
 		names, err := f.Readdirnames(128)
 		for _, name := range names {
-			if !strings.HasPrefix(name, prefix) {
-				continue
-			}
-			if markerBase, _, ok := parseMarkerName(name); !ok || markerBase != base || isLegacySessionFile(base) {
+			if _, ok := parseSessionMarkerName(name); !ok {
 				continue
 			}
 			path := filepath.Join(dir, name)
 			info, statErr := statWithRetry(os.Lstat, path)
-			if os.IsNotExist(statErr) || (statErr == nil && info.IsDir()) {
+			if os.IsNotExist(statErr) {
 				continue
 			}
 			if statErr != nil {
 				return nil, fmt.Errorf("failed to inspect marker %s: %w", path, statErr)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("refusing symlink marker %s", path)
+			}
+			if !info.Mode().IsRegular() {
+				continue
 			}
 			m.Paths = append(m.Paths, path)
 		}
@@ -218,14 +258,14 @@ func markersFor(sessionID string) (*sessionMarkers, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to read sessions directory: %w", err)
+			return nil, fmt.Errorf("failed to read session directory: %w", err)
 		}
 	}
 	// The first filename still wins when two taint markers have the same mtime.
 	// Only the matching markers need to be ordered.
 	sort.Strings(m.Paths)
 	for _, path := range m.Paths {
-		_, kind, _ := parseMarkerName(filepath.Base(path))
+		kind, _ := parseSessionMarkerName(filepath.Base(path))
 		if kind == taintMarkerKind {
 			m.taint = append(m.taint, path)
 		} else {

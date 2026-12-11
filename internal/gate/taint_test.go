@@ -356,7 +356,7 @@ func TestRunPostToolUse_LockFailureStillTaints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A directory at the lock path makes every locked write fail.
-	lock := session.SessionFilePath("s1") + ".lock"
+	lock := filepath.Join(session.SessionDirPath("s1"), "session.lock")
 	_ = os.Remove(lock)
 	if err := os.Mkdir(lock, 0700); err != nil {
 		t.Fatal(err)

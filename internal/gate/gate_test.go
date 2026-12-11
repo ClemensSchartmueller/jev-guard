@@ -114,6 +114,9 @@ func TestGateHoldPutsAntiTamperingBeforeSessionHolds(t *testing.T) {
 			}
 		}},
 		{"unreadable session", func(t *testing.T) {
+			if err := os.MkdirAll(session.SessionDirPath("s1"), 0700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(session.SessionFilePath("s1"), []byte("{not json"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -430,12 +433,15 @@ func TestApplySessionContext(t *testing.T) {
 		}
 	}
 	writeCorrupt := func(t *testing.T) {
+		if err := os.MkdirAll(session.SessionDirPath("s1"), 0700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(session.SessionFilePath("s1"), []byte("{not json"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	makeDirectory := func(t *testing.T) {
-		if err := os.Mkdir(session.SessionFilePath("s1"), 0700); err != nil {
+		if err := os.MkdirAll(session.SessionFilePath("s1"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
