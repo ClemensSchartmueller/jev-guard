@@ -13,6 +13,7 @@ import (
 	"jev-guard/internal/testpaths"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/session"
 )
 
 // pathologicalWord is the issue #72 input: a 64 KiB relative path of missing components.
@@ -225,13 +226,50 @@ func TestFastPath_UnresolvableDeclaredRootNeverAllowsSibling(t *testing.T) {
 	}
 }
 
+// pathWalkCost returns the sum of ResolvePathLength over all component prefixes of p
+// from root to leaf, matching the work units charged by boundary path resolution.
+func pathWalkCost(p string) int64 {
+	clean := filepath.Clean(p)
+	vol := filepath.VolumeName(clean)
+	var total int64
+	for cur := clean; len(cur) > len(vol)+1; {
+		total += int64(boundary.ResolvePathLength(cur))
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return total
+}
+
 // Standalone package-level helpers join an enclosing boundary.BeginEvaluation scope
 // so callers that bracket multiple helpers with BeginEvaluation still hold them to
 // one shared path-resolution work budget.
 func TestStandaloneHelpersJoinActiveBeginEvaluation(t *testing.T) {
 	ws := limitWorkspace(t)
-	dirA := testpaths.NestedDirs(t, filepath.Join(ws, "a"), 16)
-	dirB := testpaths.NestedDirs(t, filepath.Join(ws, "b"), 16)
+	// Upper bound on resolving the jev-guard home directory (including any
+	// symlink/readlink hops on macOS or 8.3 short names on Windows).
+	jevDir := session.GetJevguardDir()
+	jevUpper := 2 * pathWalkCost(jevDir)
+	if resolved, err := filepath.EvalSymlinks(jevDir); err == nil && resolved != jevDir {
+		jevUpper += pathWalkCost(resolved)
+	}
+
+	// Choose a tree depth whose uncached tail under ws exceeds jevUpper so that
+	// CheckAntiTampering(pathA) fits in pathWalkCost(pathA)+jevUpper while leaving
+	// at most jevUpper for Filter.Evaluate(pathB), which must walk tailCostB.
+	depth := 32
+	for {
+		candB := filepath.Join(ws, "b", strings.Repeat("d"+string(filepath.Separator), depth)+"file")
+		if pathWalkCost(candB)-pathWalkCost(ws) > jevUpper {
+			break
+		}
+		depth += 16
+	}
+
+	dirA := testpaths.NestedDirs(t, filepath.Join(ws, "a"), depth)
+	dirB := testpaths.NestedDirs(t, filepath.Join(ws, "b"), depth)
 	pathA := filepath.Join(dirA, "file")
 	pathB := filepath.Join(dirB, "file")
 	if err := os.WriteFile(pathA, []byte("ok"), 0600); err != nil {
@@ -241,9 +279,10 @@ func TestStandaloneHelpersJoinActiveBeginEvaluation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Lower the work budget so one deep walk fits, but a second distinct tree exhausts it.
-	costA := int64(len(pathA) * 18)
-	defer boundary.SetWorkBudgetForTesting(costA)()
+	// Lower the work budget so the first call (pathA + jev-guard home resolution)
+	// always fits, while the uncached tail of pathB exhausts the remaining budget.
+	budget := pathWalkCost(pathA) + jevUpper
+	defer boundary.SetWorkBudgetForTesting(budget)()
 
 	end := boundary.BeginEvaluation()
 	defer end()

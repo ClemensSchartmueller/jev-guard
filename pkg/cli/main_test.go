@@ -34,6 +34,9 @@ func TestMain(m *testing.M) {
 		}
 		userHomeDir = func() (string, error) { return home, nil }
 
+		if os.Getenv(initChildArgs) != "" {
+			return
+		}
 		name := "jev-guard"
 		if runtime.GOOS == "windows" {
 			name += ".exe"

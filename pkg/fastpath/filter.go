@@ -824,7 +824,7 @@ func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, tar
 	}
 
 	if !contained {
-		if isClaudeSessionToolResult(call) {
+		if isClaudeSessionToolResultWithLookups(call, e.pathLookups()) {
 			return "", nil
 		}
 		return fmt.Sprintf("Target path escapes workspace boundaries: %s", target), nil
