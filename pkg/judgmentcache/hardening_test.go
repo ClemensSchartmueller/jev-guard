@@ -211,3 +211,46 @@ func TestSweepEvictsFromSingleOversizedShard(t *testing.T) {
 		t.Fatal("expected Sweep to evict entries even when a single shard exceeds the scan budget")
 	}
 }
+
+func TestStatsReportsUnreadableShard(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX directory permissions and a non-root user")
+	}
+	testprofile.UseStateDir(t, t.TempDir())
+	key := testKey("unreadable-shard")
+	if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := entryPath(key)
+	shard := filepath.Dir(path)
+	if err := os.Chmod(shard, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
+
+	if _, err := Stats(); err == nil {
+		t.Fatal("expected Stats to return an error when a shard directory cannot be read")
+	}
+}
+
+func TestStatsCountsInvalidJudgmentAsCorrupt(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	key := testKey("invalid-category-stats")
+	path, _ := entryPath(key)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	body := fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, future)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := Stats()
+	if err != nil {
+		t.Fatalf("Stats failed: %v", err)
+	}
+	if stats.TotalEntries != 1 || stats.CorruptEntries != 1 || stats.ActiveEntries != 0 || stats.ExpiredEntries != 0 {
+		t.Fatalf("expected invalid judgment to be counted as corrupt, got %+v", stats)
+	}
+}

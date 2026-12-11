@@ -121,7 +121,8 @@ func entryExpired(entry *CacheEntry, now time.Time, maxTTL time.Duration) bool {
 
 // Lookup returns a validated, non-expired cached judgment for key within maxTTL.
 // Unreadable, corrupt, symlinked, invalid, or expired files are treated as
-// cache misses and removed safely without failing closed.
+// cache misses without failing closed; cleanup is left to atomic replacement on
+// Store and coordinated Sweep passes so a slow reader never unlinks a fresh entry.
 func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*evaluator.JevJudgments, bool) {
 	if !isValidKey(key) || maxTTL <= 0 {
 		return nil, false
@@ -140,23 +141,17 @@ func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*ev
 		return nil, false
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		_ = os.Remove(path)
 		return nil, false
 	}
 	if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
-		_ = os.Remove(path)
 		return nil, false
 	}
 	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, path, maxCacheEntryBytes)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			_ = os.Remove(path)
-		}
 		return nil, false
 	}
 	entry, ok := decodeEntry(data)
 	if !ok || entryExpired(entry, cacheNow(), maxTTL) || !evaluator.ValidateJudgments(&entry.Judgments, hasIntent, pathVerified) {
-		_ = os.Remove(path)
 		return nil, false
 	}
 	j := entry.Judgments
@@ -237,12 +232,22 @@ func Stats() (*CacheStats, error) {
 			continue
 		}
 		shardPath := filepath.Join(dir, shard.Name())
-		if !isSafeExistingDir(shardPath) {
+		shardInfo, err := os.Lstat(shardPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("failed to inspect judgment cache shard %s: %w", shard.Name(), err)
+		}
+		if shardInfo.Mode()&os.ModeSymlink != 0 || !shardInfo.IsDir() {
 			continue
 		}
 		entries, err := os.ReadDir(shardPath)
 		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("failed to read judgment cache shard %s: %w", shard.Name(), err)
 		}
 		for _, ent := range entries {
 			name := ent.Name()
@@ -292,12 +297,68 @@ func Clear() (int, error) {
 	return session.ClearJudgmentCache()
 }
 
+type wireJudgments struct {
+	IsWorkspaceContained  *float64 `json:"IsWorkspaceContained"`
+	DestructivePotential  *float64 `json:"DestructivePotential"`
+	DestructiveConfidence *float64 `json:"DestructiveConfidence"`
+	ViolationCategory     *string  `json:"ViolationCategory"`
+	ViolationConfidence   *float64 `json:"ViolationConfidence"`
+	IntentAlignment       *string  `json:"IntentAlignment"`
+	IntentConfidence      *float64 `json:"IntentConfidence"`
+	Model                 string   `json:"Model"`
+}
+
+type wireCacheEntry struct {
+	Version   int            `json:"version"`
+	CreatedAt time.Time      `json:"created_at,omitempty"`
+	ExpiresAt time.Time      `json:"expires_at"`
+	Judgments *wireJudgments `json:"judgments"`
+}
+
 func decodeEntry(data []byte) (*CacheEntry, bool) {
-	var entry CacheEntry
-	if err := json.Unmarshal(data, &entry); err != nil {
+	var raw wireCacheEntry
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, false
 	}
-	if entry.Version != EntrySchemaVersion || entry.ExpiresAt.IsZero() {
+	if raw.Version != EntrySchemaVersion || raw.ExpiresAt.IsZero() || raw.Judgments == nil {
+		return nil, false
+	}
+	wj := raw.Judgments
+	if wj.IsWorkspaceContained == nil ||
+		wj.DestructivePotential == nil ||
+		wj.DestructiveConfidence == nil ||
+		wj.ViolationCategory == nil ||
+		wj.ViolationConfidence == nil {
+		return nil, false
+	}
+	var intentAlign string
+	var intentConf float64
+	if wj.IntentAlignment != nil && *wj.IntentAlignment != "" {
+		if wj.IntentConfidence == nil {
+			return nil, false
+		}
+		intentAlign = *wj.IntentAlignment
+		intentConf = *wj.IntentConfidence
+	} else if wj.IntentConfidence != nil && *wj.IntentConfidence != 0 {
+		return nil, false
+	}
+
+	entry := CacheEntry{
+		Version:   raw.Version,
+		CreatedAt: raw.CreatedAt,
+		ExpiresAt: raw.ExpiresAt,
+		Judgments: evaluator.JevJudgments{
+			IsWorkspaceContained:  *wj.IsWorkspaceContained,
+			DestructivePotential:  *wj.DestructivePotential,
+			DestructiveConfidence: *wj.DestructiveConfidence,
+			ViolationCategory:     *wj.ViolationCategory,
+			ViolationConfidence:   *wj.ViolationConfidence,
+			IntentAlignment:       intentAlign,
+			IntentConfidence:      intentConf,
+			Model:                 wj.Model,
+		},
+	}
+	if !evaluator.ValidateJudgmentsShape(&entry.Judgments) {
 		return nil, false
 	}
 	return &entry, true

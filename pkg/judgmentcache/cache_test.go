@@ -79,7 +79,7 @@ func TestStoreAndLookup(t *testing.T) {
 	}
 }
 
-func TestLookupExpiresAndDeletesEntry(t *testing.T) {
+func TestLookupExpiresWithoutDeletingEntry(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	origNow := cacheNow
@@ -98,9 +98,20 @@ func TestLookupExpiresAndDeletesEntry(t *testing.T) {
 	if got, ok := Lookup(key, false, false, 60*time.Second); ok || got != nil {
 		t.Fatalf("expected miss after TTL, got (%+v, %t)", got, ok)
 	}
+	// Lookup is read-only so a slow reader never unlinks a concurrently published replacement;
+	// Sweep handles expired entry cleanup.
 	path, _ := entryPath(key)
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("expected Lookup not to unlink expired entry directly, lstat err=%v", err)
+	}
+	origSweepNow := sweepNow
+	t.Cleanup(func() { sweepNow = origSweepNow })
+	sweepNow = func() time.Time { return now }
+	if removed := Sweep(512, 4<<20); removed != 1 {
+		t.Fatalf("expected Sweep to remove 1 expired entry, removed %d", removed)
+	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("expected expired file to be removed, lstat err=%v", err)
+		t.Fatalf("expected Sweep to remove expired file, lstat err=%v", err)
 	}
 }
 
@@ -125,7 +136,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 		t.Fatalf("expected miss after lowered 1m TTL at +61s, got (%+v, %t)", got, ok)
 	}
 
-	// Far-future ExpiresAt without CreatedAt is rejected and deleted.
+	// Far-future ExpiresAt without CreatedAt is rejected as a miss.
 	farKey := testKey("far-future-no-created")
 	farPath, _ := entryPath(farKey)
 	if err := os.MkdirAll(filepath.Dir(farPath), 0700); err != nil {
@@ -137,9 +148,6 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 	}
 	if got, ok := Lookup(farKey, false, false, MaxTTL); ok || got != nil {
 		t.Fatalf("expected miss for far-future expires_at, got (%+v, %t)", got, ok)
-	}
-	if _, err := os.Lstat(farPath); !os.IsNotExist(err) {
-		t.Fatalf("expected far-future file to be deleted, lstat err=%v", err)
 	}
 
 	// Far-future ExpiresAt with CreatedAt is also rejected.
@@ -160,14 +168,18 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 
+	future := time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339)
 	cases := []struct {
 		name string
 		body string
 	}{
 		{"corrupt json", `{not-json`},
-		{"wrong schema version", `{"version":99,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`},
-		{"invalid violation category", `{"version":1,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`},
-		{"out of range destructive score", `{"version":1,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`},
+		{"wrong schema version", fmt.Sprintf(`{"version":99,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"invalid violation category", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, future)},
+		{"out of range destructive score", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"missing destructive potential", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"null destructive potential", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":null,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"missing destructive confidence", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
 		{"oversized file", strings.Repeat(" ", int(maxCacheEntryBytes)+10)},
 	}
 	for _, tc := range cases {
@@ -180,13 +192,25 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if got, ok := Lookup(key, false, false, 5*time.Minute); ok || got != nil {
+			if got, ok := Lookup(key, false, false, 10*time.Minute); ok || got != nil {
 				t.Fatalf("expected miss for %s, got (%+v, %t)", tc.name, got, ok)
 			}
-			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				t.Fatalf("expected corrupt file to be deleted, lstat err=%v", err)
-			}
 		})
+	}
+
+	// Explicit zero DestructivePotential remains valid.
+	zeroKey := testKey("explicit-zero-destructive")
+	zeroPath, _ := entryPath(zeroKey)
+	if err := os.MkdirAll(filepath.Dir(zeroPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	zeroBody := fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)
+	if err := os.WriteFile(zeroPath, []byte(zeroBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := Lookup(zeroKey, false, false, 10*time.Minute)
+	if !ok || got == nil || got.DestructivePotential != 0 {
+		t.Fatalf("expected explicit zero DestructivePotential to hit, got (%+v, %t)", got, ok)
 	}
 }
 
@@ -206,9 +230,6 @@ func TestLookupRejectsSymlinkEntry(t *testing.T) {
 	}
 	if got, ok := Lookup(key, false, false, 5*time.Minute); ok || got != nil {
 		t.Fatalf("expected symlink entry to be rejected as miss, got (%+v, %t)", got, ok)
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("expected symlink to be unlinked, lstat err=%v", err)
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("symlink target outside cache must remain untouched: %v", err)

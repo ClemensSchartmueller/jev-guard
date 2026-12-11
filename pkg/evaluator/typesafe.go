@@ -490,20 +490,17 @@ func sanitizeReportedModel(model string) string {
 	return "invalid"
 }
 
-// ValidateJudgments verifies that a JevJudgments value satisfies the same value
-// bounds and choice sets enforced by parseResponseBody.
-func ValidateJudgments(j *JevJudgments, hasIntent, pathVerified bool) bool {
+// ValidateJudgmentsShape verifies the request-independent value bounds and
+// choice sets of a JevJudgments value (scores, confidences, violation category,
+// optional intent alignment/confidence consistency, and reported model id).
+func ValidateJudgmentsShape(j *JevJudgments) bool {
 	if j == nil {
 		return false
 	}
 	inRange := func(v, max float64) bool {
 		return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= max
 	}
-	if !pathVerified {
-		if !inRange(j.IsWorkspaceContained, 1) {
-			return false
-		}
-	} else if j.IsWorkspaceContained != 0 {
+	if !inRange(j.IsWorkspaceContained, 1) {
 		return false
 	}
 	if !inRange(j.DestructivePotential, float64(len(destructiveCriteria)-1)) || !inRange(j.DestructiveConfidence, 1) {
@@ -512,14 +509,33 @@ func ValidateJudgments(j *JevJudgments, hasIntent, pathVerified bool) bool {
 	if _, ok := violationCriteria[j.ViolationCategory]; !ok || !inRange(j.ViolationConfidence, 1) {
 		return false
 	}
-	if hasIntent {
+	if j.IntentAlignment != "" {
 		if _, ok := intentCriteria[j.IntentAlignment]; !ok || !inRange(j.IntentConfidence, 1) {
 			return false
 		}
-	} else if j.IntentAlignment != "" || j.IntentConfidence != 0 {
+	} else if j.IntentConfidence != 0 {
 		return false
 	}
 	if j.Model != "" && !reportedModelPattern.MatchString(j.Model) {
+		return false
+	}
+	return true
+}
+
+// ValidateJudgments verifies that a JevJudgments value satisfies the same value
+// bounds and choice sets enforced by parseResponseBody.
+func ValidateJudgments(j *JevJudgments, hasIntent, pathVerified bool) bool {
+	if !ValidateJudgmentsShape(j) {
+		return false
+	}
+	if pathVerified && j.IsWorkspaceContained != 0 {
+		return false
+	}
+	if hasIntent {
+		if j.IntentAlignment == "" {
+			return false
+		}
+	} else if j.IntentAlignment != "" || j.IntentConfidence != 0 {
 		return false
 	}
 	return true
