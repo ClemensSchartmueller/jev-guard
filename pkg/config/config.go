@@ -27,19 +27,22 @@ const MaxConfigFileSize = 1 << 20
 
 // Config encapsulates runtime parameters loaded from environment and configuration files.
 type Config struct {
-	Mode                        string        `json:"mode"`                       // "enforcing" or "audit"
-	APIKey                      string        `json:"api_key,omitempty"`          // from TYPESAFE_API_KEY or file
-	TypesafeAPIKey              string        `json:"typesafe_api_key,omitempty"` // alias for api_key in config file
-	BaseURL                     string        `json:"base_url,omitempty"`         // API endpoint
-	Model                       string        `json:"model,omitempty"`            // e.g. "jev-latest"
-	Timeout                     time.Duration `json:"-"`
-	TimeoutMs                   int           `json:"timeout_ms,omitempty"`
-	AuditLogPath                string        `json:"audit_log_path,omitempty"`
-	FastpathEnabled             *bool         `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
-	ContextAwarenessEnabled     *bool         `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
-	IntentTTLMinutes            *int          `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
-	TaintMode                   string        `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
-	AntigravityTranscriptIntent *bool         `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
+	Mode           string        `json:"mode"`                       // "enforcing" or "audit"
+	APIKey         string        `json:"api_key,omitempty"`          // from TYPESAFE_API_KEY or file
+	TypesafeAPIKey string        `json:"typesafe_api_key,omitempty"` // alias for api_key in config file
+	BaseURL        string        `json:"base_url,omitempty"`         // API endpoint
+	Model          string        `json:"model,omitempty"`            // e.g. "jev-latest"
+	Timeout        time.Duration `json:"-"`
+	TimeoutMs      int           `json:"timeout_ms,omitempty"`
+	// AuditLogPath is empty or absolute once config has loaded; the audit writer uses it as is.
+	AuditLogPath string `json:"audit_log_path,omitempty"`
+	// AuditLogOffReason says why a configured audit_log_path was turned off at load.
+	AuditLogOffReason           string `json:"-"`
+	FastpathEnabled             *bool  `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
+	ContextAwarenessEnabled     *bool  `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
+	IntentTTLMinutes            *int   `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
+	TaintMode                   string `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
+	AntigravityTranscriptIntent *bool  `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
 	// AntigravityTranscriptIntentRaw keeps a wrong JSON type from invalidating the whole file, which is what a *bool would do.
 	AntigravityTranscriptIntentRaw json.RawMessage `json:"antigravity_transcript_intent,omitempty"`
 	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
@@ -1138,7 +1141,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.Sources["timeout_ms"] = "user config"
 	}
 	if fileCfg.AuditLogPath != "" {
-		cfg.AuditLogPath = anchorRelativePath(fileCfg.AuditLogPath, configDir)
+		cfg.AuditLogPath, cfg.AuditLogOffReason = anchorAuditLogPath(fileCfg.AuditLogPath, configDir)
 		cfg.Sources["audit_log_path"] = "user config"
 	}
 	if fileCfg.FastpathEnabled != nil {
@@ -1200,11 +1203,18 @@ func applySessionConfig(cfg *Config, fileCfg *Config) {
 	}
 }
 
-func anchorRelativePath(targetPath, baseDir string) string {
-	if filepath.IsAbs(targetPath) || baseDir == "" {
-		return targetPath
+// anchorAuditLogPath makes the user config's audit_log_path absolute by anchoring a relative
+// value to the user config directory. It never resolves against a workspace or the process
+// cwd, which the agent controls: when configDir is not absolute, it returns an empty path and
+// the reason audit logging is off.
+func anchorAuditLogPath(targetPath, configDir string) (path, offReason string) {
+	if filepath.IsAbs(targetPath) {
+		return filepath.Clean(targetPath), ""
 	}
-	return filepath.Join(baseDir, targetPath)
+	if !filepath.IsAbs(configDir) {
+		return "", fmt.Sprintf("audit_log_path %q is relative and the user config directory %q is not absolute", targetPath, configDir)
+	}
+	return filepath.Join(configDir, targetPath), ""
 }
 
 // ValidateBaseURL permits HTTPS endpoints and HTTP endpoints bound to loopback for local servers.
@@ -1421,10 +1431,15 @@ func (c *Config) LogAudit(call *harness.NormalizedToolCall, res *harness.Evaluat
 }
 
 // LogAuditWithModel is LogAudit that also records the semantic model that
-// answered; an empty model is omitted from the entry.
+// answered; an empty model is omitted from the entry. The destination is
+// c.AuditLogPath, which config load leaves empty or absolute; the call never
+// chooses it.
 func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harness.EvaluationResult, model string) error {
 	if c == nil || c.AuditLogPath == "" {
 		return nil
+	}
+	if !filepath.IsAbs(c.AuditLogPath) {
+		return fmt.Errorf("audit log path %q is not absolute; refusing to resolve it against the working directory", c.AuditLogPath)
 	}
 	if call == nil && res == nil {
 		return nil
@@ -1456,28 +1471,12 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		return fmt.Errorf("failed to marshal audit entry: %w", err)
 	}
 
-	targetPath := c.resolveAuditLogPath(call)
-	f, err := auditlog.OpenAppend(targetPath)
+	f, err := auditlog.OpenAppend(c.AuditLogPath)
 	if err != nil {
-		return fmt.Errorf("failed to open audit log file %s: %w", targetPath, err)
+		return fmt.Errorf("failed to open audit log file %s: %w", c.AuditLogPath, err)
 	}
 	defer f.Close()
 
 	_, err = f.Write(append(data, '\n'))
 	return err
-}
-
-func (c *Config) resolveAuditLogPath(call *harness.NormalizedToolCall) string {
-	if filepath.IsAbs(c.AuditLogPath) {
-		return c.AuditLogPath
-	}
-	if call != nil {
-		if base := call.RootBase(); base != "" {
-			return filepath.Join(base, c.AuditLogPath)
-		}
-		if len(call.WorkspaceRoots) > 0 && call.WorkspaceRoots[0] != "" {
-			return filepath.Join(call.WorkspaceRoots[0], c.AuditLogPath)
-		}
-	}
-	return c.AuditLogPath
 }

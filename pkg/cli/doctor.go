@@ -173,7 +173,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 6. Audit log target and directory.
-	if cfg.AuditLogPath == "" {
+	if cfg.AuditLogPath == "" && cfg.AuditLogOffReason != "" {
+		report(doctorFail, "Audit log: off; %s", cfg.AuditLogOffReason)
+	} else if cfg.AuditLogPath == "" {
 		report(doctorOK, "Audit log: not configured")
 	} else if err := checkAuditTargetWritable(cfg.AuditLogPath); err != nil {
 		report(doctorFail, "Audit log: %s not writable: %v", cfg.AuditLogPath, err)

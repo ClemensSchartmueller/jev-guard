@@ -229,6 +229,15 @@ func TestDoctorAuditLogMissingDirIsOK(t *testing.T) {
 	}
 }
 
+func TestDoctorAuditLogTurnedOffAtLoadFails(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogOffReason = `audit_log_path "audit.jsonl" is relative and the user config directory "user" is not absolute`
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: off; "+cfg.AuditLogOffReason) {
+		t.Fatalf("audit log turned off at load should fail with the reason, exit %d:\n%s", code, out)
+	}
+}
+
 func TestDoctorAuditLogNotDirFails(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(f, []byte("x"), 0600); err != nil {
