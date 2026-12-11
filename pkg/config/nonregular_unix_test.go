@@ -46,6 +46,7 @@ func TestLoadConfigWithPaths_DoesNotBlockOnFIFOProjectConfig(t *testing.T) {
 }
 
 func TestInspectProjectConfigRejectsDeviceFiles(t *testing.T) {
+	t.Parallel()
 	devicePath := "/dev/null"
 	if _, err := os.Stat(devicePath); err != nil {
 		t.Skipf("device file is unavailable: %v", err)
@@ -61,6 +62,7 @@ func TestInspectProjectConfigRejectsDeviceFiles(t *testing.T) {
 }
 
 func TestOpenRegularConfigFileRejectsFIFOWithoutBlocking(t *testing.T) {
+	t.Parallel()
 	fifoPath := filepath.Join(t.TempDir(), ".jevguard.json")
 	if err := syscall.Mkfifo(fifoPath, 0600); err != nil {
 		t.Skipf("FIFO creation is unavailable on this filesystem: %v", err)
@@ -69,6 +71,7 @@ func TestOpenRegularConfigFileRejectsFIFOWithoutBlocking(t *testing.T) {
 }
 
 func TestOpenRegularConfigFileRejectsDevice(t *testing.T) {
+	t.Parallel()
 	devicePath := "/dev/null"
 	if _, err := os.Stat(devicePath); err != nil {
 		t.Skipf("device file is unavailable: %v", err)

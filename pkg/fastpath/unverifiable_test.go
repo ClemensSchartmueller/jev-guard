@@ -11,6 +11,7 @@ import (
 // A path the OS cannot look up for a reason other than a missing name (a symlink loop, a
 // file followed by more components) is unverifiable: a Read of it asks, it is not trusted.
 func TestFastPath_UnresolvablePathAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	if err := os.WriteFile(filepath.Join(ws, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)

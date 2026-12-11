@@ -5,6 +5,7 @@ import "testing"
 // Path arguments are kept as given: a name or directory that differs from another only by
 // surrounding whitespace is a different entry.
 func TestPathArgumentsAreNotTrimmed(t *testing.T) {
+	t.Parallel()
 	if got := extractCwd(map[string]interface{}{"cwd": "/ws/sub "}); got != "/ws/sub " {
 		t.Fatalf("cwd = %q, want the raw argument", got)
 	}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestInstallAgentHooksPreservesSettingsAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	for _, agent := range initAgents {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
@@ -72,6 +73,7 @@ func TestInstallAgentHooksPreservesSettingsAndIsIdempotent(t *testing.T) {
 }
 
 func TestInstallAgentHooksRejectsMalformedSettingsWithoutEditing(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	original := []byte(`{"hooks":{"PreToolUse":{}}}`)
 	if err := os.WriteFile(path, original, 0600); err != nil {
@@ -120,6 +122,7 @@ func TestInstallAgentHooksMigratesLegacyCommandWithoutDuplicate(t *testing.T) {
 }
 
 func TestInstallAgentHooksWidensDedicatedMatcher(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	command := "/new path/jev-guard"
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash|exec_command|apply_patch|view_file|read_file|list_dir","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
@@ -192,6 +195,7 @@ func TestInstallAgentHooksPreservesSharedMatcher(t *testing.T) {
 }
 
 func TestInstallAgentHooksEnablesAntigravityGroup(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	original := `{"jev-guard":{"enabled":false,"PreInvocation":[{"type":"command","command":"jev-guard ingest"},{"type":"command","command":"custom-hook"}],"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"jev-guard"}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -224,6 +228,7 @@ func TestInstallAgentHooksEnablesAntigravityGroup(t *testing.T) {
 }
 
 func TestInitAutoDetectsPresentAgents(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	home := t.TempDir()
 	if err := os.Mkdir(filepath.Join(cwd, ".codex"), 0700); err != nil {
@@ -240,6 +245,7 @@ func TestInitAutoDetectsPresentAgents(t *testing.T) {
 }
 
 func TestInitCommandRejectsInvalidOptions(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"init", "--scope", "bad"}, {"init", "--agent", "bad"}, {"init", "--agent"}, {"init", "--mystery"}} {
 		var stdout, stderr bytes.Buffer
 		runner := NewRunner(&stdout, &stderr, func() bool { return false })
@@ -329,6 +335,7 @@ func TestInitCommandWarnsCodexGateIsOffAfterMigration(t *testing.T) {
 }
 
 func TestQuoteHookExecutableForOS(t *testing.T) {
+	t.Parallel()
 	noShort := func(string) string { return "" }
 	short := func(dir string) string {
 		if dir == `C:\Users\Alice Smith\.jevguard\bin` {
@@ -372,6 +379,7 @@ func TestQuoteHookExecutableForOS(t *testing.T) {
 }
 
 func TestInstallAgentHooksUpgradesOldClaudeMatcher(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	command := "/new path/jev-guard"
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob","hooks":[{"type":"command","command":"\"/new path/jev-guard\""}]}]}}`
@@ -403,6 +411,7 @@ func TestInstallAgentHooksUpgradesOldClaudeMatcher(t *testing.T) {
 }
 
 func TestInstallClaudeHooksAddsStopHookOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-stop"}]}],"SubagentStop":[{"hooks":[{"type":"command","command":"user-sub"}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -727,6 +736,7 @@ func TestInitUserScopeAllowsSymlinkedHarnessDirectory(t *testing.T) {
 // Rewriting a settings file keeps at most owner read/write plus group and
 // other read, and always owner read/write; a new file is 0600.
 func TestInstallAgentHooksClampsSettingsPermissions(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}

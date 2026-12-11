@@ -12,6 +12,7 @@ import (
 // PathLookups holds filesystem observations for one invocation. Its zero value
 // is ready to use. A nil receiver performs the lookup without caching.
 type PathLookups struct {
+	Scope         *Scope
 	missingLeaves map[string]bool
 	gitEntries    map[string]gitEntry
 }

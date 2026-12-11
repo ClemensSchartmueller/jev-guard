@@ -43,6 +43,7 @@ func (g *mcpGate) antigravityPostToolUse(conversationID, tool string, args map[s
 // session after untrusted output; in enforce mode a later egress call (an MCP call
 // the judge allows) then asks. Trusted tools leave the session untainted.
 func TestTaintHooks_PostEventsEscalateLaterEgress(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "fail", "Arguments": map[string]interface{}{"id": "f1"}}
@@ -153,6 +154,7 @@ func TestTaintHooks_PostEventsEscalateLaterEgress(t *testing.T) {
 }
 
 func TestTaintHooks_PostEventsEscalateMCPPolicyAllow(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
@@ -238,6 +240,7 @@ func requirePostReply(t *testing.T, h harness.HarnessType, got mcpGateResult, ta
 // idle lifetime and tainted again must stay tainted after the first taint's
 // lifetime ends. The prompt recorded with the first taint still expires on time.
 func TestTaintHooks_RetaintExtendsTaintLifetime(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	id := "taint-hooks-retaint"
@@ -274,6 +277,7 @@ func TestTaintHooks_RetaintExtendsTaintLifetime(t *testing.T) {
 // session, and as a network request it is egress: in a tainted enforce session
 // a search the judge allows asks instead.
 func TestTaintHooks_AntigravitySearchWebTaintsAndIsEgress(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	id := "taint-hooks-search-web"
@@ -305,51 +309,53 @@ func TestTaintHooks_AntigravitySearchWebTaintsAndIsEgress(t *testing.T) {
 }
 
 func TestTaintHooks_MixedEnvelopesAreHeld(t *testing.T) {
-	g := newMCPGate(t)
-	g.taintMode = config.TaintModeEnforce
+	t.Parallel()
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
 	huge := strings.Repeat("x", maxHookInput+1)
-	const id = "mixed-envelope"
 	for _, tc := range []struct {
 		name    string
-		payload func() map[string]interface{}
+		id      string
+		payload func(g *mcpGate, id string) map[string]interface{}
 	}{
-		{"claude pre with antigravity post markers", func() map[string]interface{} {
+		{"claude pre with antigravity post markers", "mixed-envelope-1", func(g *mcpGate, _ string) map[string]interface{} {
 			p := g.claudePayload("mcp__probe__lookup", "probe", map[string]interface{}{"id": "a1"})
 			p["hookEventName"] = "PostToolUse"
 			p["toolCall"] = map[string]interface{}{"id": "call_1", "name": "call_mcp_tool", "args": mcpCall}
 			return p
 		}},
-		{"antigravity pre with claude post markers", func() map[string]interface{} {
+		{"antigravity pre with claude post markers", "mixed-envelope-2", func(g *mcpGate, _ string) map[string]interface{} {
 			p := g.antigravityPayload("call_mcp_tool", mcpCall)
 			p["hook_event_name"] = "PostToolUseFailure"
 			p["tool_name"] = "WebFetch"
 			return p
 		}},
-		{"antigravity post with a claude tool input", func() map[string]interface{} {
+		{"antigravity post with a claude tool input", "mixed-envelope-3", func(g *mcpGate, id string) map[string]interface{} {
 			p := g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "x", "")
 			p["tool_input"] = map[string]interface{}{"id": "a1"}
 			return p
 		}},
-		{"antigravity post with an incomplete claude field", func() map[string]interface{} {
+		{"antigravity post with an incomplete claude field", "mixed-envelope-4", func(g *mcpGate, id string) map[string]interface{} {
 			p := g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "x", "")
 			p["tool_input"] = map[string]interface{}{"id": huge}
 			return p
 		}},
-		{"claude post with an incomplete antigravity field", func() map[string]interface{} {
+		{"claude post with an incomplete antigravity field", "mixed-envelope-5", func(g *mcpGate, id string) map[string]interface{} {
 			p := g.claudePostToolUseFailure(id, "WebFetch")
 			p["toolCall"] = map[string]interface{}{"id": huge}
 			return p
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newMCPGate(t)
+			g.taintMode = config.TaintModeEnforce
 			judged := len(g.judgeRequests())
-			got := g.run(harness.HarnessUnknown, tc.payload())
+			got := g.run(harness.HarnessUnknown, tc.payload(g, tc.id))
 			requireMCPBlocked(t, harness.HarnessClaudeCode, got, "")
 			if len(g.judgeRequests()) != judged {
 				t.Fatal("sent a mixed envelope to the judge")
 			}
-			if state, err := session.LoadSession(id); err != nil || state != nil {
+			if state, err := session.LoadSession(tc.id); err != nil || state != nil {
 				t.Fatalf("mixed envelope wrote state: %+v, error %v", state, err)
 			}
 		})
@@ -357,6 +363,7 @@ func TestTaintHooks_MixedEnvelopesAreHeld(t *testing.T) {
 }
 
 func TestTaintHooks_DuplicatePostMarkerIsGated(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
 	p := g.antigravityPostToolUse("duplicate-marker", "call_mcp_tool", mcpCall, "x", "")
@@ -372,12 +379,14 @@ func TestTaintHooks_DuplicatePostMarkerIsGated(t *testing.T) {
 // unreadable tool name counts as untrusted) and gets its post-tool reply.
 // An oversized pending call is still held.
 func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
-	g := newMCPGate(t)
-	g.taintMode = config.TaintModeEnforce
+	t.Parallel()
 	huge := strings.Repeat("x", maxHookInput+1)
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
 
 	t.Run("antigravity post", func(t *testing.T) {
+		t.Parallel()
+		g := newMCPGate(t)
+		g.taintMode = config.TaintModeEnforce
 		id := "taint-hooks-oversized-antigravity"
 		got := g.run(harness.HarnessAntigravity, g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, huge, ""))
 		if got.code != 0 || got.stdout != "{}\n" {
@@ -386,6 +395,9 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		requireTainted(t, id)
 	})
 	t.Run("antigravity oversized error", func(t *testing.T) {
+		t.Parallel()
+		g := newMCPGate(t)
+		g.taintMode = config.TaintModeEnforce
 		id := "taint-hooks-oversized-antigravity-error"
 		// json.Marshal sorts object keys, matching the recorded failure
 		// envelope's conversationId, cwd, error, hookEventName order.
@@ -394,6 +406,9 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		requireTainted(t, id)
 	})
 	t.Run("claude post", func(t *testing.T) {
+		t.Parallel()
+		g := newMCPGate(t)
+		g.taintMode = config.TaintModeEnforce
 		id := "taint-hooks-oversized-claude"
 		p := g.claudePostToolUseFailure(id, "WebFetch")
 		p["hook_event_name"] = "PostToolUse"
@@ -405,10 +420,16 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		requireTainted(t, id)
 	})
 	t.Run("antigravity pending call", func(t *testing.T) {
+		t.Parallel()
+		g := newMCPGate(t)
+		g.taintMode = config.TaintModeEnforce
 		p := g.antigravityPayload("call_mcp_tool", map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": huge}})
 		requireMCPBlocked(t, harness.HarnessAntigravity, g.run(harness.HarnessAntigravity, p), "force_ask")
 	})
 	t.Run("claude pending call", func(t *testing.T) {
+		t.Parallel()
+		g := newMCPGate(t)
+		g.taintMode = config.TaintModeEnforce
 		p := g.claudePayload("mcp__probe__lookup", "probe", map[string]interface{}{"id": huge})
 		requireMCPBlocked(t, harness.HarnessClaudeCode, g.run(harness.HarnessUnknown, p), "")
 	})
@@ -427,16 +448,15 @@ func requireTainted(t *testing.T, id string) {
 
 // A classified post event records taint before a failure delivering diagnostics.
 func TestTaintHooks_AntigravityPostRecordsTaintBeforeDiagnostics(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
-	loaded := gateLoadConfig
 	const diagnostic = "test post-tool diagnostic"
-	gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
-		cfg := loaded(call)
+	loadConfig := func(call *harness.NormalizedToolCall) *config.Config {
+		cfg := g.loadConfig(call)
 		cfg.Diagnostics = []string{diagnostic}
 		return cfg
 	}
-	t.Cleanup(func() { gateLoadConfig = loaded })
 
 	run := func(t *testing.T, ctx context.Context, id string, stderr hookDiagnosticWriter) {
 		t.Helper()
@@ -445,7 +465,12 @@ func TestTaintHooks_AntigravityPostRecordsTaintBeforeDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout bytes.Buffer
-		code := runGate(ctx, harness.HarnessAntigravity, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, stderr})
+		opts := gateRunOptions{
+			initialize: func() error { return nil },
+			loadConfig: loadConfig,
+			workDir:    g.workspace,
+		}
+		code := runGate(ctx, harness.HarnessAntigravity, opts, hookStreams{bytes.NewReader(raw), &stdout, stderr})
 		if code != 0 || stdout.String() != "{}\n" {
 			t.Fatalf("reply = exit %d stdout %q, want exit 0 and {}", code, stdout.String())
 		}

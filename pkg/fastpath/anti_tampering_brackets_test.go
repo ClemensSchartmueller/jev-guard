@@ -133,6 +133,7 @@ func TestCheckAntiTampering_BracketClassCustomSecurityDirectory(t *testing.T) {
 }
 
 func TestGlobMatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pattern, name  string
 		matched, exact bool

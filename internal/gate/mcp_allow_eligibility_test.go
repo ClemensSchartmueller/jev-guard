@@ -26,6 +26,7 @@ func mcpAllowEligibility(t *testing.T, filter *fastpath.Filter, expected harness
 }
 
 func TestMCPAllowEligibility(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	if err := os.Mkdir(filepath.Join(g.workspace, "sub"), 0o700); err != nil {
 		t.Fatal(err)
@@ -115,6 +116,7 @@ func TestMCPAllowEligibility(t *testing.T) {
 }
 
 func TestMCPGate_IneligibleArgumentWithoutFloorReachesJudge(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	long := strings.Repeat("a", 5000)
 	for _, args := range []map[string]interface{}{

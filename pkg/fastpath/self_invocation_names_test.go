@@ -9,6 +9,7 @@ import (
 // U16: the guard is recognised under the names it is published and installed with, not
 // only as "jev-guard": the release asset names and the Windows 8.3 short name.
 func TestSelfInvocationPublishedBinaryNames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		tool, cmd string
 		want      harness.Decision

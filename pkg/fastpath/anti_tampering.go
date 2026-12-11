@@ -44,7 +44,7 @@ func SetAntiTamperingDeadlineForTesting(deadline time.Time) (restore func()) {
 // text names no protected file. Changes to harness hook configuration get ASK
 // (source fastpath_hook_config). Returns nil when the call is clean.
 func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	return (&Evaluation{Paths: new(boundary.PathLookups)}).CheckAntiTampering(call)
+	return newScopedEvaluation().CheckAntiTampering(call)
 }
 
 // CheckAntiTampering runs the invariant using this invocation's cached lexical
@@ -54,8 +54,8 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 		return nil
 	}
 	// One resolution scope for every path checked below: they share the per-call work budget
-	// and the prefix cache (joins the caller's scope when there is one).
-	defer boundary.BeginEvaluation()()
+	// and the prefix cache (using e.Scope when set, or joining the process-wide scope).
+	defer e.beginScope()()
 
 	reason := ""
 	overLimit := ""
@@ -354,7 +354,7 @@ func componentTooLongFor(goos, name string) bool {
 func (c *commandCheck) readSecurityHome() {
 	if !c.securityHomeRead {
 		c.securityHomeRead = true
-		c.securityHome, c.securityHomeErr = session.CanonicalJevguardDir()
+		c.securityHome, c.securityHomeErr = session.CanonicalJevguardDirWithLookups(c.paths)
 	}
 }
 

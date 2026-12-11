@@ -5,12 +5,42 @@ import (
 	"jev-guard/pkg/boundary"
 )
 
-// Evaluation shares lexical results and path lookups among the checks for one
-// tool call. Each check still enforces its own budget and shell interpretation.
+// Evaluation shares lexical results, path lookups, and an optional boundary
+// resolution scope among the checks for one tool call. Each check still
+// enforces its own budget and shell interpretation.
 type Evaluation struct {
+	Scope *boundary.Scope
 	Paths *boundary.PathLookups
 	shell.LexCache
 	reads map[string]shellRead
+}
+
+func newScopedEvaluation() *Evaluation {
+	scope := boundary.NewScope()
+	return &Evaluation{Scope: scope, Paths: &boundary.PathLookups{Scope: scope}}
+}
+
+func (e *Evaluation) pathLookups() *boundary.PathLookups {
+	if e == nil {
+		return nil
+	}
+	if e.Paths == nil && e.Scope != nil {
+		e.Paths = &boundary.PathLookups{Scope: e.Scope}
+	} else if e.Paths != nil && e.Paths.Scope == nil && e.Scope != nil {
+		e.Paths.Scope = e.Scope
+	}
+	return e.Paths
+}
+
+// beginScope ensures path resolutions within this evaluation share one budget.
+// When an explicit Scope is set, it is used directly without acquiring the
+// process-wide boundary mutex. Otherwise it falls back to boundary.BeginEvaluation.
+func (e *Evaluation) beginScope() func() {
+	if e != nil && e.Scope != nil {
+		e.pathLookups()
+		return func() {}
+	}
+	return boundary.BeginEvaluation()
 }
 
 type shellRead struct {

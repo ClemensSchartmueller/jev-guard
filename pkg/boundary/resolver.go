@@ -228,7 +228,11 @@ func (l *PathLookups) CanonicalizePath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return withEvaluation(func(e *evaluation) (string, error) {
+	var scope *Scope
+	if l != nil {
+		scope = l.Scope
+	}
+	return scope.withEvaluation(func(e *evaluation) (string, error) {
 		return e.resolveWithLookups(abs, false, l)
 	})
 }

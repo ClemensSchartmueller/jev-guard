@@ -767,6 +767,7 @@ func clearConfigEnvironment(t *testing.T) {
 }
 
 func TestInspectProjectConfigReportsMissingTrustRegistry(t *testing.T) {
+	t.Parallel()
 	configPath := filepath.Join(t.TempDir(), ".jevguard.json")
 	writeConfig(t, configPath, `{"sensitive_files":[".secret"]}`)
 	info, err := inspectProjectConfigIsolated(t, configPath)

@@ -21,7 +21,11 @@ import (
 // It is the fallback used when no TTL has been configured via SetSessionTTL.
 const DefaultSessionTTL = 30 * time.Minute
 
-var sessionTTL = DefaultSessionTTL
+var sessionTTL atomic.Int64
+
+func init() {
+	sessionTTL.Store(int64(DefaultSessionTTL))
+}
 
 // SetSessionTTL overrides the intent TTL used by LoadSession and ListSessions.
 // Non-positive values restore DefaultSessionTTL.
@@ -29,12 +33,15 @@ func SetSessionTTL(ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
 	}
-	sessionTTL = ttl
+	sessionTTL.Store(int64(ttl))
 }
 
 // SessionTTL returns the intent TTL currently in effect.
 func SessionTTL() time.Duration {
-	return sessionTTL
+	if ttl := time.Duration(sessionTTL.Load()); ttl > 0 {
+		return ttl
+	}
+	return DefaultSessionTTL
 }
 
 // Named sub-patterns for abort detection; combined into abortPattern.
@@ -388,7 +395,7 @@ func readSessionFile(path string) (*SessionState, bool, error) {
 
 // isStale reports whether a non-zero time is older than the session TTL.
 func isStale(t time.Time) bool {
-	return !t.IsZero() && time.Since(t) > sessionTTL
+	return !t.IsZero() && time.Since(t) > SessionTTL()
 }
 
 // lastActivity is the later of the session's UpdatedAt and its taint time.
@@ -693,7 +700,7 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
-	home, err := CanonicalJevguardDir()
+	home, err := CanonicalJevguardDirWithLookups(lookups)
 	if err != nil {
 		return true
 	}
@@ -707,11 +714,21 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 // reached. Callers checking many paths in one evaluation resolve it once and pass it to
 // IsJevguardPathIn.
 func CanonicalJevguardDir() (string, error) {
+	return CanonicalJevguardDirWithLookups(nil)
+}
+
+// CanonicalJevguardDirWithLookups is CanonicalJevguardDir using lookups's boundary scope
+// when one is set.
+func CanonicalJevguardDirWithLookups(lookups *boundary.PathLookups) (string, error) {
 	cleanHome := GetJevguardDir()
 	if cleanHome == "" {
 		return "", nil
 	}
-	canonHome, err := boundary.CanonicalizePath(cleanHome)
+	var scope *boundary.Scope
+	if lookups != nil {
+		scope = lookups.Scope
+	}
+	canonHome, err := scope.CanonicalizePath(cleanHome)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err
 	}

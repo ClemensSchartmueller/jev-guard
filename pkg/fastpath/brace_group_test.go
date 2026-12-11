@@ -53,6 +53,7 @@ func checkBraceGroupAgainstOld(t *testing.T, pattern string) {
 }
 
 func TestFindBraceGroupDifferential(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	const alphabet = `{},\ab`
 	var pattern [64]byte

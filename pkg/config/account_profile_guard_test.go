@@ -11,6 +11,7 @@ import (
 // TestAccountProfileLoadersFailFastInTests proves the TestMain guard: every loader
 // that resolves the real account profile panics before it can read or write it.
 func TestAccountProfileLoadersFailFastInTests(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cases := map[string]struct {
 		call   func()

@@ -6,6 +6,7 @@ import (
 )
 
 func TestRunGate_GitReadOnlyCommandsFastPath(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	for _, command := range []string{
 		"git log -n 5 --format=oneline --no-merges", "git log --since=2.weeks --first-parent", "git diff -w -U5 --word-diff=plain",
@@ -28,6 +29,7 @@ func TestRunGate_GitReadOnlyCommandsFastPath(t *testing.T) {
 }
 
 func TestRunGate_GitBlameChecksSensitiveFile(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	code, output, judged := g.run("git", "git blame HEAD -- .env")
 	if code != 2 || judged || !strings.Contains(output, "sensitive file") {

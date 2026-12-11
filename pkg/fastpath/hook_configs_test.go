@@ -64,6 +64,7 @@ func assertHookConfigAsk(t *testing.T, call *harness.NormalizedToolCall) {
 }
 
 func TestHookConfigSymlinks(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".claude"), 0700); err != nil {
 		t.Fatal(err)
@@ -88,6 +89,7 @@ func TestHookConfigSymlinks(t *testing.T) {
 }
 
 func TestHookConfigReviewControls(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	for _, command := range []string{"ls .claude", "ls .agents", "git diff .claude/settings.json", "git log -p -- .claude/settings.json", "rg jev-guard .claude", "cat -n .claude/settings.json", "head -n 10 .claude/settings.json", "tail -n 10 .claude/settings.json", "jq . .claude/settings.json", "cat .claude/settings.json | jq .hooks", "wc -l .claude/settings.json", "stat .claude/settings.json", "file .claude/settings.json", "diff old .claude/settings.json", "git show HEAD:.claude/settings.json", "git status -- .claude/settings.json", "git blame .claude/settings.json"} {
 		if got := checkHookConfigChanges(&harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: ws}); got != nil {
@@ -116,6 +118,7 @@ func TestHookConfigEnvironmentRoots(t *testing.T) {
 }
 
 func TestHookConfigReviewWriteTargets(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	writes := []string{
 		`bash -c 'rm .claude/settings.json'`, `sh -c 'rm .claude/settings.json'`, `cmd /c 'del .claude/settings.json'`, `powershell -c 'Clear-Content .claude/settings.json'`,
@@ -143,6 +146,7 @@ func TestHookConfigReviewWriteTargets(t *testing.T) {
 }
 
 func TestHookConfigDeepPatternTiming(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		depth, words int
 		suffix       string

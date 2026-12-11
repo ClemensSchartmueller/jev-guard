@@ -45,6 +45,7 @@ func shellCall(ws, command string) *harness.NormalizedToolCall {
 }
 
 func TestFileReaderOperandsMustStayInWorkspace(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	linkOrSkip(t, outside, filepath.Join(ws, "elsewhere"))
@@ -77,6 +78,7 @@ func requireTrustedCommands(t *testing.T, ws string, allow, deferred []string) {
 // command only in case, such as libwww-perl's HTTP client HEAD beside head. A standalone
 // command needs the built-in spelling exactly, as a pipeline producer does.
 func TestBuiltInCommandsRequireExactProgramSpelling(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws,
 		[]string{"head notes.txt", "cat notes.txt", "git status", "git log --oneline -5", "ls src"},
@@ -89,6 +91,7 @@ func TestBuiltInCommandsRequireExactProgramSpelling(t *testing.T) {
 }
 
 func TestHeadAndTailTakeTypedCounts(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	for _, program := range []string{"head", "tail"} {
 		t.Run(program, func(t *testing.T) {
@@ -119,6 +122,7 @@ func TestHeadAndTailTakeTypedCounts(t *testing.T) {
 }
 
 func TestMetadataReadersAllowOnlySafeFlags(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, []string{
 		"wc notes.txt", "wc -l notes.txt", "wc -lwc notes.txt src/main.go", "wc --lines --words --bytes --chars --max-line-length notes.txt",
@@ -135,6 +139,7 @@ func TestMetadataReadersAllowOnlySafeFlags(t *testing.T) {
 }
 
 func TestFileReadersDeferShellPatternsAndEscapes(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	var deferred []string
 	for _, program := range []string{"cat", "head", "tail", "wc", "stat", "file"} {
@@ -146,6 +151,7 @@ func TestFileReadersDeferShellPatternsAndEscapes(t *testing.T) {
 }
 
 func TestEnvironmentAndVersionChecksTakeNoOperands(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	versions := []string{
 		"git --version", "git -v", "npm -v", "npm --version", "node --version", "node -v", "python3 --version",
@@ -168,6 +174,7 @@ func TestEnvironmentAndVersionChecksTakeNoOperands(t *testing.T) {
 }
 
 func TestTypedOptionValuesRejectShellSyntax(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	var deferred []string
 	for _, value := range []string{"5%", "%N%", "5>x", "5<x", "5;x", "5&x", "5|x", "$N", "$(n)", "`n`", "(5)", "{5}", "5\nx", "5\rx", "!N!", "5^"} {
@@ -185,6 +192,7 @@ func TestTypedOptionValuesRejectShellSyntax(t *testing.T) {
 // Version managers pick the program a version query runs from files in the working
 // directory or its ancestors, so these queries defer when such a file exists there.
 func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
+	t.Parallel()
 	queries := []string{
 		"node -v", "node --version", "npm -v", "npm --version",
 		"python --version", "python -V", "python3 --version", "python3 -V",
@@ -244,6 +252,7 @@ func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
 // go version is no longer built in. A user config written by an earlier release lists the
 // old defaults, so the entry must not turn into a prefix that admits any arguments.
 func TestRetiredBuiltInPrefixesDeferEvenWhenConfigured(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "go version", "Go Version")

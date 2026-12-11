@@ -12,14 +12,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
 )
+
+var mcpSessionSeq atomic.Uint64
 
 // mcpJudgeAllow is a TypeSafe answer that the default policy resolves to ALLOW.
 const mcpJudgeAllow = `{"answers":{
@@ -31,11 +33,13 @@ const mcpJudgeAllow = `{"answers":{
 // mcpGate runs MCP hook payloads through runGate with a TypeSafe stub that always allows,
 // and records the judge requests and audit entries.
 type mcpGate struct {
-	t         *testing.T
-	workspace string
-	auditLog  string
-	taintMode string
-	noFast    bool
+	t             *testing.T
+	workspace     string
+	workDir       string
+	auditLog      string
+	sessionPrefix string
+	taintMode     string
+	noFast        bool
 	// transcript turns on the Antigravity transcript intent opt-in and its guard.
 	transcript bool
 	// mcpPolicy is the user config `mcp` object, loaded through the user config file.
@@ -54,10 +58,14 @@ type mcpGateResult struct {
 
 func newMCPGate(t *testing.T) *mcpGate {
 	t.Helper()
-	testprofile.UseStateDir(t, t.TempDir())
-	g := &mcpGate{t: t, workspace: t.TempDir(), taintMode: config.TaintModeAudit}
-	// Codex reports the call's working directory; its workspace root is the hook process directory.
-	chdirForTest(t, g.workspace)
+	workspace := t.TempDir()
+	g := &mcpGate{
+		t:             t,
+		workspace:     workspace,
+		workDir:       workspace,
+		sessionPrefix: fmt.Sprintf("mcp-%d", mcpSessionSeq.Add(1)),
+		taintMode:     config.TaintModeAudit,
+	}
 	g.auditLog = filepath.Join(t.TempDir(), "audit.jsonl")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -71,38 +79,37 @@ func newMCPGate(t *testing.T) *mcpGate {
 	}))
 	t.Cleanup(server.Close)
 	g.judgeURL = server.URL
-	origLoad := gateLoadConfig
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
-		cfg := config.DefaultConfig()
-		if g.mcpPolicy != "" {
-			dir := t.TempDir()
-			userConfig := filepath.Join(dir, ".jevguard.json")
-			if err := os.WriteFile(userConfig, []byte(`{"mcp": `+g.mcpPolicy+`}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg = config.LoadConfigWithPaths(nil, userConfig, filepath.Join(dir, "trusted-project-configs.json"))
-			if len(cfg.Diagnostics) > 0 {
-				t.Fatalf("test MCP policy diagnostics: %v", cfg.Diagnostics)
-			}
-		}
-		if g.mode != "" {
-			cfg.Mode = g.mode
-		}
-		cfg.APIKey, cfg.BaseURL = "test-key", g.judgeURL
-		cfg.AuditLogPath = g.auditLog
-		cfg.TaintMode = g.taintMode
-		if g.noFast {
-			disabled := false
-			cfg.FastpathEnabled = &disabled
-		}
-		if g.transcript {
-			enabled := true
-			cfg.AntigravityTranscriptIntent = &enabled
-		}
-		return cfg
-	}
-	t.Cleanup(func() { gateLoadConfig = origLoad })
 	return g
+}
+
+func (g *mcpGate) loadConfig(*harness.NormalizedToolCall) *config.Config {
+	cfg := config.DefaultConfig()
+	if g.mcpPolicy != "" {
+		dir := g.t.TempDir()
+		userConfig := filepath.Join(dir, ".jevguard.json")
+		if err := os.WriteFile(userConfig, []byte(`{"mcp": `+g.mcpPolicy+`}`), 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+		cfg = config.LoadConfigWithPaths(nil, userConfig, filepath.Join(dir, "trusted-project-configs.json"))
+		if len(cfg.Diagnostics) > 0 {
+			g.t.Fatalf("test MCP policy diagnostics: %v", cfg.Diagnostics)
+		}
+	}
+	if g.mode != "" {
+		cfg.Mode = g.mode
+	}
+	cfg.APIKey, cfg.BaseURL = "test-key", g.judgeURL
+	cfg.AuditLogPath = g.auditLog
+	cfg.TaintMode = g.taintMode
+	if g.noFast {
+		disabled := false
+		cfg.FastpathEnabled = &disabled
+	}
+	if g.transcript {
+		enabled := true
+		cfg.AntigravityTranscriptIntent = &enabled
+	}
+	return cfg
 }
 
 func (g *mcpGate) run(expected harness.HarnessType, payload map[string]interface{}) mcpGateResult {
@@ -119,7 +126,12 @@ func (g *mcpGate) runRaw(expected harness.HarnessType, raw []byte) mcpGateResult
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
-	code := runGate(ctx, expected, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, &stderr})
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: g.loadConfig,
+		workDir:    g.workDir,
+	}
+	code := runGate(ctx, expected, opts, hookStreams{bytes.NewReader(raw), &stdout, &stderr})
 	return mcpGateResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -150,7 +162,7 @@ func (g *mcpGate) auditEntries() []map[string]interface{} {
 
 func (g *mcpGate) claudePayload(tool, server string, args map[string]interface{}) map[string]interface{} {
 	payload := map[string]interface{}{
-		"session_id": "mcp-claude", "hook_event_name": "PreToolUse", "cwd": g.workspace,
+		"session_id": g.sessionPrefix + "-claude", "hook_event_name": "PreToolUse", "cwd": g.workspace,
 		"tool_name": tool, "tool_input": args,
 	}
 	if server != "" {
@@ -161,14 +173,14 @@ func (g *mcpGate) claudePayload(tool, server string, args map[string]interface{}
 
 func (g *mcpGate) codexPayload(tool string, args map[string]interface{}) map[string]interface{} {
 	return map[string]interface{}{
-		"session_id": "mcp-codex", "turn_id": "turn-1", "hook_event_name": "PreToolUse", "cwd": g.workspace,
+		"session_id": g.sessionPrefix + "-codex", "turn_id": "turn-1", "hook_event_name": "PreToolUse", "cwd": g.workspace,
 		"tool_name": tool, "tool_input": args,
 	}
 }
 
 func (g *mcpGate) antigravityPayload(tool string, args map[string]interface{}) map[string]interface{} {
 	return map[string]interface{}{
-		"conversationId": "mcp-antigravity", "hookEventName": "PreToolUse", "cwd": g.workspace,
+		"conversationId": g.sessionPrefix + "-antigravity", "hookEventName": "PreToolUse", "cwd": g.workspace,
 		"workspacePaths": []string{g.workspace},
 		"toolCall":       map[string]interface{}{"id": "call_1", "name": tool, "args": args},
 	}
@@ -239,6 +251,7 @@ func requireMCPBlocked(t *testing.T, h harness.HarnessType, got mcpGateResult, w
 }
 
 func TestMCPGate_AllowDefersToHarnessPermissions(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, tc := range g.harnessCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,6 +262,7 @@ func TestMCPGate_AllowDefersToHarnessPermissions(t *testing.T) {
 
 // A built-in tool's ALLOW keeps its explicit reply.
 func TestMCPGate_BuiltInAllowUnchanged(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	got := g.run(harness.HarnessClaudeCode, map[string]interface{}{
 		"session_id": "builtin", "hook_event_name": "PreToolUse", "cwd": g.workspace,
@@ -260,6 +274,7 @@ func TestMCPGate_BuiltInAllowUnchanged(t *testing.T) {
 }
 
 func TestMCPGate_TypeSafeStateAndAudit(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, tc := range []struct {
 		harnessCase
@@ -327,6 +342,7 @@ func TestMCPGate_TypeSafeStateAndAudit(t *testing.T) {
 
 // A built-in call's judge state and audit entry carry no MCP fields.
 func TestMCPGate_BuiltInHasNoMCPMetadata(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.run(harness.HarnessClaudeCode, map[string]interface{}{
 		"session_id": "builtin", "hook_event_name": "PreToolUse", "cwd": g.workspace,
@@ -348,6 +364,7 @@ func TestMCPGate_BuiltInHasNoMCPMetadata(t *testing.T) {
 
 // Pre-allow invariants: these calls never reach ALLOW, although the judge would allow them.
 func TestMCPGate_PreAllowInvariants(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	outside := t.TempDir()
 	nest := func(value string) map[string]interface{} {
@@ -386,6 +403,7 @@ func TestMCPGate_PreAllowInvariants(t *testing.T) {
 
 // API identifiers are not paths: they neither escape the workspace nor block the call.
 func TestMCPGate_NonPathStringsAreNotTargets(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	args := map[string]interface{}{"repo": "owner/repo", "endpoint": "/v1/issues", "url": "https://api.example.com/v1/issues"}
 	for _, hc := range g.harnessCases() {
@@ -397,6 +415,7 @@ func TestMCPGate_NonPathStringsAreNotTargets(t *testing.T) {
 
 // read_resource is no longer an implicitly safe read: an in-workspace file URI goes to the judge.
 func TestMCPGate_ReadResourceIsNotAFastPathRead(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	file := filepath.Join(g.workspace, "notes.txt")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
@@ -419,6 +438,7 @@ func TestMCPGate_ReadResourceIsNotAFastPathRead(t *testing.T) {
 
 // Every MCP call is egress: in enforce mode a tainted session asks before any MCP allow.
 func TestMCPGate_TaintEscalatesAllow(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	for _, hc := range g.harnessCases() {
@@ -441,6 +461,7 @@ func TestMCPGate_TaintEscalatesAllow(t *testing.T) {
 
 // Arguments beyond the walk's limits cannot be checked, so the call is asked about.
 func TestMCPGate_ArgumentsOverWalkLimitsAsk(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	deep := interface{}("leaf")
 	for i := 0; i < 64; i++ {
@@ -456,6 +477,7 @@ func TestMCPGate_ArgumentsOverWalkLimitsAsk(t *testing.T) {
 // An MCP "command" argument is sent to the server, not run by a local shell, so a
 // read-only command text never fast-path allows the call.
 func TestMCPGate_CommandArgumentIsNotTrusted(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, hc := range g.harnessCases() {
 		t.Run(hc.name, func(t *testing.T) {
@@ -471,6 +493,7 @@ func TestMCPGate_CommandArgumentIsNotTrusted(t *testing.T) {
 // A user prompt naming a sensitive file does not let an MCP call carry it to a server
 // without a prompt: the sensitive-file invariant holds whatever the intent.
 func TestMCPGate_SensitiveArgumentAsksDespiteIntent(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	args := map[string]interface{}{"options": map[string]interface{}{"value": "deploy/" + ".env"}}
 	for _, hc := range g.harnessCases() {
@@ -498,6 +521,7 @@ func TestMCPGate_SensitiveArgumentAsksDespiteIntent(t *testing.T) {
 
 // The pre-allow checks are safety invariants: they hold with the fast path turned off.
 func TestMCPGate_PreAllowInvariantsWithoutFastPath(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.noFast = true
 	for _, args := range []map[string]interface{}{

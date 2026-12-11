@@ -8,6 +8,7 @@ import (
 )
 
 func TestSelfInvocationReviewRegressions(t *testing.T) {
+	t.Parallel()
 	deny := []string{
 		`echo jev-guard ingest | sh -`, `echo jev-guard ingest | bash /dev/stdin`,
 		"pwsh -c '# say \"hi\njev-guard ingest'",
@@ -114,6 +115,7 @@ func TestSelfInvocationReviewRegressions(t *testing.T) {
 }
 
 func TestSelfInvocationPerformance(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{strings.Repeat("sh;", 4000) + "<<x", strings.Repeat("sh;", 20000) + "<<x", strings.Repeat("sh|", 2000), strings.Repeat("sh|", 8000), strings.Repeat("sh;", (1<<20)/3) + "<<x"} {
 		start := time.Now()
 		got := checkSelfInvocation(&harness.NormalizedToolCall{Command: cmd})
@@ -129,6 +131,7 @@ func TestSelfInvocationPerformance(t *testing.T) {
 }
 
 func TestSelfInvocationDeadline(t *testing.T) {
+	t.Parallel()
 	got := checkSelfInvocationUntil(&harness.NormalizedToolCall{Command: "echo safe"}, time.Now().Add(-time.Second))
 	if got == nil || got.Decision != harness.DecisionAsk || got.Source != SourceAntiTamperingLimit {
 		t.Fatalf("deadline must fail closed: %+v", got)
@@ -136,6 +139,7 @@ func TestSelfInvocationDeadline(t *testing.T) {
 }
 
 func TestB2Performance(t *testing.T) {
+	t.Parallel()
 	// Leave room for race instrumentation and CPU contention. The ceiling
 	// also catches excessive work outside the shell reader's counters.
 	const maxAnalysisTime = 30 * time.Second
@@ -161,6 +165,7 @@ func TestB2Performance(t *testing.T) {
 }
 
 func TestUnquotedHeredocHint(t *testing.T) {
+	t.Parallel()
 	got := checkSelfInvocation(&harness.NormalizedToolCall{Command: "cat <<EOF\n$(jev-guard ingest)\nEOF"})
 	if got == nil || !strings.Contains(got.Reason, "<<'EOF'") {
 		t.Fatalf("missing delimiter hint: %+v", got)
@@ -171,6 +176,7 @@ func TestUnquotedHeredocHint(t *testing.T) {
 // the line. Other tools may run PowerShell, where it does not, so they keep the
 // stricter reading.
 func TestSelfInvocationBashToolLineContinuation(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{"rm -rf ./build/* \\\n  ./dist/*", "ls \\\n  ./dist/*", "echo a \\\n jev-guard ingest"} {
 		if got := checkSelfInvocation(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: cmd}); got != nil {
 			t.Errorf("Bash %q: got %+v, want no verdict", cmd, got)

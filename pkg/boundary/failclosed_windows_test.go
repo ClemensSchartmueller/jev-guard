@@ -22,6 +22,7 @@ func extendedPath(p string) string {
 // Windows passes \\?\ paths to the filesystem without collapsing "..", so link\.. must not be
 // cleaned to the neighbouring file: the path is unverifiable (review artifact for PR #79).
 func TestExtendedDotDotIsUnverifiable(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	out := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(out, "deep"), 0o700); err != nil {

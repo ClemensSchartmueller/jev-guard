@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
@@ -18,7 +17,6 @@ import (
 // a dummy key and a dummy plain file.
 func literalTargetTree(t *testing.T) (ws, key, plain string) {
 	t.Helper()
-	testprofile.UseStateDir(t, t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +64,7 @@ func gateDecisionForPayload(t *testing.T, payload map[string]interface{}) (*harn
 // only by surrounding whitespace, or (on POSIX) by a backslash, are separate entries that may
 // be symlinks out of the workspace.
 func TestReadTargetIsCheckedAsGiven(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("whitespace-suffixed and backslash names are POSIX file names")
 	}
@@ -131,6 +130,7 @@ func fileURI(p string) string {
 // authority and percent-encoding are decoded, and anything that does not map to one local
 // path is asked about.
 func TestReadResourceFileURIIsParsed(t *testing.T) {
+	t.Parallel()
 	ws, key, plain := literalTargetTree(t)
 	wsURI := fileURI(ws)
 	cases := []struct {
@@ -180,6 +180,7 @@ func TestReadResourceFileURIIsParsed(t *testing.T) {
 // Percent-encoded surrounding whitespace in a file URI names a different entry, as literal
 // whitespace does, and is not checked as the trimmed name.
 func TestReadResourceEncodedWhitespaceIsUnverifiable(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("whitespace-suffixed names are POSIX file names")
 	}
@@ -204,6 +205,7 @@ func TestReadResourceEncodedWhitespaceIsUnverifiable(t *testing.T) {
 
 // Targets that are not a single absolute or workspace path as given are never contained.
 func TestUnverifiableTargetsAreNotContained(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	for _, tc := range []struct {
 		name, tool, key, target string

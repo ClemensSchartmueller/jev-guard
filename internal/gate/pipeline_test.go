@@ -14,6 +14,7 @@ import (
 )
 
 func TestRunGate_PipelineRawSyntax(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	const pipeline = "cat notes.txt|wc -l"
 	g.requireLocalAllow("pipeline-syntax", "\tcat\tnotes.txt\t|\twc\t-l\t")
@@ -26,11 +27,13 @@ func TestRunGate_PipelineRawSyntax(t *testing.T) {
 }
 
 func TestRunGate_PipelineCutValues(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	g.requireLocalAllow("pipeline-cut", `cat notes.txt|cut -d= -f -3 --output-delimiter " "`)
 }
 
 func TestRunGate_PipelineStageBoundaries(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	const produce = "cat notes.txt"
 	for _, command := range []string{
@@ -138,6 +141,7 @@ func TestRunGate_PipelineGrepOptions(t *testing.T) {
 }
 
 func TestRunGate_PipelineChecksWholeStageArgumentsForSensitiveFiles(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	g.cfg.SensitiveFiles = append(g.cfg.SensitiveFiles, "private ??")
 	const command = `cat notes.txt|grep "private 42"`
@@ -147,6 +151,7 @@ func TestRunGate_PipelineChecksWholeStageArgumentsForSensitiveFiles(t *testing.T
 }
 
 func TestRunGate_PipelineUsesOnlyBuiltInProducers(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	const custom = "printf ordinary"
 	g.cfg.TrustedCommands = append(g.cfg.TrustedCommands, custom)
@@ -157,11 +162,12 @@ func TestRunGate_PipelineUsesOnlyBuiltInProducers(t *testing.T) {
 }
 
 func TestRunGate_PipelineKeepsFastpathSettingAndTaint(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	const protected = "cat CLAUDE.md|wc -l"
 	const ordinary = "cat notes.txt|wc -l"
 	g.requireLocalAllow("clean", protected)
-	if err := session.MarkTainted("tainted", "WebFetch", time.Now()); err != nil {
+	if err := session.MarkTainted(g.sessionID("tainted"), "WebFetch", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if code, out, judged := g.run("tainted", protected); code != 2 || judged || !strings.Contains(out, "session tainted by WebFetch") {
@@ -173,8 +179,8 @@ func TestRunGate_PipelineKeepsFastpathSettingAndTaint(t *testing.T) {
 }
 
 func TestRunGate_PipelineAcrossHarnesses(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
-	chdirForTest(t, g.ws) // Codex uses the hook process directory as the workspace root.
 	const command = "cat notes.txt|grep ordinary|wc -l"
 	for _, tc := range []struct {
 		name    string
@@ -198,7 +204,7 @@ func TestRunGate_PipelineAcrossHarnesses(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			before := g.judged.Load()
-			code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+			code := runGate(context.Background(), harness.HarnessUnknown, g.gateOpts(),
 				hookStreams{bytes.NewReader(input), &stdout, &stderr})
 			if code != 0 || !strings.Contains(stdout.String(), tc.want) || g.judged.Load() != before {
 				t.Errorf("want local allow, got exit %d: %s%s", code, &stdout, &stderr)

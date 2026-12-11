@@ -32,6 +32,7 @@ func requireAllowed(t *testing.T, label string, trace *gateTrace) {
 // directory named in the tool arguments only selects where relative paths start, and it must
 // itself lie inside that root.
 func TestWorkspaceRootComesFromHarnessEnvelope(t *testing.T) {
+	t.Parallel()
 	ws, _, plain := literalTargetTree(t)
 	outsideDir := filepath.Dir(plain)
 
@@ -128,6 +129,7 @@ func TestSessionComesFromHarnessEnvelope(t *testing.T) {
 // discovered from the hook process directory (Codex's session directory), and a workdir
 // outside it gets no local ALLOW.
 func TestCodexWorkdirDoesNotDefineWorkspaceRoot(t *testing.T) {
+	t.Parallel()
 	_, _, plain := literalTargetTree(t)
 	processDir, err := os.Getwd()
 	if err != nil {

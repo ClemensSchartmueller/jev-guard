@@ -23,6 +23,7 @@ func writeHooks(t *testing.T, path, body string) {
 }
 
 func TestDoctorWarnsWhenCodexLacksIntentHooks(t *testing.T) {
+	t.Parallel()
 	dir, home := t.TempDir(), t.TempDir()
 	path := initSettingsPath("codex", "project", dir, home)
 	if _, err := installAgentHooks(path, "codex", fakeGuardExe(t)); err != nil {
@@ -43,6 +44,7 @@ func TestDoctorWarnsWhenCodexLacksIntentHooks(t *testing.T) {
 }
 
 func TestDoctorFindsIntentHooksInEitherScope(t *testing.T) {
+	t.Parallel()
 	dir, home := t.TempDir(), t.TempDir()
 	exe, _ := json.Marshal(fakeGuardExe(t))
 	writeHooks(t, initSettingsPath("claude", "project", dir, home), `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":`+string(exe)+`,"args":[]}]}]}}`)
@@ -61,6 +63,7 @@ func TestDoctorFindsIntentHooksInEitherScope(t *testing.T) {
 }
 
 func TestDoctorReportsTranscriptIntentSetting(t *testing.T) {
+	t.Parallel()
 	dir, home := t.TempDir(), t.TempDir()
 	on, off := true, false
 
@@ -96,6 +99,7 @@ func TestStatusReportsTranscriptIntentSetting(t *testing.T) {
 
 // The obsolete Antigravity PreInvocation hook must stay removed even though Antigravity now has intent.
 func TestInitAntigravityInstallsNoIntentHooks(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	writeHooks(t, path, `{"jev-guard":{"PreInvocation":[{"type":"command","command":"jev-guard ingest"}]}}`)
 	if _, err := installAgentHooks(path, "antigravity", "jev-guard"); err != nil {
@@ -146,6 +150,7 @@ func TestIngestBlankTurnKeyFlagIsUnusable(t *testing.T) {
 // doctor names where the MCP policy comes from; the safe fallback after an
 // invalid mcp object, which asks for every MCP call, warns.
 func TestDoctorReportsMCPPolicySource(t *testing.T) {
+	t.Parallel()
 	dir, home := t.TempDir(), t.TempDir()
 	for source, want := range map[string]string{
 		"built-in default": "[OK]   MCP policy: built-in default; every MCP call is evaluated",

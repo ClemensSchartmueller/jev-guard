@@ -14,6 +14,7 @@ const isoTimestamp = `^\d{4,4}-\d{1,2}-\d{1,2}T\d{1,2}:\d{1,2}:\d{1,2}(\.\d{1,9}
 // A pattern key often holds a regex: ordinary regexes are not file-name patterns that single
 // out a protected file, so they reach the judge.
 func TestMCPGate_RegexPatternsReachJudge(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, pattern := range []string{`[^\s]*`, `[^\d]*`, `[\w.]*`, isoTimestamp, `\.go$`, `.*TODO.*`, `^func\s+\w+`, `\s+\w+`, `\d{1,}x`, `\b(foo|bar)\b`} {
 		for _, args := range []map[string]interface{}{
@@ -49,6 +50,7 @@ func TestMCPGate_ProtectedPatternsStillDenied(t *testing.T) {
 
 // A pattern too large to check holds the call for the user rather than denying it.
 func TestMCPGate_OversizedPatternAsksAsLimit(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, args := range []map[string]interface{}{
 		{"pattern": strings.Repeat("a", 4097)},

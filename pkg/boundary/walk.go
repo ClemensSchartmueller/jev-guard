@@ -148,6 +148,50 @@ func BeginEvaluation() (end func()) {
 	}
 }
 
+// Scope holds a per-evaluation path resolution work budget and prefix cache.
+// Create one with NewScope for concurrent evaluations that must not share a
+// budget or contend on the process-wide mutex. A nil Scope falls back to the
+// process-wide evaluation scope (BeginEvaluation).
+type Scope struct {
+	mu   sync.Mutex
+	eval *evaluation
+}
+
+// NewScope returns a fresh resolution scope with its own work budget and prefix cache.
+func NewScope() *Scope {
+	return &Scope{eval: newEvaluation()}
+}
+
+func (s *Scope) withEvaluation(fn func(e *evaluation) (string, error)) (string, error) {
+	if s == nil {
+		return withEvaluation(fn)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.eval == nil {
+		s.eval = newEvaluation()
+	}
+	return fn(s.eval)
+}
+
+// EvalSymlinks is EvalSymlinks metered by this scope's work budget and prefix cache.
+// On a nil receiver it uses the process-wide evaluation scope.
+func (s *Scope) EvalSymlinks(path string) (string, error) {
+	abs, err := absInput(path)
+	if err != nil {
+		return "", err
+	}
+	return s.withEvaluation(func(e *evaluation) (string, error) {
+		return e.resolve(abs, true)
+	})
+}
+
+// CanonicalizePath resolves path within this scope's work budget and prefix cache.
+// On a nil receiver it uses the process-wide evaluation scope.
+func (s *Scope) CanonicalizePath(path string) (string, error) {
+	return (&PathLookups{Scope: s}).CanonicalizePath(path)
+}
+
 // withEvaluation runs fn with the active evaluation, or a fresh one outside any scope.
 func withEvaluation(fn func(e *evaluation) (string, error)) (string, error) {
 	evalMu.Lock()
@@ -631,6 +675,13 @@ func SetWorkBudgetForTesting(n int64) (restore func()) {
 		defer evalMu.Unlock()
 		workBudget = old
 	}
+}
+
+// ChargeWork charges bounded analysis to this scope's work budget.
+// On a nil receiver it charges the active process-wide evaluation.
+func (s *Scope) ChargeWork(n int) error {
+	_, err := s.withEvaluation(func(e *evaluation) (string, error) { return "", charge(&e.remaining, n) })
+	return err
 }
 
 // ChargeWork charges bounded analysis to the active evaluation's shared work budget.

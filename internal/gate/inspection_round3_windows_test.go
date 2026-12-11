@@ -8,6 +8,7 @@ import (
 )
 
 func TestRunGate_DriveRootedGitDiff(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	paths := make([]string, 0, 2)
 	for _, name := range []string{"before", "after"} {
@@ -22,6 +23,7 @@ func TestRunGate_DriveRootedGitDiff(t *testing.T) {
 }
 
 func TestRunGate_DriveRootedResolvedSensitiveFile(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	protected := filepath.Join(g.ws, "managed.txt")
 	if err := os.WriteFile(protected, []byte("fixture"), 0o600); err != nil {

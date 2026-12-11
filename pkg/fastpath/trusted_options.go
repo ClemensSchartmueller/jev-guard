@@ -195,11 +195,11 @@ const maxVersionManagerDirs = 256
 // entries are looked up, never read. Anything it cannot rule out counts as present: an
 // empty or relative cwd, a lookup error other than not-exist, a resolution the evaluation's
 // work budget cannot cover, or a walk past the bound.
-func versionManagerFileInScope(cwd string) bool {
+func versionManagerFileInScope(cwd string, scope *boundary.Scope) bool {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return true
 	}
-	resolved, err := boundary.EvalSymlinks(cwd)
+	resolved, err := scope.EvalSymlinks(cwd)
 	if err != nil {
 		return true
 	}

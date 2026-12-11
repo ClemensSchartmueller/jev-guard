@@ -26,6 +26,7 @@ func antigravityLaunch(command string) *exec.Cmd {
 // back to for an Antigravity hook when the path has spaces and no 8.3 short
 // form, which TestHookLaunch misses on a volume that keeps short names.
 func TestAntigravityQuotedHookLaunch(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("builds a stub binary")
 	}

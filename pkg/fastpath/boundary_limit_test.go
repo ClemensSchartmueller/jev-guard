@@ -39,6 +39,7 @@ func assertBoundaryLimitAsk(t *testing.T, res *harness.EvaluationResult) {
 
 // A trusted command with an over-limit argument used to be resolved in ~14 s and then allowed.
 func TestFastPath_TrustedCommandOverLimitArgumentAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	filter := NewDefaultFilter()
 	for _, intent := range []string{"", "please echo this"} {
@@ -67,6 +68,7 @@ func TestFastPath_TrustedCommandOverLimitArgumentAsks(t *testing.T) {
 }
 
 func TestFastPath_TrustedCommandOverLimitFlagValueAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
 		ToolName: "Bash", Command: "ls --color=" + pathologicalWord, Cwd: ws, WorkspaceRoots: []string{ws},
@@ -75,6 +77,7 @@ func TestFastPath_TrustedCommandOverLimitFlagValueAsks(t *testing.T) {
 }
 
 func TestFastPath_OverLimitTargetAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
 		ToolName:       "Read",
@@ -87,6 +90,7 @@ func TestFastPath_OverLimitTargetAsks(t *testing.T) {
 }
 
 func TestFastPath_OverLimitSensitiveCandidateFailsClosed(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	filter := NewDefaultFilter()
 	target := filepath.Join(ws, pathologicalWord)
@@ -111,6 +115,7 @@ func budgetForTrees(parent string, depth, n int) int64 {
 // 500 levels (fewer where the platform's path limit is lower) are enough: walking the prefix
 // once per word would cost about 30 MiB of lookups, far over the budget.
 func TestFastPath_ManyWordsUnderDeepExistingPrefix(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	dir, _ := testpaths.DeepDirs(t, ws, 500, 16)
 	rel, err := filepath.Rel(ws, dir)
@@ -171,6 +176,7 @@ func TestFastPath_ExhaustedResolutionBudgetAsks(t *testing.T) {
 // A read of ws/link/../f, link -> an outside directory, reads the f next to link's target. Its
 // cleaned spelling ws/f is inside the workspace; the resolved path is not.
 func TestFastPath_DotDotAfterSymlinkLeavesWorkspace(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Win32 removes .. lexically")
 	}
@@ -203,6 +209,7 @@ func TestFastPath_DotDotAfterSymlinkLeavesWorkspace(t *testing.T) {
 
 // An unresolvable declared root must not broaden into the cwd and ALLOW a sibling read.
 func TestFastPath_UnresolvableDeclaredRootNeverAllowsSibling(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	if err := os.WriteFile(filepath.Join(ws, "file"), nil, 0600); err != nil {
 		t.Fatal(err)

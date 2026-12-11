@@ -11,6 +11,7 @@ import (
 )
 
 func TestIsTransientFSError_Windows(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		err  error
 		want bool

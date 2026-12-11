@@ -203,6 +203,7 @@ func TestPowerShellExecutable(t *testing.T) {
 }
 
 func TestMsysToWindowsPath(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"/c/Users/x": "C:/Users/x",
 		"/d":         "D:",

@@ -7,6 +7,7 @@ import (
 )
 
 func TestFastPath_ShellProviderAndHomeArgsNotTrusted(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	cmds := []string{
@@ -43,6 +44,7 @@ func TestFastPath_ShellProviderAndHomeArgsNotTrusted(t *testing.T) {
 }
 
 func TestFastPath_PowerShellInWorkspaceListingStillTrusted(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	for _, cmd := range []string{`ls pkg`, `dir fastpath`} {

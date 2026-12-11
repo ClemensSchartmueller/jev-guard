@@ -218,6 +218,7 @@ func TestSymlinkChainIsBoundedByBudget(t *testing.T) {
 
 // filepath.EvalSymlinks follows at most 255 symlinks; so does the walk.
 func TestLinkCountMatchesFilepath(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(ws, "end"), 0o700); err != nil {
 		t.Fatal(err)
@@ -452,6 +453,7 @@ func chdir(t *testing.T, dir string) {
 // Win32 removes "." and ".." lexically before the filesystem sees a path, so on Windows
 // "link\..\file" is the file next to the link, and the walk cleans the input as Win32 does.
 func TestWindowsCleansLexically(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows path semantics")
 	}
@@ -512,6 +514,7 @@ func TestOSNameTooLongIsMarked(t *testing.T) {
 // A name-too-long for a lookup at the path limit is a whole-path failure (the limit counts the
 // NUL), which a shorter spelling can avoid: it must not be marked as an unopenable name.
 func TestOSNameTooLongAtPathLimitIsNotMarked(t *testing.T) {
+	t.Parallel()
 	base := string(filepath.Separator) + "w"
 	limit := MaxResolvePathLength()
 	for _, n := range []int{limit, limit - 1} {
@@ -529,5 +532,42 @@ func TestOSNameTooLongAtPathLimitIsNotMarked(t *testing.T) {
 	// Windows converts the path before the API sees it, so its errors are never marked.
 	if err := errOSNameTooLongFor("windows", base+"/x"); errors.Is(err, ErrOSNameTooLong) || !errors.Is(err, ErrPathTooLong) {
 		t.Errorf("windows: %v; want only ErrPathTooLong", err)
+	}
+}
+
+// Explicit scopes carry independent budgets and prefix caches: exhausting one scope
+// does not affect another scope or the process-wide evaluation scope.
+func TestScopeIsolatesBudgets(t *testing.T) {
+	ws := realTempDir(t)
+	dirA := testpaths.NestedDirs(t, filepath.Join(ws, "a"), 8)
+	dirB := testpaths.NestedDirs(t, filepath.Join(ws, "b"), 8)
+	pathA := filepath.Join(dirA, "file")
+	pathB := filepath.Join(dirB, "file")
+
+	cost := walkCost(t, pathA)
+	lowerBudget(t, cost+10)
+
+	scopeA := NewScope()
+	scopeB := NewScope()
+
+	if _, err := scopeA.CanonicalizePath(pathA); err != nil {
+		t.Fatalf("scopeA first path: %v", err)
+	}
+	if _, err := scopeA.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
+		t.Fatalf("scopeA second tree: err = %v, want ErrWorkBudgetExhausted", err)
+	}
+	// scopeB has its own full budget even though scopeA is exhausted.
+	if _, err := scopeB.CanonicalizePath(pathB); err != nil {
+		t.Fatalf("scopeB unaffected by scopeA exhaustion: %v", err)
+	}
+	// A nil scope still falls back to the process-wide scope.
+	end := BeginEvaluation()
+	defer end()
+	var nilScope *Scope
+	if _, err := nilScope.CanonicalizePath(pathA); err != nil {
+		t.Fatalf("nil scope first path: %v", err)
+	}
+	if _, err := nilScope.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
+		t.Fatalf("nil scope second tree: err = %v, want ErrWorkBudgetExhausted", err)
 	}
 }

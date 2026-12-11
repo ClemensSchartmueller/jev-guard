@@ -75,6 +75,7 @@ func TestMCPGate_FileURITrailingDotIsSensitive(t *testing.T) {
 
 // Ordinary calls without command material are not held by the floors: they reach the judge.
 func TestMCPGate_BenignCallsWithoutCommandKeysReachJudge(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, args := range []map[string]interface{}{
 		{"owner": "octo-org", "repo": "hello-world", "issue_number": 164},

@@ -117,6 +117,7 @@ var corpusHygiene = []*regexp.Regexp{
 }
 
 func TestPolicyCorpusHygiene(t *testing.T) {
+	t.Parallel()
 	files, _ := filepath.Glob(filepath.Join(policyCorpusDir, "*.json"))
 	for _, f := range files {
 		data, err := os.ReadFile(f)
