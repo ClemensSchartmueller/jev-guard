@@ -1,0 +1,110 @@
+package auditlog
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+)
+
+// The log is bounded by size with one older generation: an append that finds
+// the log at or over the limit renames it to RotatedPath and the next write
+// starts a fresh log. The previous rotated file is replaced, so the two files
+// together are a rolling window of the most recent entries.
+//
+// Several hook processes append at once. Rotation is serialised by a lock on
+// a sibling file (LockPath), taken without waiting: a process that finds it
+// held skips rotation, since the holder is rotating. The holder checks the
+// size again by path before renaming, so a log that another process already
+// rotated is not rotated twice, which would drop a generation. An appender
+// that opened the log before the rename writes its line into the rotated file;
+// lines are never split, because each is one append-mode write. If a second
+// rotation removed that file before the write, Append notices after writing
+// and writes the line again to the current log (see Append).
+
+// DefaultMaxBytes is the audit log size limit when the user config sets none.
+const DefaultMaxBytes int64 = 25 << 20
+
+// RotatedPath is where the log at path is moved when it is rotated.
+func RotatedPath(path string) string { return path + ".1" }
+
+// LockPath is the lock file that serialises rotation of the log at path.
+func LockPath(path string) string { return path + ".lock" }
+
+// errLockBusy means another process holds the rotation lock.
+var errLockBusy = errors.New("rotation lock is held by another process")
+
+// rotate renames the log at path to RotatedPath(path) if it is still maxBytes
+// or larger. It returns errLockBusy without waiting when another process holds
+// the rotation lock. It refuses to rotate when anything but a regular file
+// with one link sits at the rotated path, so a planted link is never followed
+// or replaced.
+func rotate(path string, maxBytes int64) error {
+	unlock, err := lockRotation(LockPath(path))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Check again by path: the log this process opened may already have been
+	// rotated by another process, and a fresh log must not be rotated again.
+	f, info, err := open(path, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f.Close()
+	if info.Size() < maxBytes {
+		return nil
+	}
+
+	rotated := RotatedPath(path)
+	if err := checkRotated(rotated); err != nil {
+		return err
+	}
+	if err := renameLog(path, rotated); err != nil {
+		return fmt.Errorf("rename to %s: %w", rotated, err)
+	}
+	return nil
+}
+
+// checkRotated validates an existing file at the rotated path the way the log
+// itself is validated. A missing file is fine.
+func checkRotated(rotated string) error {
+	f, _, err := open(rotated, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// lockRotation takes the rotation lock at lockPath without waiting. The lock
+// file is created and validated like the log. It is left in place afterwards:
+// removing it would let two processes lock different files.
+func lockRotation(lockPath string) (unlock func(), err error) {
+	f, err := openLockFile(lockPath, true)
+	if err != nil {
+		return nil, fmt.Errorf("open rotation lock: %w", err)
+	}
+	locked, err := tryLock(f)
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("take rotation lock %s: %w", lockPath, err)
+	}
+	if !locked {
+		f.Close()
+		return nil, errLockBusy
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
+// RotationSupported reports whether this platform has the cross-process lock
+// rotation needs. Without it the log is never rotated, whatever the limit.
+const RotationSupported = rotationSupported

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -399,40 +400,115 @@ func TestConfig_AuditLogPath_AnchoredToConfigDir(t *testing.T) {
 	}
 }
 
-func TestConfig_LogAudit_RelativeResolvedWithCallCwd(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "jev-config-audit-call-*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tempDir)
+// A user config reached through a relative path has no absolute directory to anchor a
+// relative audit_log_path to, so audit logging is turned off rather than resolved against
+// the process cwd, which the agent controls.
+func TestConfig_AuditLogPath_OffWhenConfigDirIsNotAbsolute(t *testing.T) {
+	clearConfigEnvironment(t)
+	root := t.TempDir()
+	writeConfig(t, filepath.Join(root, "user", ".jevguard.json"), `{"audit_log_path":"audit.jsonl"}`)
+	chdirForTest(t, root)
 
-	cfg := &Config{
-		AuditLogPath: "call_audit.log",
+	cfg := LoadConfigWithPaths(nil, filepath.Join("user", ".jevguard.json"), filepath.Join(root, "trusted-project-configs.json"))
+	if cfg.AuditLogPath != "" {
+		t.Fatalf("AuditLogPath = %q, want empty", cfg.AuditLogPath)
 	}
+	if !strings.Contains(cfg.AuditLogOffReason, "not absolute") {
+		t.Fatalf("AuditLogOffReason = %q, want it to say the config directory is not absolute", cfg.AuditLogOffReason)
+	}
+	if err := cfg.LogAudit(&harness.NormalizedToolCall{ToolName: "Bash", Cwd: root}, &harness.EvaluationResult{Decision: harness.DecisionAllow}); err != nil {
+		t.Fatalf("LogAudit: %v", err)
+	}
+	for _, p := range []string{filepath.Join(root, "audit.jsonl"), filepath.Join(root, "user", "audit.jsonl")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("audit log written to %s (stat err %v)", p, err)
+		}
+	}
+}
 
+// An absolute audit_log_path needs no anchoring, so it survives a relative user config path.
+func TestConfig_AuditLogPath_AbsoluteKeptWhenConfigDirIsNotAbsolute(t *testing.T) {
+	clearConfigEnvironment(t)
+	root := t.TempDir()
+	logPath := filepath.Join(root, "logs", "audit.jsonl")
+	data, _ := json.Marshal(map[string]string{"audit_log_path": logPath})
+	writeConfig(t, filepath.Join(root, "user", ".jevguard.json"), string(data))
+	chdirForTest(t, root)
+
+	cfg := LoadConfigWithPaths(nil, filepath.Join("user", ".jevguard.json"), filepath.Join(root, "trusted-project-configs.json"))
+	if cfg.AuditLogPath != logPath || cfg.AuditLogOffReason != "" {
+		t.Fatalf("AuditLogPath = %q, reason %q; want %q and no reason", cfg.AuditLogPath, cfg.AuditLogOffReason, logPath)
+	}
+}
+
+// The destination comes from config alone: a call whose cwd, workspace root and agent-chosen
+// cwd all differ from the config directory still writes only to the anchored path.
+func TestConfig_LogAudit_WritesOnlyToConfiguredPath(t *testing.T) {
+	clearConfigEnvironment(t)
+	root := t.TempDir()
+	configDir := filepath.Join(root, "user")
+	userConfigPath := filepath.Join(configDir, ".jevguard.json")
+	writeConfig(t, userConfigPath, `{"audit_log_path":"audit.jsonl"}`)
+	processDir, workspace, harnessDir, agentDir := filepath.Join(root, "process"), filepath.Join(root, "workspace"), filepath.Join(root, "harness"), filepath.Join(root, "workspace", "agent")
+	for _, dir := range []string{processDir, agentDir, harnessDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chdirForTest(t, processDir)
+
+	cfg := LoadConfigWithPaths(nil, userConfigPath, filepath.Join(configDir, "trusted-project-configs.json"))
 	call := &harness.NormalizedToolCall{
-		Cwd:      tempDir,
-		ToolName: "run_command",
-		Command:  "go test ./...",
+		ToolName:       "run_command",
+		Command:        "go test ./...",
+		Cwd:            agentDir,
+		AgentCwd:       true,
+		BoundaryCwd:    harnessDir,
+		WorkspaceRoots: []string{workspace},
 	}
-	res := &harness.EvaluationResult{
-		Decision: harness.DecisionAllow,
-		Reason:   "Safe test execution",
-		Source:   "policy_jev_allow",
-	}
-
-	if err := cfg.LogAudit(call, res); err != nil {
-		t.Fatalf("failed to log audit: %v", err)
+	if err := cfg.LogAudit(call, &harness.EvaluationResult{Decision: harness.DecisionAllow, Source: "policy_jev_allow"}); err != nil {
+		t.Fatalf("LogAudit: %v", err)
 	}
 
-	expectedPath := filepath.Join(tempDir, "call_audit.log")
-	data, err := os.ReadFile(expectedPath)
+	if data, err := os.ReadFile(filepath.Join(configDir, "audit.jsonl")); err != nil || len(data) == 0 {
+		t.Fatalf("audit log at the configured path: %q, %v", data, err)
+	}
+	for _, dir := range []string{processDir, workspace, harnessDir, agentDir} {
+		if _, err := os.Stat(filepath.Join(dir, "audit.jsonl")); !os.IsNotExist(err) {
+			t.Errorf("audit log written to %s (stat err %v)", dir, err)
+		}
+	}
+}
+
+// A relative path set on Config directly bypasses load-time anchoring; the writer refuses it
+// instead of resolving it against the process cwd.
+func TestConfig_LogAudit_RefusesRelativePath(t *testing.T) {
+	dir := t.TempDir()
+	chdirForTest(t, dir)
+	cfg := &Config{AuditLogPath: "audit.jsonl"}
+	err := cfg.LogAudit(&harness.NormalizedToolCall{ToolName: "Bash", Cwd: dir}, &harness.EvaluationResult{Decision: harness.DecisionAllow})
+	if err == nil {
+		t.Fatal("LogAudit accepted a relative audit log path")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "audit.jsonl")); !os.IsNotExist(statErr) {
+		t.Fatalf("audit log written to the process cwd (stat err %v)", statErr)
+	}
+}
+
+func chdirForTest(t *testing.T, dir string) {
+	t.Helper()
+	prev, err := os.Getwd()
 	if err != nil {
-		t.Fatalf("failed to read audit log at expected path %q: %v", expectedPath, err)
+		t.Fatal(err)
 	}
-	if len(data) == 0 {
-		t.Errorf("expected audit log content, got empty file")
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := os.Chdir(prev); err != nil {
+			t.Fatalf("restore cwd: %v", err)
+		}
+	})
 }
 
 func TestConfig_ContextAwarenessEnabled_Default(t *testing.T) {
@@ -627,14 +703,51 @@ func TestConfig_IntentTTL(t *testing.T) {
 	}
 }
 
-func TestConfig_LogAuditWithModel(t *testing.T) {
+// The fields that existed before #185 keep their keys, order and values, so
+// readers of older logs keep working. A call and result with no harness data
+// produce exactly these keys.
+func TestConfig_LogAudit_PinsExistingFields(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	cfg := &Config{AuditLogPath: logPath}
+	call := &harness.NormalizedToolCall{
+		ToolName:   "github_search",
+		Command:    "search repos",
+		TargetPath: "/work/readme.md",
+		MCP:        &harness.MCPCall{Server: "github", Tool: "search"},
+	}
+	res := &harness.EvaluationResult{
+		Decision:      harness.DecisionAsk,
+		Reason:        "needs review",
+		Source:        "policy_jev_ask",
+		Confidence:    0.75,
+		TaintNote:     "audit: enforce would ask",
+		MCPPolicyNote: "allow rule matched",
+	}
+	if err := cfg.LogAuditWith(call, res, AuditDetails{Model: "jev-1.14.0"}); err != nil {
+		t.Fatalf("LogAuditWith: %v", err)
+	}
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := regexp.MustCompile(`"timestamp":"[^"]+"`).ReplaceAllString(strings.TrimSpace(string(content)), `"timestamp":"T"`)
+	want := `{"timestamp":"T","tool_name":"github_search","command":"search repos","target_path":"/work/readme.md",` +
+		`"decision":"ask","reason":"needs review","source":"policy_jev_ask","confidence":0.75,` +
+		`"taint":"audit: enforce would ask","model":"jev-1.14.0","mcp_server":"github","mcp_tool":"search",` +
+		`"mcp_policy":"allow rule matched"}`
+	if got != want {
+		t.Errorf("audit entry changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestConfig_LogAuditWith_RecordsModel(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "audit.log")
 	cfg := &Config{AuditLogPath: logPath}
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go test ./..."}
 	res := &harness.EvaluationResult{Decision: harness.DecisionAllow, Reason: "safe", Source: "policy_jev_allow"}
 
-	if err := cfg.LogAuditWithModel(call, res, "jev-1.14.0"); err != nil {
-		t.Fatalf("LogAuditWithModel: %v", err)
+	if err := cfg.LogAuditWith(call, res, AuditDetails{Model: "jev-1.14.0"}); err != nil {
+		t.Fatalf("LogAuditWith: %v", err)
 	}
 	if err := cfg.LogAudit(call, res); err != nil {
 		t.Fatalf("LogAudit: %v", err)

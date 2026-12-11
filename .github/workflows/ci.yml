@@ -202,3 +202,10 @@ jobs:
         # -count=1 disables Go test-result caching so a restored GOCACHE only
         # saves compilation; security regression tests always execute.
         run: go test -count=1 -v ./...
+
+      # The suite above runs the audit log rotation stress tests once. Repeat
+      # them on every OS, since they look for rare races between hook
+      # processes appending across rotations (flock on Unix, LockFileEx and
+      # renames of open files on Windows).
+      - name: Stress audit log rotation
+        run: go test -count=10 -run TestAppendStress ./pkg/auditlog/

@@ -87,10 +87,12 @@ func DefaultIsTerminal() bool {
 
 // EvaluateArgs examines command line arguments and terminal state to determine CLI workflow.
 // EnsureUserConfig must be set in production (main.go does); a nil value skips
-// the startup check entirely.
+// the startup check entirely. Doctor skips it too: doctor is read-only, so it
+// reports a missing or unusable user config instead of creating one.
 func (r *Runner) EvaluateArgs(args []string) (Action, int) {
 	isTerminal := len(args) == 0 && r.IsTerminal != nil && r.IsTerminal()
-	if r.EnsureUserConfig != nil && (len(args) > 0 || isTerminal) {
+	readOnly := len(args) > 0 && strings.EqualFold(args[0], "doctor")
+	if r.EnsureUserConfig != nil && !readOnly && (len(args) > 0 || isTerminal) {
 		if err := r.EnsureUserConfig(); err != nil {
 			if len(args) == 0 {
 				fmt.Fprintf(r.Stderr, "jev-guard: cannot initialize user config: %v\n", err)
@@ -121,7 +123,7 @@ func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
 	}
 	if errors.Is(err, config.ErrAccountHomeUnavailable) {
 		switch strings.ToLower(args[0]) {
-		case "doctor", "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
+		case "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
 			return r.handleArgs(args)
 		case "cache":
 			if len(args) == 1 || strings.EqualFold(args[1], "status") {

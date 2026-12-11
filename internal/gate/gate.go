@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
@@ -112,6 +113,9 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 			return failure("Failed to parse tool call payload: " + err.Error())
 		}
 	}
+	// The audit log's duration_ms starts once the payload is read and parsed, so it
+	// covers config loading and evaluation but not process start-up or reading stdin.
+	start := time.Now()
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
@@ -143,7 +147,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 		return failure("Cannot initialize user config: " + err.Error())
 	}
 	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start)
 }
 
 func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, initialize func() error, stderr io.Writer) hookReply {
@@ -221,23 +225,29 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 	return failure("jev-guard hook exceeded its evaluation deadline")
 }
 
-func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer) hookReply {
+// evaluateHook decides call and writes its audit entry. start is when the hook
+// payload was parsed; the entry's duration runs from there to the verdict.
+func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time) hookReply {
 	defer boundary.BeginEvaluation()()
 	e := &fastpath.Evaluation{Paths: lookups}
 	tampering := e.CheckAntiTampering(call)
+	var result *harness.EvaluationResult
+	var model string
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
-		if auditErr := cfg.LogAudit(call, hold); auditErr != nil {
-			fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
+		result = applyAuditMode(hold, cfg.Mode)
+	} else {
+		trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
+		result, model = trace.Final, trace.JudgedModel()
+		if result.TaintNote != "" {
+			fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
 		}
-		return formatHookReply(call, *applyAuditMode(hold, cfg.Mode))
 	}
-
-	trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
-	result := trace.Final
-	if result.TaintNote != "" {
-		fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
-	}
-	if auditErr := cfg.LogAuditWithModel(call, result, trace.JudgedModel()); auditErr != nil {
+	details := config.AuditDetails{Model: model, Duration: time.Since(start)}
+	var rotateErr *auditlog.RotateError
+	if auditErr := cfg.LogAuditWith(call, result, details); errors.As(auditErr, &rotateErr) {
+		// The entry was written; a later call retries the rotation.
+		fmt.Fprintf(stderr, "Warning: %v\n", auditErr)
+	} else if auditErr != nil {
 		fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
 	}
 	return formatHookReply(call, *result)
@@ -673,6 +683,8 @@ func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedTool
 	return client.EvaluateWithPathVerification(ctx, call, pathVerified)
 }
 
+// applyAuditMode converts a blocking verdict to allow in audit mode. The converted
+// result keeps the verdict it replaced in OriginalDecision for the audit log.
 func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.EvaluationResult {
 	if mode != "audit" {
 		return result
@@ -680,11 +692,12 @@ func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.Eval
 
 	if result.Decision == harness.DecisionDeny || result.Decision == harness.DecisionAsk || result.Decision == harness.DecisionForceAsk {
 		return &harness.EvaluationResult{
-			Decision:   harness.DecisionAllow,
-			Reason:     fmt.Sprintf("[AUDIT-MODE: %s] %s", result.Decision, result.Reason),
-			Source:     result.Source,
-			Confidence: result.Confidence,
-			TaintNote:  result.TaintNote,
+			Decision:         harness.DecisionAllow,
+			Reason:           fmt.Sprintf("[AUDIT-MODE: %s] %s", result.Decision, result.Reason),
+			Source:           result.Source,
+			Confidence:       result.Confidence,
+			TaintNote:        result.TaintNote,
+			OriginalDecision: result.Decision,
 		}
 	}
 

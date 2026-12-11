@@ -208,4 +208,7 @@ type EvaluationResult struct {
 	// MCPPolicyNote records a user MCP policy rule that matched without deciding the call
 	// (an allow rule for a call not eligible to skip the judge); it is written to the audit log.
 	MCPPolicyNote string
+	// OriginalDecision is set only when audit mode converted the verdict to
+	// allow: it is the verdict before that conversion. Decision is what applies.
+	OriginalDecision Decision
 }

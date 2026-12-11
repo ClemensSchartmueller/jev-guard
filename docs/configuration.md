@@ -52,6 +52,7 @@ The TypeSafe client connects directly: proxy environment variables (`HTTP_PROXY`
   "intent_ttl_minutes": 30,
   "antigravity_transcript_intent": false,
   "audit_log_path": ".jevguard.log",
+  "audit_log_max_bytes": 26214400,
   "sensitive_files": [
     ".env",
     "*.pem",
@@ -63,6 +64,8 @@ The TypeSafe client connects directly: proxy environment variables (`HTTP_PROXY`
   ]
 }
 ```
+
+`audit_log_max_bytes` is shown at its default, 25 MiB. Use `-1` for a log that is never rotated, or `0` to turn audit logging off (see [Size limit and rotation](#size-limit-and-rotation)).
 
 Instead of `api_key`, you can supply the key through the environment:
 
@@ -88,7 +91,8 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Taint mode** | `taint_mode` | — | `audit` | `off`, `audit` or `enforce`: what a session tainted by `WebFetch`, `WebSearch` or MCP output changes (see [Tool-output taint](security-model.md#tool-output-taint)). User config only; an invalid value uses `enforce` |
 | **Intent TTL** | `intent_ttl_minutes` | — | `30` | Backstop lifetime of a stored prompt intent in minutes (1–1440); the Claude Code or Codex `Stop` hook normally ends it sooner. Does not apply to Antigravity transcript intent. User config only |
 | **Antigravity transcript intent** | `antigravity_transcript_intent` | — | `false` | Opt-in. Read Antigravity prompt intent from the conversation transcript at `PreToolUse`, and run the transcript guard for every agent. An agent with shell access can still forge a transcript, so turning this on trusts your agents not to. See [Intent per agent](security-model.md#intent-per-agent). Codex and Claude Code intent do not depend on it. User config only |
-| **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. Relative paths are anchored to `~/.jevguard` |
+| **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. User config only. A relative path is anchored to the user config directory (`~/.jevguard`) when the config loads, never to a workspace or working directory. If that directory is not an absolute path, audit logging is off and `jev-guard doctor` says why |
+| **Audit log size limit** | `audit_log_max_bytes` | — | `26214400` (25 MiB) | Size in bytes at which the audit log is rotated to `<log>.1`, replacing the older rotated file, so the log is a rolling window of recent entries. The limit applies to the live log only, so the log and `<log>.1` can take about twice the limit on disk (about 50 MiB by default; see [Size limit and rotation](#size-limit-and-rotation)). Unset: 25 MiB. A positive value: rotate at that size. A negative value, such as `-1`: no limit, never rotate. `0`: no audit log at all, even when `audit_log_path` is set; `0` is not "no limit". User config only; a value that is not a whole number is a config error and the default applies |
 | **Sensitive files** | `sensitive_files` | — | *(built-in defaults)* | User config adds patterns; a trusted project config can only add more |
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
 | **MCP policy** | `mcp` | — | *(every MCP call is evaluated)* | Per-server and per-tool rules for MCP calls (see [MCP policy](#mcp-policy)). User config only |
@@ -176,7 +180,7 @@ Claude Code and Codex calls with absent or null `tool_input` go to the judge und
 - Per-agent responses to each verdict are listed in the [behavior per agent table](security-model.md#behavior-per-agent).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.
   - Every call goes through the fast path and TypeSafe AI as usual. Results are written to the audit log only if `audit_log_path` is set.
-  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`. Rewritten entries carry an `[AUDIT-MODE: <decision>]` prefix in their reason.
+  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`, including session holds and anti-tampering denials. Rewritten entries log `"decision": "allow"`, keep the converted verdict in `original_decision`, and carry an `[AUDIT-MODE: <decision>]` prefix in their reason.
 
 Set `mode` to `audit` only when you intend blocking results to become `ALLOW`.
 
@@ -258,17 +262,82 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
   "decision": "force_ask",
   "reason": "Access to sensitive file or credential pattern: .env",
   "source": "fastpath_sensitive",
-  "confidence": 1.0
+  "confidence": 1.0,
+  "harness": "antigravity",
+  "session_id": "ed0c3df8-228b-4f75-b2e0-a5fedf68db62",
+  "turn_id": "3",
+  "hook_event": "PreToolUse",
+  "cwd": "/home/user/work",
+  "mode": "enforcing",
+  "duration_ms": 0.412
 }
 ```
 
+| Field | Meaning |
+|---|---|
+| `timestamp` | When the entry was written, UTC, RFC 3339. |
+| `tool_name` | The tool the agent called. |
+| `command` | The shell command, when the call has one. |
+| `target_path` | The file or URL the call acts on, when it has one. |
+| `decision` | The decision that was applied: what the agent was told (`allow`, `ask`, `force_ask` or `deny`). In `audit` mode this is `allow` for every call. |
+| `reason` | Why. In `audit` mode a converted verdict's reason starts with `[AUDIT-MODE: <original decision>]`. |
+| `source` | The stage that decided, for example `fastpath_sensitive`, `fastpath_tampering`, `session_aborted` or a `policy_jev_*` source. |
+| `confidence` | The confidence of the deciding stage, from 0 to 1. |
+| `taint` | What a tainted session changed or would change; see below. |
+| `model` | The TypeSafe model that answered; see below. |
+| `mcp_server`, `mcp_tool` | The verified MCP server and tool; see below. |
+| `mcp_policy` | An MCP policy rule that matched without deciding the call; see below. |
+| `harness` | The agent that sent the call: `claude-code`, `codex` or `antigravity`. |
+| `session_id` | The session (Claude Code, Codex) or conversation (Antigravity) id from the hook payload. |
+| `turn_id` | The turn within the session: Codex's `turn_id` or Antigravity's `invocationNum`. Claude Code sends no turn, so its entries have none. |
+| `hook_event` | The hook event that ran, such as `PreToolUse`. Two identical entries with the same `hook_event` usually mean the hook is registered twice, for example at user and project scope. |
+| `cwd` | The directory the call runs in, as the payload or the tool's own `Cwd`/`workdir` argument gives it. |
+| `mode` | The operating mode: `enforcing` or `audit`. |
+| `original_decision` | Present only when `audit` mode converted the verdict to `allow`: the verdict it replaced. It never appears in `enforcing` mode. |
+| `duration_ms` | Milliseconds from the moment the hook payload has been read and parsed to the verdict, with microsecond precision. It includes loading the user and project config and the TypeSafe round trip, and excludes process start-up and reading the payload. |
+
+The fields from `timestamp` to `mcp_policy` keep their names, order and meaning from earlier versions, so readers of older logs keep working; the newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
+
+A session hold (an abort/stop signal, or session state that cannot be read) and an anti-tampering denial stop the call before the other stages run. They are logged like every other verdict: in `audit` mode as `"decision": "allow"` with `original_decision` set to the hold's verdict and the `[AUDIT-MODE: ...]` prefix.
+
+`session_id` and `cwd` identify your sessions and projects. They are always written when the log is on: the log exists only when you set `audit_log_path`, stays on your machine, and is created with mode `0600`.
+
 While a session is tainted by untrusted tool output, entries for decisions that `taint_mode` checks also carry a `taint` field, for example `"taint": "audit: enforce would ask (network egress); session tainted by WebFetch at 2026-09-18T11:59:30Z"`. In `audit` taint mode this field is the only record, so set `audit_log_path` if you want to measure the effect. See [Tool-output taint](security-model.md#tool-output-taint).
 
-The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` opens the log the same way (without creating it) and reports such a target as `[FAIL]`.
+The log is created with mode `0600`, and missing parent directories with mode `0700`; directories that already exist keep their permissions. On Linux and macOS an existing log is restricted to `0600` when it is opened. The log path itself is never followed: if it is a symbolic link, a Windows junction or other reparse point, a directory, or any other non-regular file, nothing is written and the hook prints a warning. `jev-guard doctor` checks the log against the same rules without opening it for writing or changing it, reports such a target as `[FAIL]`, and warns when an existing log's permissions are wider than `0600`.
 
 Entries for MCP calls whose server and tool identity is verified also have `"mcp_server"` and `"mcp_tool"` (see [MCP calls](security-model.md#mcp-calls)); unverified MCP calls are recorded by `tool_name` only. A call decided by an [MCP policy](#mcp-policy) rule has the source `mcp_policy_allow`, `mcp_policy_ask` or `mcp_policy_deny`, and its reason names the rule. When an `allow` rule matched but the call went to the judge, the entry has an `mcp_policy` field with the rule and the reason, for example `"mcp_policy": "allow rule mcp.servers.github.default matched; not eligible to skip the judge: ..."`.
 
 When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents this as the versioned id that answered, for example a specific Jev version behind `jev-latest`, so comparing entries shows when the version behind a floating alias changed. jev-guard records the reported value as is and does not verify it; pin a version (see [Model pinning](#model-pinning)) to fix which version is requested. Fast-path and fail-safe entries have no `model`.
+
+### Size limit and rotation
+
+The audit log is bounded by size. When a write finds the log at or over `audit_log_max_bytes` (25 MiB unless you set it), the log is renamed to `<log>.1` and a fresh log is started. An older `<log>.1` is replaced. There is one rotated file, no compression and no age-based trimming.
+
+`audit_log_max_bytes` takes a whole number of bytes:
+
+| Value | Effect |
+| :--- | :--- |
+| unset | The default limit, 25 MiB (`26214400`). |
+| positive, such as `10485760` | The log is rotated at that size. |
+| negative, such as `-1` | No limit: the log is never rotated and grows without bound. |
+| `0` | No audit log at all. Nothing is written, even when `audit_log_path` is set, and `jev-guard doctor` reports `Audit log: off (user config sets audit_log_max_bytes to 0)`. |
+
+Anything else, such as `1.5` or `"10MB"`, is a user config error: `jev-guard doctor` reports it and the default limit applies.
+
+**Peak disk use is about twice the limit.** The limit applies to the live log only. When the live log reaches it, the log becomes `<log>.1`, replacing the older `<log>.1`. Just before a rotation, the log and `<log>.1` are each about one limit in size, so together they can take about twice the limit on disk: about 50 MiB with the 25 MiB default. The live log can pass the limit by the entries written just before the rotation, and it keeps growing while rotation fails or is refused (see below). Right after a rotation, the fresh log is empty and the history kept drops to about one limit's worth, the entries in `<log>.1`.
+
+**With a limit, the log is a rolling window, not a complete record.** The log and `<log>.1` together hold roughly the most recent one to two limits of entries (25 to 50 MiB with the default), and a burst of tool calls can push older entries out. If you need every entry, for example as evidence, set `"audit_log_max_bytes": -1`: the log is then never rotated and grows without bound, so trim or archive it yourself. Do not use `0` for this: `0` turns the audit log off.
+
+The limit is read from the user config only. A project config cannot change or lift the limit on your log, or turn the log off, just as it cannot set `audit_log_path`; the key is ignored there.
+
+Rotation keeps whole entries and never rewrites a file in place:
+
+- Several hook processes can write at once. A rotation is serialised by a lock on the sibling file `<log>.lock` (`flock` on Linux and macOS, `LockFileEx` on Windows). A process that finds the lock held skips rotation rather than waiting, and the process holding it checks the size again before renaming, so a log is never rotated twice. A process that opened the log just before a rotation may still write its entry into `<log>.1`.
+- If rotation fails, for example because another program holds the log open on Windows without sharing delete access, the entry is still written to the current log, the hook's decision is unchanged, and the hook prints a warning. The next write tries again.
+- `<log>.1` and `<log>.lock` get the same protections as the log: mode `0600` and never followed if they are a link. If anything but a regular file sits at `<log>.1` (a symbolic link, a junction, a directory) or at `<log>.lock`, rotation is refused and `jev-guard doctor` reports it as `[FAIL]`. `<log>.lock` is empty and stays in place.
+
+`jev-guard doctor` shows the limit in effect, where it comes from (built-in default or user config), and the current size of the log and of `<log>.1`. With a negative value it says there is no limit and the log is never rotated, and it does not check `<log>.1` or `<log>.lock`, since nothing uses them. On a platform other than Linux, macOS, the BSDs or Windows, where rotation is not supported, it warns that the limit does not apply and the log grows without bound.
 
 ## Recommended `.gitignore` entries
 
@@ -276,5 +345,7 @@ Keep local audit logs out of your repository:
 
 ```gitignore
 .jevguard.log
+.jevguard.log.*
 *.jevguard.log
+*.jevguard.log.*
 ```

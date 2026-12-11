@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,19 +29,29 @@ const MaxConfigFileSize = 1 << 20
 
 // Config encapsulates runtime parameters loaded from environment and configuration files.
 type Config struct {
-	Mode                        string        `json:"mode"`                       // "enforcing" or "audit"
-	APIKey                      string        `json:"api_key,omitempty"`          // from TYPESAFE_API_KEY or file
-	TypesafeAPIKey              string        `json:"typesafe_api_key,omitempty"` // alias for api_key in config file
-	BaseURL                     string        `json:"base_url,omitempty"`         // API endpoint
-	Model                       string        `json:"model,omitempty"`            // e.g. "jev-latest"
-	Timeout                     time.Duration `json:"-"`
-	TimeoutMs                   int           `json:"timeout_ms,omitempty"`
-	AuditLogPath                string        `json:"audit_log_path,omitempty"`
-	FastpathEnabled             *bool         `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
-	ContextAwarenessEnabled     *bool         `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
-	IntentTTLMinutes            *int          `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
-	TaintMode                   string        `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
-	AntigravityTranscriptIntent *bool         `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
+	Mode           string        `json:"mode"`                       // "enforcing" or "audit"
+	APIKey         string        `json:"api_key,omitempty"`          // from TYPESAFE_API_KEY or file
+	TypesafeAPIKey string        `json:"typesafe_api_key,omitempty"` // alias for api_key in config file
+	BaseURL        string        `json:"base_url,omitempty"`         // API endpoint
+	Model          string        `json:"model,omitempty"`            // e.g. "jev-latest"
+	Timeout        time.Duration `json:"-"`
+	TimeoutMs      int           `json:"timeout_ms,omitempty"`
+	// AuditLogPath is empty or absolute once config has loaded; the audit writer uses it as is.
+	AuditLogPath string `json:"audit_log_path,omitempty"`
+	// AuditLogOffReason says why audit logging was turned off at load:
+	// AuditLogOffByMaxBytes when the user chose it, otherwise a failure.
+	AuditLogOffReason string `json:"-"`
+	// AuditLogMaxBytes is the size at which the audit log is rotated; a
+	// negative value means never. 0 turns audit logging off at load, leaving
+	// AuditLogPath empty. User config only.
+	AuditLogMaxBytes int64 `json:"-"`
+	// AuditLogMaxBytesRaw keeps a wrong JSON type from invalidating the whole file.
+	AuditLogMaxBytesRaw         json.RawMessage `json:"audit_log_max_bytes,omitempty"`
+	FastpathEnabled             *bool           `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
+	ContextAwarenessEnabled     *bool           `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
+	IntentTTLMinutes            *int            `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
+	TaintMode                   string          `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
+	AntigravityTranscriptIntent *bool           `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
 	// AntigravityTranscriptIntentRaw keeps a wrong JSON type from invalidating the whole file, which is what a *bool would do.
 	AntigravityTranscriptIntentRaw json.RawMessage `json:"antigravity_transcript_intent,omitempty"`
 	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
@@ -90,12 +102,14 @@ func DefaultConfig() *Config {
 		IntentTTLMinutes:            &intentTTL,
 		AntigravityTranscriptIntent: &transcriptIntent,
 		TaintMode:                   TaintModeAudit,
+		AuditLogMaxBytes:            auditlog.DefaultMaxBytes,
 		SensitiveFiles:              DefaultSensitiveFiles(),
 		TrustedCommands:             DefaultTrustedCommands(),
 		Sources: map[string]string{
 			"mode": "built-in default", "base_url": "built-in default", "api_key": "environment or user config",
 			"model": "built-in default", "timeout_ms": "built-in default", "audit_log_path": "built-in default",
-			"fastpath_enabled": "built-in default", "context_awareness_enabled": "built-in default",
+			"audit_log_max_bytes": "built-in default",
+			"fastpath_enabled":    "built-in default", "context_awareness_enabled": "built-in default",
 			"intent_ttl_minutes": "built-in default", "taint_mode": "built-in default", "antigravity_transcript_intent": "built-in default",
 			"sensitive_files": "built-in defaults", "trusted_commands": "built-in defaults",
 			"mcp": "built-in default",
@@ -1138,9 +1152,10 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.Sources["timeout_ms"] = "user config"
 	}
 	if fileCfg.AuditLogPath != "" {
-		cfg.AuditLogPath = anchorRelativePath(fileCfg.AuditLogPath, configDir)
+		cfg.AuditLogPath, cfg.AuditLogOffReason = anchorAuditLogPath(fileCfg.AuditLogPath, configDir)
 		cfg.Sources["audit_log_path"] = "user config"
 	}
+	applyAuditLogMaxBytes(cfg, fileCfg.AuditLogMaxBytesRaw)
 	if fileCfg.FastpathEnabled != nil {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
@@ -1200,11 +1215,47 @@ func applySessionConfig(cfg *Config, fileCfg *Config) {
 	}
 }
 
-func anchorRelativePath(targetPath, baseDir string) string {
-	if filepath.IsAbs(targetPath) || baseDir == "" {
-		return targetPath
+// AuditLogOffByMaxBytes is the AuditLogOffReason when the user config sets
+// audit_log_max_bytes to 0, which turns audit logging off by choice.
+const AuditLogOffByMaxBytes = "user config sets audit_log_max_bytes to 0"
+
+// applyAuditLogMaxBytes applies the user config's audit_log_max_bytes: a
+// positive value is the limit in bytes, a negative value lifts the limit so
+// the log is never rotated, and 0 turns audit logging off, whatever
+// audit_log_path says. Anything but a whole number is a user config error that
+// keeps the default limit, so a typo never lifts the limit or turns the log
+// off. Call it after audit_log_path is applied.
+func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return
 	}
-	return filepath.Join(baseDir, targetPath)
+	var limit int64
+	if err := json.Unmarshal(raw, &limit); err != nil {
+		cfg.Sources["audit_log_max_bytes"] = "safe fallback after invalid user config"
+		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config audit_log_max_bytes ignored: expected a whole number of bytes (positive: the limit, negative: no limit, 0: no audit log), using the default %d", auditlog.DefaultMaxBytes))
+		return
+	}
+	cfg.AuditLogMaxBytes = limit
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	if limit == 0 {
+		cfg.AuditLogPath = ""
+		cfg.AuditLogOffReason = AuditLogOffByMaxBytes
+	}
+}
+
+// anchorAuditLogPath makes the user config's audit_log_path absolute by anchoring a relative
+// value to the user config directory. It never resolves against a workspace or the process
+// cwd, which the agent controls: when configDir is not absolute, it returns an empty path and
+// the reason audit logging is off.
+func anchorAuditLogPath(targetPath, configDir string) (path, offReason string) {
+	if filepath.IsAbs(targetPath) {
+		return filepath.Clean(targetPath), ""
+	}
+	if !filepath.IsAbs(configDir) {
+		return "", fmt.Sprintf("audit_log_path %q is relative and the user config directory %q is not absolute", targetPath, configDir)
+	}
+	return filepath.Join(configDir, targetPath), ""
 }
 
 // ValidateBaseURL permits HTTPS endpoints and HTTP endpoints bound to loopback for local servers.
@@ -1413,18 +1464,48 @@ type AuditEntry struct {
 	// MCPPolicy records an MCP policy rule that matched but did not decide the call, such as
 	// an allow rule for a call that was not eligible to skip the judge.
 	MCPPolicy string `json:"mcp_policy,omitempty"`
+
+	// The fields below were added in #185. Each is omitted when the caller had no value.
+
+	// Harness, SessionID, TurnID, HookEvent and Cwd come from the hook payload.
+	// TurnID is the string turn key (Codex) or the numeric turn (Antigravity).
+	Harness   harness.HarnessType `json:"harness,omitempty"`
+	SessionID string              `json:"session_id,omitempty"`
+	TurnID    string              `json:"turn_id,omitempty"`
+	HookEvent string              `json:"hook_event,omitempty"`
+	Cwd       string              `json:"cwd,omitempty"`
+	// Mode is the operating mode the call was evaluated in.
+	Mode string `json:"mode,omitempty"`
+	// OriginalDecision is the verdict before audit mode converted it to allow.
+	// Decision is always the decision that was applied.
+	OriginalDecision harness.Decision `json:"original_decision,omitempty"`
+	// DurationMS is the time from the parsed hook payload to the verdict.
+	DurationMS *float64 `json:"duration_ms,omitempty"`
+}
+
+// AuditDetails carries what an audit entry records beyond the call and its result.
+type AuditDetails struct {
+	// Model is the semantic model that answered; empty when none did.
+	Model string
+	// Duration is the time from the parsed hook payload to the verdict; zero
+	// when the caller did not measure it.
+	Duration time.Duration
 }
 
 // LogAudit writes evaluation results to the configured audit file when active.
 func (c *Config) LogAudit(call *harness.NormalizedToolCall, res *harness.EvaluationResult) error {
-	return c.LogAuditWithModel(call, res, "")
+	return c.LogAuditWith(call, res, AuditDetails{})
 }
 
-// LogAuditWithModel is LogAudit that also records the semantic model that
-// answered; an empty model is omitted from the entry.
-func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harness.EvaluationResult, model string) error {
+// LogAuditWith is LogAudit with details the call and result do not carry; empty
+// details are omitted from the entry. The destination is c.AuditLogPath, which
+// config load leaves empty or absolute; the call never chooses it.
+func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.EvaluationResult, details AuditDetails) error {
 	if c == nil || c.AuditLogPath == "" {
 		return nil
+	}
+	if !filepath.IsAbs(c.AuditLogPath) {
+		return fmt.Errorf("audit log path %q is not absolute; refusing to resolve it against the working directory", c.AuditLogPath)
 	}
 	if call == nil && res == nil {
 		return nil
@@ -1432,7 +1513,12 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 
 	entry := AuditEntry{
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
+		Model:     details.Model,
+		Mode:      c.Mode,
+	}
+	if details.Duration > 0 {
+		ms := math.Round(float64(details.Duration)/float64(time.Microsecond)) / 1000
+		entry.DurationMS = &ms
 	}
 	if call != nil {
 		entry.ToolName = call.ToolName
@@ -1441,6 +1527,11 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		if call.MCP != nil {
 			entry.MCPServer, entry.MCPTool = call.MCP.Server, call.MCP.Tool
 		}
+		entry.Harness = call.Harness
+		entry.SessionID = call.SessionID
+		entry.TurnID = auditTurnID(call)
+		entry.HookEvent = call.HookEvent
+		entry.Cwd = call.Cwd
 	}
 	if res != nil {
 		entry.Decision = res.Decision
@@ -1449,35 +1540,33 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		entry.Confidence = res.Confidence
 		entry.Taint = res.TaintNote
 		entry.MCPPolicy = res.MCPPolicyNote
+		entry.OriginalDecision = res.OriginalDecision
 	}
 
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("failed to marshal audit entry: %w", err)
 	}
-
-	targetPath := c.resolveAuditLogPath(call)
-	f, err := auditlog.OpenAppend(targetPath)
-	if err != nil {
-		return fmt.Errorf("failed to open audit log file %s: %w", targetPath, err)
+	if err := auditlog.Append(c.AuditLogPath, data, c.AuditLogMaxBytes); err != nil {
+		var rotateErr *auditlog.RotateError
+		if errors.As(err, &rotateErr) {
+			return err // the entry was written; only rotation failed
+		}
+		return fmt.Errorf("failed to write audit log file %s: %w", c.AuditLogPath, err)
 	}
-	defer f.Close()
-
-	_, err = f.Write(append(data, '\n'))
-	return err
+	return nil
 }
 
-func (c *Config) resolveAuditLogPath(call *harness.NormalizedToolCall) string {
-	if filepath.IsAbs(c.AuditLogPath) {
-		return c.AuditLogPath
+// auditTurnID names the call's turn: the string key when the harness sent one,
+// otherwise the numeric turn, or "" when the payload named no usable turn.
+func auditTurnID(call *harness.NormalizedToolCall) string {
+	switch {
+	case call.TurnUnusable:
+		return ""
+	case call.TurnKey != "":
+		return call.TurnKey
+	case call.TurnID != 0:
+		return strconv.Itoa(call.TurnID)
 	}
-	if call != nil {
-		if base := call.RootBase(); base != "" {
-			return filepath.Join(base, c.AuditLogPath)
-		}
-		if len(call.WorkspaceRoots) > 0 && call.WorkspaceRoots[0] != "" {
-			return filepath.Join(call.WorkspaceRoots[0], c.AuditLogPath)
-		}
-	}
-	return c.AuditLogPath
+	return ""
 }

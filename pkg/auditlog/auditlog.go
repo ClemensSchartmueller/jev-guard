@@ -6,6 +6,8 @@
 // every reparse point. Missing parent directories are created with mode 0700;
 // directories that already exist keep their permissions, since they may be
 // shared. On Unix an existing log is clamped to 0600 when it is opened.
+//
+// Append also bounds the log: see rotate.go.
 package auditlog
 
 import (
@@ -19,33 +21,141 @@ import (
 // OpenAppend opens the audit log at path for appending, creating it (0600) and
 // any missing parent directories (0700).
 func OpenAppend(path string) (*os.File, error) {
+	f, _, err := openAppend(path)
+	return f, err
+}
+
+// errRemoved means the file was unlinked between opening it by path and
+// checking the open handle: another process rotated the log twice in that
+// window, so the file opened is a dropped generation.
+var errRemoved = errors.New("was removed while it was being opened")
+
+// openRetries bounds how often openAppend opens the log again after finding
+// that the file it opened was removed.
+const openRetries = 5
+
+func openAppend(path string) (*os.File, os.FileInfo, error) {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return open(path, true)
+	for attempt := 1; ; attempt++ {
+		f, info, err := open(path, true)
+		if !errors.Is(err, errRemoved) || attempt == openRetries {
+			return f, info, err
+		}
+	}
 }
 
-// OpenExisting opens an existing audit log at path for appending without
-// creating it or its directory. A missing log is reported as fs.ErrNotExist.
-func OpenExisting(path string) (*os.File, error) {
-	return open(path, false)
+// Append writes one JSONL entry (without its trailing newline) to the audit log
+// at path, opened as OpenAppend does. It is the only way entries are written.
+//
+// When maxBytes is positive and the open log is already maxBytes or larger,
+// Append first rotates it (see rotate) and writes the entry to the fresh log.
+// A negative maxBytes (the user config's "no limit") never rotates; so does 0,
+// although config never passes it, since 0 turns audit logging off at load.
+// If rotation fails, the entry is still written to the log that was open, and
+// Append returns a *RotateError: the entry is safe, only the trim was missed,
+// and the next append tries again. Any other error means the entry was not
+// written.
+//
+// Between opening the log and writing, other processes may rotate it twice,
+// so the file this process holds is renamed to .1 and then replaced, and the
+// write lands in a removed file. Append checks the handle after writing and,
+// if the file is gone, writes the entry again to the current log. The removed
+// copy can no longer be read, so this never duplicates an entry. A removal
+// after the check is the normal expiry of an entry already recorded in .1.
+func Append(path string, entry []byte, maxBytes int64) error {
+	line := append(entry, '\n')
+	for attempt := 1; ; attempt++ {
+		removed, err := appendOnce(path, line, maxBytes)
+		if !removed {
+			return err
+		}
+		if attempt == appendRetries {
+			return fmt.Errorf("audit log %s: entry not written: the log was rotated away under each of %d writes", path, appendRetries)
+		}
+	}
 }
 
-func open(path string, create bool) (*os.File, error) {
+// appendRetries bounds how often Append writes an entry again after finding
+// that rotation removed the file it was written to.
+const appendRetries = 5
+
+// appendOnce opens the log, rotates it if due, and writes line. It reports
+// removed when the write went to a file that rotation has since removed, in
+// which case the entry was lost and must be written again.
+func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err error) {
+	f, info, err := openAppend(path)
+	if err != nil {
+		return false, err
+	}
+	var rotateErr error
+	if maxBytes > 0 && info.Size() >= maxBytes {
+		// f stays open until the fresh log is open, so the entry always has a
+		// file to go to. If rotation renamed it, a write to f lands in .1.
+		switch err := rotate(path, maxBytes); {
+		case errors.Is(err, errLockBusy):
+			// Another process is rotating; it re-checks the size itself.
+		case err != nil:
+			rotateErr = &RotateError{Path: path, Err: err}
+		default:
+			if fresh, _, err := openAppend(path); err == nil {
+				f.Close()
+				f = fresh
+			} else {
+				rotateErr = &RotateError{Path: path, Err: fmt.Errorf("open the fresh log: %w", err)}
+			}
+		}
+	}
+	if beforeWrite != nil {
+		beforeWrite()
+	}
+	_, err = f.Write(line)
+	if err == nil {
+		removed, err = isRemoved(f)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil || removed {
+		return removed, err
+	}
+	return false, rotateErr
+}
+
+// beforeWrite, when set by a test, runs between opening the log and writing.
+var beforeWrite func()
+
+// RotateError reports that an entry was written but the log it went to could
+// not be rotated. Callers should warn and carry on: nothing was lost.
+type RotateError struct {
+	Path string
+	Err  error
+}
+
+func (e *RotateError) Error() string {
+	return fmt.Sprintf("audit log %s not rotated: %v", e.Path, e.Err)
+}
+
+func (e *RotateError) Unwrap() error { return e.Err }
+
+// open opens path for appending after checking it is a regular file with one
+// link, and returns the file with the Stat it made of the open handle.
+func open(path string, create bool) (*os.File, os.FileInfo, error) {
 	// The no-follow open below is what enforces the rules; this check only
 	// gives a clearer error for the common cases.
 	if info, err := os.Lstat(path); err == nil {
 		if err := requireRegular(path, info.Mode()); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else if !create || !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 	f, err := openNoFollow(path, create)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	info, err := f.Stat()
 	if err == nil {
@@ -56,9 +166,9 @@ func open(path string, create bool) (*os.File, error) {
 	}
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return f, nil
+	return f, info, nil
 }
 
 func requireRegular(path string, mode fs.FileMode) error {

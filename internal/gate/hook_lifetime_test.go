@@ -205,7 +205,7 @@ func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	processDir, outside := t.TempDir(), t.TempDir()
 	chdirForTest(t, processDir)
 
-	const auditLog = "audit.jsonl"
+	auditLog := filepath.Join(t.TempDir(), "audit.jsonl")
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
@@ -220,7 +220,7 @@ func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	code := runGate(context.Background(), harness.HarnessCodex, func() error { return nil }, hookStreams{strings.NewReader(input), &stdout, &stderr})
 	requireCodexDeny(t, code, stdout.Bytes(), "Working directory escapes workspace boundaries")
 
-	logged, err := os.ReadFile(filepath.Join(processDir, auditLog))
+	logged, err := os.ReadFile(auditLog)
 	if err != nil {
 		t.Fatal(err)
 	}

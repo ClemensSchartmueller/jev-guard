@@ -1,8 +1,9 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,10 +19,7 @@ import (
 
 func doctorRun(t *testing.T, r *Runner, cfg *config.Config, cwd, home string, offline bool) (string, int) {
 	t.Helper()
-	var out bytes.Buffer
-	r.Stdout = &out
-	code := r.runDoctor(cfg, cwd, home, offline)
-	return out.String(), code
+	return doctorRunReadOnly(t, r, cfg, cwd, home, offline)
 }
 
 func doctorConfig(t *testing.T) *config.Config {
@@ -229,6 +227,15 @@ func TestDoctorAuditLogMissingDirIsOK(t *testing.T) {
 	}
 }
 
+func TestDoctorAuditLogTurnedOffAtLoadFails(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogOffReason = `audit_log_path "audit.jsonl" is relative and the user config directory "user" is not absolute`
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: off; "+cfg.AuditLogOffReason) {
+		t.Fatalf("audit log turned off at load should fail with the reason, exit %d:\n%s", code, out)
+	}
+}
+
 func TestDoctorAuditLogNotDirFails(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(f, []byte("x"), 0600); err != nil {
@@ -396,8 +403,8 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 	}
 }
 
-// doctor opens the audit log with the gate's no-follow opener, so a symlinked
-// log fails and its target is left alone.
+// doctor refuses a symlinked log as the gate's no-follow opener does, and
+// leaves its target alone.
 func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
@@ -419,9 +426,9 @@ func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
 	}
 }
 
-// doctor clamps an existing audit log to 0600 as the gate does, and leaves
-// the directory's permissions alone.
-func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
+// doctor never changes permissions: an existing audit log wider than 0600
+// is reported, with what the next audit write does, and left as it is.
+func TestDoctorAuditTargetReportsLoosePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -439,12 +446,39 @@ func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log:") {
-		t.Fatalf("writable audit target should pass, exit %d:\n%s", code, out)
+	want := "[WARN] Audit log: " + path + " has mode 0664; the next audit write restricts it to 0600"
+	if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "[OK]   Audit log: directory for") {
+		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 	}
-	for p, want := range map[string]os.FileMode{path: 0600, dir: 0755} {
+	for p, want := range map[string]os.FileMode{path: 0664, dir: 0755} {
 		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
 			t.Fatalf("%s mode = %v (err %v), want %#o", p, info.Mode().Perm(), err, want)
+		}
+	}
+}
+
+// The rotated file and the lock are inspected only with a limit, and loose
+// permissions there are reported, not fixed.
+func TestDoctorAuditLogReportsLooseRotationSiblings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	for _, p := range []string{path + ".1", path + ".lock"} {
+		if err := os.WriteFile(p, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	for _, p := range []string{path + ".1", path + ".lock"} {
+		want := "[WARN] Audit log: " + p + " has mode 0644; the next rotation restricts it to 0600"
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 		}
 	}
 }
@@ -598,5 +632,175 @@ func TestDoctorWarnsCodexGateWithoutCodexHookFlag(t *testing.T) {
 				t.Fatalf("current hook must not warn:\n%s", out)
 			}
 		})
+	}
+}
+
+// doctor shows the audit log limit in effect, where it comes from, and how
+// large the log and its rotated file are.
+func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 1536)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 25 MiB limit (built-in default)") {
+		t.Fatalf("expected the default limit and size, exit %d:\n%s", code, out)
+	}
+
+	if err := os.WriteFile(path+".1", []byte(strings.Repeat("x", 2048)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuditLogMaxBytes = 2048
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 2 KiB limit (user config), plus 2 KiB in "+path+".1") {
+		t.Fatalf("expected the user limit and the rotated size, exit %d:\n%s", code, out)
+	}
+}
+
+// A negative limit means no limit: doctor says the log is never rotated.
+func TestDoctorAuditLogShowsNoLimit(t *testing.T) {
+	for _, limit := range []int64{-1, math.MinInt64} {
+		cfg := doctorConfig(t)
+		cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+		cfg.AuditLogMaxBytes = limit
+		cfg.Sources["audit_log_max_bytes"] = "user config"
+		out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+		want := fmt.Sprintf("[OK]   Audit log size: 0 B (not created yet), no limit (user config sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", limit)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("limit %d: expected %q, exit %d:\n%s", limit, want, code, out)
+		}
+	}
+}
+
+// With no limit Append never touches <log>.1 or <log>.lock, so doctor leaves
+// them alone: something odd there neither fails doctor nor is changed by it.
+func TestDoctorAuditLogNoLimitIgnoresRotationSiblings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.Mkdir(path+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".lock", []byte("unrelated\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	cfg.AuditLogMaxBytes = -1
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || strings.Contains(out, "unusable") || !strings.Contains(out, "no limit (user config sets audit_log_max_bytes to -1)") {
+		t.Fatalf("no limit should not inspect the rotation siblings, exit %d:\n%s", code, out)
+	}
+	if after, err := os.Stat(path + ".lock"); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("doctor changed %s.lock: mode %v -> %v (err %v)", path, before.Mode(), after.Mode(), err)
+	}
+}
+
+// doctor checks the rotation lock as rotation's open would, without opening
+// it: a missing lock is fine and is not created, and a link there fails
+// without being followed.
+func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || strings.Contains(out, "rotation lock") {
+		t.Fatalf("a missing lock should pass, exit %d:\n%s", code, out)
+	}
+	if _, err := os.Lstat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("doctor created the lock file (err %v)", err)
+	}
+
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(victim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, path+".lock"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotation lock "+path+".lock is unusable") {
+		t.Fatalf("symlinked lock should fail, exit %d:\n%s", code, out)
+	}
+	if after, err := os.Stat(victim); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("symlink target changed: mode %v -> %v (err %v)", before.Mode(), after.Mode(), err)
+	}
+}
+
+// Where rotation cannot run (no cross-process lock), doctor warns that the
+// limit does not apply instead of reporting it as if it did.
+func TestDoctorAuditLogWarnsWhenRotationUnsupported(t *testing.T) {
+	saved := auditRotationSupported
+	auditRotationSupported = false
+	t.Cleanup(func() { auditRotationSupported = saved })
+
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	want := "[WARN] Audit log size: 0 B (not created yet); the 25 MiB limit (built-in default) does not apply: rotation is not supported on this platform, so the log grows without bound"
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "at the limit the log moves") {
+		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
+	}
+}
+
+// audit_log_max_bytes 0 turns the log off by the user's choice: doctor says
+// so without failing, and reports no size.
+func TestDoctorAuditLogOffByMaxBytesIsOK(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 0
+	cfg.AuditLogOffReason = config.AuditLogOffByMaxBytes
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[OK]   Audit log: off (user config sets audit_log_max_bytes to 0)\n") {
+		t.Fatalf("expected the audit log reported off by choice, exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "Audit log size") {
+		t.Fatalf("no size line expected when the log is off:\n%s", out)
+	}
+}
+
+// A limit of 0 is never described as "no limit", even on a config that still
+// carries a path: 0 means no audit log, not a log that is never rotated.
+func TestDoctorAuditLogZeroLimitIsNotNoLimit(t *testing.T) {
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg.AuditLogMaxBytes = 0
+	cfg.Sources["audit_log_max_bytes"] = "user config"
+	out, _ := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if strings.Contains(out, "Audit log size") || strings.Contains(out, "never rotated") {
+		t.Fatalf("a 0 limit was reported as a size limit or as no limit:\n%s", out)
+	}
+}
+
+// A link at the rotated path is reported, and not followed.
+func TestDoctorAuditLogRotatedSymlinkFails(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "audit.jsonl")
+	if err := os.Symlink(victim, path+".1"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = path
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotated file "+path+".1 is unusable") || !strings.Contains(out, "symbolic link") {
+		t.Fatalf("symlinked rotated file should fail, exit %d:\n%s", code, out)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "original\n" {
+		t.Fatalf("symlink target changed: %q, %v", data, err)
 	}
 }

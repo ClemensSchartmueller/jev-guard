@@ -81,7 +81,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorFail, "User config: %v", config.ErrAccountHomeUnavailable)
 	default:
 		if _, err := os.Stat(path); err != nil {
-			report(doctorWarn, "User config: %s not found; using built-in defaults", path)
+			report(doctorWarn, "User config: %s not found; using built-in defaults until another jev-guard command creates it", path)
 		} else if len(userDiags) > 0 {
 			report(doctorFail, "User config: %s problem: %s", path, strings.Join(userDiags, "; "))
 		} else {
@@ -173,25 +173,35 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 6. Audit log target and directory.
-	if cfg.AuditLogPath == "" {
+	if cfg.AuditLogPath == "" && cfg.AuditLogOffReason == config.AuditLogOffByMaxBytes {
+		// The user turned the log off; that is a choice, not a fault.
+		report(doctorOK, "Audit log: off (%s)", cfg.AuditLogOffReason)
+	} else if cfg.AuditLogPath == "" && cfg.AuditLogOffReason != "" {
+		report(doctorFail, "Audit log: off; %s", cfg.AuditLogOffReason)
+	} else if cfg.AuditLogPath == "" {
 		report(doctorOK, "Audit log: not configured")
-	} else if err := checkAuditTargetWritable(cfg.AuditLogPath); err != nil {
+	} else if state, err := auditlog.Inspect(cfg.AuditLogPath); err != nil {
 		report(doctorFail, "Audit log: %s not writable: %v", cfg.AuditLogPath, err)
 	} else {
+		reportLooseMode(report, "Audit log", cfg.AuditLogPath, state, "the next audit write")
 		dir := filepath.Dir(cfg.AuditLogPath)
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			// Logging creates the directory (MkdirAll), so only the nearest existing ancestor must be writable.
 			ancestor := nearestExistingDir(dir)
-			if err := checkDirWritable(ancestor); err != nil {
+			if err := auditlog.CheckDir(ancestor); err != nil {
 				report(doctorFail, "Audit log: directory for %s does not exist and %s is not writable: %v", cfg.AuditLogPath, ancestor, err)
 			} else {
 				report(doctorOK, "Audit log: directory for %s will be created on first write", cfg.AuditLogPath)
 			}
-		} else if err := checkDirWritable(dir); err != nil {
+		} else if err := auditlog.CheckDir(dir); err != nil {
 			report(doctorFail, "Audit log: directory for %s not writable: %v", cfg.AuditLogPath, err)
 		} else {
 			report(doctorOK, "Audit log: directory for %s is writable", cfg.AuditLogPath)
 		}
+	}
+	if cfg.AuditLogPath != "" && cfg.AuditLogMaxBytes != 0 {
+		// 0 means no audit log at all, not a log without a limit.
+		reportAuditLogRotation(cfg, report)
 	}
 
 	// 7. Hooks.
@@ -459,28 +469,73 @@ func doctorGitRoot(start string) string {
 	}
 }
 
-func checkDirWritable(dir string) error {
-	f, err := os.CreateTemp(dir, ".jev-guard-doctor-*")
-	if err != nil {
-		return err
+// reportLooseMode warns when a file audit logging opens has Unix permissions
+// wider than 0600. Doctor only reports it; the writer restricts them when it
+// next opens the file.
+func reportLooseMode(report func(level, format string, a ...interface{}), label, path string, state auditlog.FileState, when string) {
+	if state.LooseMode != 0 {
+		report(doctorWarn, "%s: %s has mode %#o; %s restricts it to 0600", label, path, state.LooseMode, when)
 	}
-	name := f.Name()
-	f.Close()
-	return os.Remove(name)
 }
 
-// checkAuditTargetWritable opens an existing log the way audit logging does
-// (no-follow, regular file, Unix mode clamped to 0600) without creating the
-// log or its directory and without writing audit data.
-func checkAuditTargetWritable(path string) error {
-	f, err := auditlog.OpenExisting(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// reportAuditLogRotation reports the audit log's size limit, where the limit
+// comes from, and the current size. With a positive limit it also fails when
+// the rotated file or the rotation lock is something rotation refuses to
+// touch, such as a link; with no limit Append never touches either. Doctor
+// only inspects them: nothing is opened for writing, created or changed.
+func reportAuditLogRotation(cfg *config.Config, report func(level, format string, a ...interface{})) {
+	path := cfg.AuditLogPath
+	rotated := auditlog.RotatedPath(path)
+	size := "size unknown"
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		size = formatBytes(info.Size())
+	} else if errors.Is(err, fs.ErrNotExist) {
+		size = "0 B (not created yet)"
 	}
-	if err != nil {
-		return err
+	source := effectiveValue(cfg.Sources["audit_log_max_bytes"], "built-in default")
+	if cfg.AuditLogMaxBytes < 0 {
+		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
+		return
 	}
-	return f.Close()
+	if cfg.AuditLogMaxBytes > 0 && !auditRotationSupported {
+		report(doctorWarn, "Audit log size: %s; the %s limit (%s) does not apply: rotation is not supported on this platform, so the log grows without bound", size, formatBytes(cfg.AuditLogMaxBytes), source)
+		return
+	}
+	// Only a positive limit rotates, so only then does Append touch these.
+	if cfg.AuditLogMaxBytes > 0 {
+		if state, err := auditlog.Inspect(rotated); err != nil {
+			report(doctorFail, "Audit log: rotated file %s is unusable, so the log is never rotated: %v", rotated, err)
+		} else {
+			reportLooseMode(report, "Audit log", rotated, state, "the next rotation")
+		}
+		lock := auditlog.LockPath(path)
+		if state, err := auditlog.Inspect(lock); err != nil {
+			report(doctorFail, "Audit log: rotation lock %s is unusable, so the log is never rotated: %v", lock, err)
+		} else {
+			reportLooseMode(report, "Audit log", lock, state, "the next rotation")
+		}
+	}
+	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
+	if info, err := os.Lstat(rotated); err == nil && info.Mode().IsRegular() {
+		line += fmt.Sprintf(", plus %s in %s", formatBytes(info.Size()), rotated)
+	}
+	report(doctorOK, "%s; at the limit the log moves to %s, replacing the older entries there", line, rotated)
+}
+
+// formatBytes renders n in binary units with at most one decimal: 512 B, 1.5 KiB, 25 MiB.
+func formatBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, suffix := float64(n)/unit, "KiB"
+	for _, next := range []string{"MiB", "GiB", "TiB"} {
+		if value < unit {
+			break
+		}
+		value, suffix = value/unit, next
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0") + " " + suffix
 }
 
 // nearestExistingDir returns dir or its closest ancestor that exists.
@@ -818,3 +873,6 @@ func parseModelListing(body []byte) ([]string, bool) {
 	}
 	return names, true
 }
+
+// auditRotationSupported is auditlog.RotationSupported, replaceable in tests.
+var auditRotationSupported = auditlog.RotationSupported

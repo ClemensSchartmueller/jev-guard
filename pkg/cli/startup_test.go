@@ -65,7 +65,6 @@ func TestHookCommandsNeverBlockOnOtherStartupErrors(t *testing.T) {
 		{[]string{"INGEST"}, 1},
 		{[]string{"eval"}, 2},
 		{[]string{"cache", "clear"}, 2},
-		{[]string{"doctor"}, 2},
 	} {
 		var stdout, stderr bytes.Buffer
 		runner := NewRunner(&stdout, &stderr, func() bool { return false })

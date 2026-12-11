@@ -33,7 +33,10 @@ func TestOpenRejectsMultipleLinks(t *testing.T) {
 		open func(string) (*os.File, error)
 	}{
 		{"OpenAppend", auditlog.OpenAppend},
-		{"OpenExisting", auditlog.OpenExisting},
+		{"Inspect", func(path string) (*os.File, error) {
+			_, err := auditlog.Inspect(path)
+			return nil, err
+		}},
 	} {
 		t.Run(opener.name, func(t *testing.T) {
 			f, err := opener.open(path)
