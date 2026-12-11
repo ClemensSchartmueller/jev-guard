@@ -8,6 +8,7 @@ import (
 )
 
 func TestWindowsDriveFromMSYS(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[string]string{
 		"/c/Users/x/data": "c:/Users/x/data",
 		"/D":              "D:",

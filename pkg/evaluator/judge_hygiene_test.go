@@ -47,6 +47,7 @@ func rawResponseServer(t *testing.T, response string) string {
 // Transport and redirect errors are built by net/http from response bytes, so
 // the evaluation error must not carry them into verdicts, stderr, or audit logs.
 func TestClient_Evaluate_TransportErrorsDoNotEchoUpstreamBytes(t *testing.T) {
+	t.Parallel()
 	const marker = "UPSTREAM-HEADER-MARKER"
 	for name, response := range map[string]string{
 		"malformed redirect location": "HTTP/1.1 307 Temporary Redirect\r\nLocation: %zz" + marker + "\r\nContent-Length: 0\r\n\r\n",
@@ -67,6 +68,7 @@ func TestClient_Evaluate_TransportErrorsDoNotEchoUpstreamBytes(t *testing.T) {
 }
 
 func TestClient_Evaluate_TimeoutStaysDistinguishable(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -83,6 +85,7 @@ func TestClient_Evaluate_TimeoutStaysDistinguishable(t *testing.T) {
 
 // Non-200 bodies are drained before close so the connection is reused.
 func TestClient_Evaluate_Non200KeepsConnectionAlive(t *testing.T) {
+	t.Parallel()
 	var newConns atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, strings.Repeat("unavailable ", 100), http.StatusServiceUnavailable)
@@ -107,6 +110,7 @@ func TestClient_Evaluate_Non200KeepsConnectionAlive(t *testing.T) {
 }
 
 func TestClient_Evaluate_StripsNarrativeArgsCaseInsensitively(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"bash", "BASH", "powershell", "Exec_Command", "RUN_COMMAND"} {
 		t.Run(tool, func(t *testing.T) {
 			args := judgedRawArgs(&harness.NormalizedToolCall{ToolName: tool,
@@ -122,6 +126,7 @@ func TestClient_Evaluate_StripsNarrativeArgsCaseInsensitively(t *testing.T) {
 }
 
 func TestJudgedRawArgs_DoesNotAliasCallerData(t *testing.T) {
+	t.Parallel()
 	nested := map[string]interface{}{"k": "v"}
 	list := []interface{}{"a", map[string]interface{}{"x": "y"}}
 	call := &harness.NormalizedToolCall{ToolName: "Bash",
@@ -138,6 +143,7 @@ func TestJudgedRawArgs_DoesNotAliasCallerData(t *testing.T) {
 }
 
 func TestClient_Evaluate_WithoutUserIntentOmitsIntentQuestion(t *testing.T) {
+	t.Parallel()
 	var body struct {
 		State     map[string]interface{} `json:"state"`
 		Questions map[string]interface{} `json:"questions"`
@@ -166,6 +172,7 @@ func TestClient_Evaluate_WithoutUserIntentOmitsIntentQuestion(t *testing.T) {
 }
 
 func TestSanitizeReportedModel(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":                      "",
 		"jev-latest":            "jev-latest",
@@ -183,6 +190,7 @@ func TestSanitizeReportedModel(t *testing.T) {
 }
 
 func TestRequestBodyDoesNotHTMLEscapeMarkup(t *testing.T) {
+	t.Parallel()
 	c := &Client{Model: DefaultModel}
 	body, err := c.buildRequestBody(&harness.NormalizedToolCall{ToolName: "Write", RawArgs: map[string]interface{}{"content": "<a href=\"x\">&</a>"}}, false)
 	if err != nil {

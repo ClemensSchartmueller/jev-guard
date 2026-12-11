@@ -8,6 +8,7 @@ import (
 )
 
 func TestParsePayload_Antigravity(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"toolCall": {
 			"name": "run_command",
@@ -43,6 +44,7 @@ func TestParsePayload_Antigravity(t *testing.T) {
 }
 
 func TestParsePayload_AntigravityFallback(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"toolCall": {
 			"name": "write_to_file",
@@ -68,6 +70,7 @@ func TestParsePayload_AntigravityFallback(t *testing.T) {
 }
 
 func TestParsePayload_ClaudeInputCwd(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "Bash",
 		"tool_input": {
@@ -86,6 +89,7 @@ func TestParsePayload_ClaudeInputCwd(t *testing.T) {
 }
 
 func TestParsePayload_Claude(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "Bash",
 		"tool_input": {
@@ -111,6 +115,7 @@ func TestParsePayload_Claude(t *testing.T) {
 }
 
 func TestParsePayload_ClaudeView(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "View",
 		"tool_input": {
@@ -136,6 +141,7 @@ func TestParsePayload_ClaudeView(t *testing.T) {
 }
 
 func TestParsePayload_CodexReadFile(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "read_file",
 		"tool_input": {
@@ -158,6 +164,7 @@ func TestParsePayload_CodexReadFile(t *testing.T) {
 }
 
 func TestParsePayload_EmptyAndInvalid(t *testing.T) {
+	t.Parallel()
 	if _, err := ParsePayload([]byte("")); err != ErrEmptyPayload {
 		t.Errorf("expected ErrEmptyPayload, got %v", err)
 	}
@@ -167,6 +174,7 @@ func TestParsePayload_EmptyAndInvalid(t *testing.T) {
 }
 
 func TestFormatResponse_Antigravity(t *testing.T) {
+	t.Parallel()
 	res := EvaluationResult{
 		Decision: DecisionAllow,
 		Reason:   "Benign inspection",
@@ -190,6 +198,7 @@ func TestFormatResponse_Antigravity(t *testing.T) {
 }
 
 func TestFormatResponseForCall_AntigravityPermissionOverrides_Allow(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
 		ToolName: "run_command",
@@ -218,6 +227,7 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Allow(t *testing.T
 // that a permission pattern could read as a wildcard, a group or a second entry, or spanning
 // several lines, gets no override at all.
 func TestFormatResponseForCall_AntigravityPermissionOverridesAreExact(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{
 		"ls *", "cat ?.txt", "ls [ab]", "echo a) command(rm", "echo {a,b}", "ls\nrm x", "ls\n", " ls", "ls ", "ls\tx",
 	} {
@@ -237,6 +247,7 @@ func TestFormatResponseForCall_AntigravityPermissionOverridesAreExact(t *testing
 }
 
 func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
 		ToolName: "run_command",
@@ -266,6 +277,7 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Ask(t *testing.T) 
 }
 
 func TestFormatResponseForCall_AntigravityForceAsk(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
 		ToolName: "run_command",
@@ -294,6 +306,7 @@ func TestFormatResponseForCall_AntigravityForceAsk(t *testing.T) {
 }
 
 func TestFormatResponseForCall_AntigravityPermissionOverrides_Deny(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{
 		Harness:  HarnessAntigravity,
 		ToolName: "run_command",
@@ -319,6 +332,7 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_Deny(t *testing.T)
 }
 
 func TestFormatResponseForCall_AntigravityPermissionOverrides_NoCommand(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{
 		Harness:    HarnessAntigravity,
 		ToolName:   "write_to_file",
@@ -344,6 +358,7 @@ func TestFormatResponseForCall_AntigravityPermissionOverrides_NoCommand(t *testi
 }
 
 func TestFormatResponse_Claude(t *testing.T) {
+	t.Parallel()
 	resAllow := EvaluationResult{
 		Decision: DecisionAllow,
 		Reason:   "Safe read command",
@@ -410,6 +425,7 @@ func TestFormatResponse_Claude(t *testing.T) {
 }
 
 func TestParsePayload_SessionExtraction(t *testing.T) {
+	t.Parallel()
 	antigravityRaw := []byte(`{
 		"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}},
 		"conversationId": "ag-conv-999",
@@ -441,6 +457,7 @@ func TestParsePayload_SessionExtraction(t *testing.T) {
 }
 
 func TestParseIngestPayload_ClaudePrompt(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"session_id": "claude-sess-1",
 		"prompt": "Please delete the dist directory"
@@ -459,6 +476,7 @@ func TestParseIngestPayload_ClaudePrompt(t *testing.T) {
 }
 
 func TestParseIngestPayload_AntigravityPrompt(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"conversationId": "ag-conv-1",
 		"invocationNum": 2,
@@ -481,6 +499,7 @@ func TestParseIngestPayload_AntigravityPrompt(t *testing.T) {
 }
 
 func TestParsePayload_UTF8BOM(t *testing.T) {
+	t.Parallel()
 	bom := []byte("\xef\xbb\xbf")
 	payload := []byte(`{"tool_name": "Bash", "tool_input": {"command": "git status"}}`)
 	call, err := ParsePayload(append(bom, payload...))
@@ -493,6 +512,7 @@ func TestParsePayload_UTF8BOM(t *testing.T) {
 }
 
 func TestParseIngestPayload_UTF8BOM(t *testing.T) {
+	t.Parallel()
 	bom := []byte("\xef\xbb\xbf")
 	payload := []byte(`{"conversationId": "bom-conv", "prompt": "Run tests"}`)
 	state, err := ParseIngestPayload(append(bom, payload...))
@@ -505,6 +525,7 @@ func TestParseIngestPayload_UTF8BOM(t *testing.T) {
 }
 
 func TestParsePayload_AntigravityGrepSearch(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"toolCall": {
 			"name": "grep_search",
@@ -527,6 +548,7 @@ func TestParsePayload_AntigravityGrepSearch(t *testing.T) {
 }
 
 func TestParsePayload_AntigravityReadResource(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"toolCall": {
 			"name": "read_resource",
@@ -548,6 +570,7 @@ func TestParsePayload_AntigravityReadResource(t *testing.T) {
 }
 
 func TestParsePayload_ClaudeNotebookEdit(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "NotebookEdit",
 		"tool_input": {
@@ -567,6 +590,7 @@ func TestParsePayload_ClaudeNotebookEdit(t *testing.T) {
 }
 
 func TestExtractCommandAndTarget_NotebookPath(t *testing.T) {
+	t.Parallel()
 	cmd, target, _ := extractCommandAndTarget(map[string]interface{}{"notebook_path": "/repo/nb.ipynb"})
 	if cmd != "" {
 		t.Errorf("expected empty command, got '%s'", cmd)
@@ -577,6 +601,7 @@ func TestExtractCommandAndTarget_NotebookPath(t *testing.T) {
 }
 
 func TestParsePayload_CodexApplyPatch(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"tool_name": "apply_patch",
 		"tool_input": {
@@ -596,6 +621,7 @@ func TestParsePayload_CodexApplyPatch(t *testing.T) {
 }
 
 func TestParsePayload_ClaudeNewTools(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, payload, cmd, target string }{
 		{"Read", `{"tool_name":"Read","tool_input":{"file_path":"/w/.env"}}`, "", "/w/.env"},
 		{"PowerShell", `{"tool_name":"PowerShell","tool_input":{"command":"Get-ChildItem"}}`, "Get-ChildItem", ""},
@@ -615,6 +641,7 @@ func TestParsePayload_ClaudeNewTools(t *testing.T) {
 }
 
 func TestParseIngestPayload_CodexStringTurnID(t *testing.T) {
+	t.Parallel()
 	state, err := ParseIngestPayload([]byte(`{"session_id":"s","turn_id":"019-abc","prompt":"hi","hook_event_name":"UserPromptSubmit"}`))
 	if err != nil {
 		t.Fatalf("string turn_id must not fail: %v", err)
@@ -629,6 +656,7 @@ func TestParseIngestPayload_CodexStringTurnID(t *testing.T) {
 }
 
 func TestParsePayload_CodexTurnKey(t *testing.T) {
+	t.Parallel()
 	call, err := ParsePayload([]byte(`{"session_id":"s","turn_id":"t-9","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"x"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -669,6 +697,7 @@ func requireCodexDeny(t *testing.T, code int, out []byte, wantReason string) {
 }
 
 func TestFormatResponse_CodexBlockedVerdictsDenyWithJSON(t *testing.T) {
+	t.Parallel()
 	call := &NormalizedToolCall{Harness: HarnessCodex, TurnKey: "t1"}
 	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
 		t.Run(string(d), func(t *testing.T) {
@@ -682,6 +711,7 @@ func TestFormatResponse_CodexBlockedVerdictsDenyWithJSON(t *testing.T) {
 }
 
 func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"", "  \n\t"} {
 		code, out, err := FormatResponse(HarnessCodex, EvaluationResult{Decision: DecisionDeny, Reason: reason})
 		if err != nil {
@@ -692,6 +722,7 @@ func TestFormatResponse_CodexBlankReasonFallsBack(t *testing.T) {
 }
 
 func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
+	t.Parallel()
 	const reason = "Blocked café 🔒 with a \"quote\" and \\"
 	for _, decision := range []Decision{DecisionDeny, DecisionAllow} {
 		t.Run(string(decision), func(t *testing.T) {
@@ -716,6 +747,7 @@ func TestFormatResponse_CodexEscapesUnicodeForPowerShell(t *testing.T) {
 }
 
 func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, h := range []HarnessType{HarnessCodex, HarnessClaudeCode} {
 		code, out, err := FormatResponse(h, EvaluationResult{Decision: DecisionAllow, Reason: "ok"})
 		if err != nil {
@@ -728,6 +760,7 @@ func TestFormatResponse_CodexAllowUnchanged(t *testing.T) {
 }
 
 func TestFormatResponse_ClaudeBlockedVerdictsExitTwo(t *testing.T) {
+	t.Parallel()
 	for _, d := range []Decision{DecisionAsk, DecisionForceAsk, DecisionDeny} {
 		code, out, err := FormatResponse(HarnessClaudeCode, EvaluationResult{Decision: d, Reason: "because"})
 		if err != nil || code != 2 || string(out) != "because" {
@@ -737,6 +770,7 @@ func TestFormatResponse_ClaudeBlockedVerdictsExitTwo(t *testing.T) {
 }
 
 func TestParsePayload_AntigravityTranscriptPath(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}},"conversationId":"c1","transcriptPath":"/h/t.jsonl","modelName":"m1"}`)
 	got, err := ParsePayload(raw)
 	if err != nil {
@@ -748,6 +782,7 @@ func TestParsePayload_AntigravityTranscriptPath(t *testing.T) {
 }
 
 func TestHoldOnFormatError(t *testing.T) {
+	t.Parallel()
 	encodeErr := errors.New("encoding failed")
 	for _, protocol := range []HarnessType{HarnessClaudeCode, HarnessCodex, HarnessAntigravity, HarnessUnknown} {
 		t.Run(string(protocol), func(t *testing.T) {

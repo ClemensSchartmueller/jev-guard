@@ -26,6 +26,7 @@ func TestMCPGate_TrailingDotNamesAreProtected(t *testing.T) {
 
 // A write to an execution-sensitive name spelled with trailing dots is still one.
 func TestExecutionSensitivePathIgnoresTrailingDots(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"CLAUDE.md.", "docs/AGENTS.md. .", ".github./workflows/ci.yml", ".claude ./settings.local.json"} {
 		call := &harness.NormalizedToolCall{ToolName: "Write", TargetPath: target, Cwd: t.TempDir()}
 		if !touchesExecutionSensitivePath(call) {

@@ -26,6 +26,10 @@ var claudeSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}
 // Anything else (other tools, other sessions, nested paths, symlinks leaving
 // the directory, non-regular files, any resolution error) returns false.
 func isClaudeSessionToolResult(call *harness.NormalizedToolCall) bool {
+	return isClaudeSessionToolResultWithLookups(call, nil)
+}
+
+func isClaudeSessionToolResultWithLookups(call *harness.NormalizedToolCall, lookups *boundary.PathLookups) bool {
 	if call == nil {
 		return false
 	}
@@ -53,11 +57,16 @@ func isClaudeSessionToolResult(call *harness.NormalizedToolCall) bool {
 		return false
 	}
 
-	resolved, err := evalSymlinks(target)
+	eval := evalSymlinks
+	if lookups != nil && lookups.Scope != nil {
+		eval = lookups.EvalSymlinks
+	}
+
+	resolved, err := eval(target)
 	if err != nil {
 		return false
 	}
-	resolvedHome, err2 := evalSymlinks(home)
+	resolvedHome, err2 := eval(home)
 	if err2 != nil {
 		return false
 	}

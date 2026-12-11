@@ -7,6 +7,7 @@ import (
 )
 
 func TestIsEgressCall(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		call *harness.NormalizedToolCall
@@ -67,6 +68,7 @@ func TestIsEgressCall(t *testing.T) {
 }
 
 func TestIsEgressCallMCPPayloads(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name        string
 		payload     string

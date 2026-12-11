@@ -8,6 +8,7 @@ import (
 )
 
 func TestVersionMatchesNPMPackage(t *testing.T) {
+	t.Parallel()
 	pkgPath := filepath.Join("..", "..", "npm", "jev-guard", "package.json")
 	data, err := os.ReadFile(pkgPath)
 	if err != nil {

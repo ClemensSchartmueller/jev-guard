@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
 
@@ -261,5 +262,27 @@ func TestClaudeSessionToolResult_DotDotAfterSymlinkIsNotExempt(t *testing.T) {
 	}
 	if res := NewDefaultFilter().Evaluate(call); res != nil && res.Decision == harness.DecisionAllow {
 		t.Errorf("Read of %s (opens %s) = %+v, want no ALLOW", target, opened, res)
+	}
+}
+
+func TestClaudeSessionToolResult_ChargesEvaluationScope(t *testing.T) {
+	_, _, ws, allowed := setupToolResultEnv(t)
+	call := toolResultCall(ws, "Read", allowed, testToolResultSID)
+
+	// With a normal evaluation scope, the current-session tool-result read is exempted.
+	fresh := &boundary.PathLookups{Scope: boundary.NewScope()}
+	if !isClaudeSessionToolResultWithLookups(call, fresh) {
+		t.Fatal("expected tool-result read to be exempted under a fresh scope")
+	}
+
+	// With a tiny per-evaluation scope budget, the exception must charge that scope
+	// and fail closed instead of allocating a fresh process-wide budget.
+	defer boundary.SetWorkBudgetForTesting(1)()
+	exhausted := &boundary.PathLookups{Scope: boundary.NewScope()}
+	if isClaudeSessionToolResultWithLookups(call, exhausted) {
+		t.Fatal("expected tool-result exception to reject when evaluation scope budget is exhausted")
+	}
+	if res := NewDefaultFilter().EvaluateWith(call, &Evaluation{Paths: exhausted}); res != nil && res.Decision == harness.DecisionAllow {
+		t.Fatalf("EvaluateWith under exhausted scope = %+v, want no ALLOW", res)
 	}
 }

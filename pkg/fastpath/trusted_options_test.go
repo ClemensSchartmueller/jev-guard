@@ -8,6 +8,7 @@ import (
 )
 
 func TestBuiltInTrustedCommandOptions(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	// Version queries need a working directory to look for version manager files in.
 	cwd := t.TempDir()
@@ -68,6 +69,7 @@ func TestBuiltInTrustedCommandOptions(t *testing.T) {
 }
 
 func TestBuiltInTrustedCommandPoliciesMatchDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := config.DefaultTrustedCommands()
 	if len(trustedInspectionCommands) != len(defaults) {
 		t.Errorf("got %d built-in policies for %d default prefixes", len(trustedInspectionCommands), len(defaults))
@@ -80,6 +82,7 @@ func TestBuiltInTrustedCommandPoliciesMatchDefaults(t *testing.T) {
 }
 
 func TestLongerUserTrustedCommandPrefix(t *testing.T) {
+	t.Parallel()
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "git status --verbose")
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, cfg)

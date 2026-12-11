@@ -251,6 +251,7 @@ func TestMCPGate_RelativeSymlinkArgument(t *testing.T) {
 
 // A blank or padded server or tool name is never a verified identity.
 func TestMCPGate_BlankIdentityIsUnverified(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	args := map[string]interface{}{"id": "a1"}
 	for _, tc := range []struct {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestInstallAgentHooksAddsClaudePostToolUseOnly(t *testing.T) {
+	t.Parallel()
 	for _, agent := range initAgents {
 		t.Run(agent, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hooks.json")
@@ -37,6 +38,7 @@ func TestInstallAgentHooksAddsClaudePostToolUseOnly(t *testing.T) {
 }
 
 func TestDoctorReportsPostToolUse(t *testing.T) {
+	t.Parallel()
 	dir, home := t.TempDir(), t.TempDir()
 	exe := filepath.Join(dir, "jev-guard")
 	if err := os.WriteFile(exe, []byte("x"), 0700); err != nil {

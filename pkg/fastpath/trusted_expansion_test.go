@@ -11,6 +11,7 @@ import (
 )
 
 func TestFastPath_TrustedCommandExpansion(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	for _, arg := range []string{
 		`.en?`, `.en*`, `.en[v]`, `*`, `sub/.en?`, `server.ke?`, `{.env,x}`,
@@ -38,6 +39,7 @@ func TestFastPath_TrustedCommandExpansion(t *testing.T) {
 // Bash is available on Windows too: the shell reader must not select escape
 // rules from runtime.GOOS. These expectations are identical on every host.
 func TestTrustedSensitiveShellEscapes(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	for _, tool := range []string{"Bash", "PowerShell"} {
 		for _, arg := range []string{`.e\nv`, `.e^nv`, ".e`nv", `.e^"n"v`, `.e^"n^"v`, `.e^"^"nv`} {
@@ -50,6 +52,7 @@ func TestTrustedSensitiveShellEscapes(t *testing.T) {
 }
 
 func TestTrustedNoIndexDefers(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	cwd := t.TempDir()
 	for _, dir := range []string{"a", "sub"} {
@@ -70,6 +73,7 @@ func TestTrustedNoIndexDefers(t *testing.T) {
 }
 
 func TestTrustedNameOnlyGlobs(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	for _, command := range []string{"ls *.go", "echo *", "dir *.go", "which *", "where.exe *.exe"} {
 		filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
@@ -86,6 +90,7 @@ func TestTrustedNameOnlyGlobs(t *testing.T) {
 }
 
 func TestCommandArgsMayExpand(t *testing.T) {
+	t.Parallel()
 	for _, args := range []string{`.en?`, `{a,b}`, `'*.go'`, `"[ab]"`, `sub\main.go`, `.e\nv`} {
 		if !commandArgsMayExpand(args) {
 			t.Errorf("expected expansion for %q", args)
@@ -99,6 +104,7 @@ func TestCommandArgsMayExpand(t *testing.T) {
 }
 
 func TestTrustedCaretQuoteNames(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	for _, arg := range []string{`sub/.e^"n"v`, `id_^"rsa`, `a.p^"e^"m`} {
 		res := filter.Evaluate(&harness.NormalizedToolCall{ToolName: "Bash", Command: "git log -p -- " + arg})
@@ -160,6 +166,7 @@ func TestTrustedImplicitNoIndex(t *testing.T) {
 }
 
 func TestTrustedGitPathspecBackslashes(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
 	for _, command := range []string{`git diff -- '.e\nv'`, `git diff -- ".e\nv"`, `git diff -- .e\\nv`, `git diff -- .e\\"n"v`, `git log -p -- 'sub/.e\nv'`, `git diff -- 'id_\rsa'`} {
 		for _, tool := range []string{"Bash", "PowerShell"} {
@@ -175,6 +182,7 @@ func TestTrustedGitPathspecBackslashes(t *testing.T) {
 // operand: masking selectors must not hide it from the two-path check, or git's
 // implicit no-index mode diffs it (and the secrets inside) under ALLOW.
 func TestTrustedSelectorNamedDirectoryIsCounted(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	for _, name := range []string{"x@{1}", "@{u}", "other"} {
 		if err := os.Mkdir(filepath.Join(cwd, name), 0700); err != nil {

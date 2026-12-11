@@ -15,6 +15,7 @@ import (
 )
 
 func TestDefaultVersionMatchesNPMPackage(t *testing.T) {
+	t.Parallel()
 	manifest, err := os.ReadFile(filepath.Join("..", "..", "npm", "jev-guard", "package.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +32,7 @@ func TestDefaultVersionMatchesNPMPackage(t *testing.T) {
 }
 
 func TestEvaluateArgs_Version(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -61,6 +63,7 @@ func TestEvaluateArgs_Version(t *testing.T) {
 }
 
 func TestEvaluateArgs_Help(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -91,6 +94,7 @@ func TestEvaluateArgs_Help(t *testing.T) {
 }
 
 func TestEvaluateArgs_UnknownArg(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
 
@@ -107,6 +111,7 @@ func TestEvaluateArgs_UnknownArg(t *testing.T) {
 }
 
 func TestEvaluateArgs_TerminalNoArgs(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return true })
 
@@ -123,6 +128,7 @@ func TestEvaluateArgs_TerminalNoArgs(t *testing.T) {
 }
 
 func TestEvaluateArgs_PipeNoArgs(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
 
@@ -696,6 +702,7 @@ func TestEndTurn_UnreadableSessionIsKept(t *testing.T) {
 }
 
 func TestEvaluateArgs_EvalAndExplainDelegate(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	runner := NewRunner(&stdout, &stderr, func() bool { return false })
 	var calls []string

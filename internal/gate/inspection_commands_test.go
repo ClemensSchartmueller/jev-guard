@@ -14,30 +14,35 @@ import (
 	"testing"
 	"time"
 
-	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
 )
 
+var inspectionSessionSeq atomic.Uint64
+
 // inspectionGate runs Claude Code Bash payloads through runGate in a workspace holding
 // notes.txt and CLAUDE.md, with "linked" a symlink to a file outside it. The test judge
 // counts the calls the fast path left to it and holds each one.
 type inspectionGate struct {
-	t      *testing.T
-	ws     string
-	cfg    *config.Config
-	judged atomic.Int32
+	t             *testing.T
+	ws            string
+	sessionPrefix string
+	cfg           *config.Config
+	judged        atomic.Int32
 }
 
 func newInspectionGate(t *testing.T) *inspectionGate {
 	t.Helper()
-	testprofile.UseStateDir(t, t.TempDir())
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &inspectionGate{t: t, ws: filepath.Join(root, "workspace")}
+	g := &inspectionGate{
+		t:             t,
+		ws:            filepath.Join(root, "workspace"),
+		sessionPrefix: fmt.Sprintf("insp-%d-", inspectionSessionSeq.Add(1)),
+	}
 	outside := filepath.Join(root, "outside")
 	for _, dir := range []string{g.ws, outside} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -59,19 +64,28 @@ func newInspectionGate(t *testing.T) *inspectionGate {
 	t.Cleanup(server.Close)
 	g.cfg = config.DefaultConfig()
 	g.cfg.APIKey, g.cfg.BaseURL, g.cfg.TaintMode = "test-key", server.URL, config.TaintModeEnforce
-	original := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = original })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return g.cfg }
 	return g
+}
+
+func (g *inspectionGate) gateOpts() gateRunOptions {
+	return gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return g.cfg },
+		workDir:    g.ws,
+	}
+}
+
+func (g *inspectionGate) sessionID(id string) string {
+	return g.sessionPrefix + id
 }
 
 // run returns the exit code, the hook output, and whether the judge was consulted.
 func (g *inspectionGate) run(sessionID, command string) (int, string, bool) {
 	g.t.Helper()
 	before := g.judged.Load()
-	input := fmt.Sprintf(`{"session_id":%q,"tool_name":"Bash","tool_input":{"command":%s},"cwd":%s}`, sessionID, jsonString(command), jsonString(g.ws))
+	input := fmt.Sprintf(`{"session_id":%q,"tool_name":"Bash","tool_input":{"command":%s},"cwd":%s}`, g.sessionID(sessionID), jsonString(command), jsonString(g.ws))
 	var stdout, stderr bytes.Buffer
-	code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+	code := runGate(context.Background(), harness.HarnessUnknown, g.gateOpts(),
 		hookStreams{strings.NewReader(input), &stdout, &stderr})
 	return code, stdout.String() + stderr.String(), g.judged.Load() != before
 }
@@ -92,6 +106,7 @@ func (g *inspectionGate) requireJudged(sessionID, command string) {
 }
 
 func TestRunGate_InspectionCommandsFastPath(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	for _, command := range []string{
 		"cat notes.txt", "head -n 5 notes.txt", "tail --lines=+2 notes.txt", "wc -lw notes.txt", "stat -L notes.txt",
@@ -111,6 +126,7 @@ func TestRunGate_InspectionCommandsFastPath(t *testing.T) {
 // The gate only decides; it runs neither program. libwww-perl installs the HTTP client HEAD
 // beside the file reader head, so a case variant of a built-in command goes to the judge.
 func TestRunGate_InspectionCommandCaseVariantsDefer(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	g.requireLocalAllow("inspection-case", "head notes.txt")
 	for _, command := range []string{"HEAD notes.txt", "Head -n 5 notes.txt", "CAT notes.txt", "GIT status", "HEAD notes.txt|wc -l"} {
@@ -121,12 +137,14 @@ func TestRunGate_InspectionCommandCaseVariantsDefer(t *testing.T) {
 // An abort expires with the session record it was saved in, even when a later taint keeps
 // that record alive. Only a fresh abort marker still holds an ordinary local read.
 func TestRunGate_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
+	t.Parallel()
 	for _, freshMarker := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fresh abort marker %t", freshMarker), func(t *testing.T) {
 			g := newInspectionGate(t)
 			id := fmt.Sprintf("expired-abort-%t", freshMarker)
+			fullID := g.sessionID(id)
 			data, err := json.Marshal(&session.SessionState{
-				SessionID: id, Aborted: true, UpdatedAt: time.Now().Add(-2 * session.SessionTTL()),
+				SessionID: fullID, Aborted: true, UpdatedAt: time.Now().Add(-2 * session.SessionTTL()),
 				Tainted: true, TaintSource: &session.TaintSource{ToolName: "WebFetch", At: time.Now().UTC()},
 			})
 			if err != nil {
@@ -135,11 +153,11 @@ func TestRunGate_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
 			if err := os.MkdirAll(session.GetSessionsDir(), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(session.SessionFilePath(id), data, 0o600); err != nil {
+			if err := os.WriteFile(session.SessionFilePath(fullID), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if freshMarker {
-				if err := os.WriteFile(session.SessionFilePath(id)+".abort.test", nil, 0o600); err != nil {
+				if err := os.WriteFile(session.SessionFilePath(fullID)+".abort.test", nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -153,10 +171,11 @@ func TestRunGate_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
 }
 
 func TestRunGate_InspectionCommandsKeepFastpathSettingAndTaint(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	g.requireLocalAllow("clean", "cat CLAUDE.md")
 
-	if err := session.MarkTainted("tainted", "WebFetch", time.Now()); err != nil {
+	if err := session.MarkTainted(g.sessionID("tainted"), "WebFetch", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if code, out, judged := g.run("tainted", "cat CLAUDE.md"); code != 2 || judged || !strings.Contains(out, "session tainted by WebFetch") {

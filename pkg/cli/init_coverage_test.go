@@ -50,6 +50,7 @@ func managedHandlers(t *testing.T, data []byte, agent, event string) []managedHa
 // filter such as Claude Code's "if" never replaces an unrestricted one: the
 // unrestricted one moves to this version's matcher, and the filtered one stays.
 func TestInitDedupKeepsUnrestrictedHandler(t *testing.T) {
+	t.Parallel()
 	const shipped = "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS"
 	canonical := managedMatchers["claude"]["PreToolUse"]
 	filtered := `{"type":"command","command":"/bin/jev-guard","args":[],"if":"Bash(git *)"}`
@@ -92,6 +93,7 @@ func TestInitDedupKeepsUnrestrictedHandler(t *testing.T) {
 // Handlers that differ only in what init rewrites (the command and the
 // PreToolUse timeout below its minimum) are duplicates: one remains.
 func TestInitDedupRemovesEquivalentHandlers(t *testing.T) {
+	t.Parallel()
 	const shipped = "Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob"
 	original := `{"hooks":{"PreToolUse":[` +
 		`{"matcher":"` + shipped + `","hooks":[{"type":"command","command":"/old/jev-guard","timeout":5}]},` +
@@ -111,6 +113,7 @@ func TestInitDedupRemovesEquivalentHandlers(t *testing.T) {
 // not a duplicate of one with a different timeout: both remain. Handlers
 // whose timeouts become equal after the upgrade are still duplicates.
 func TestInitDedupKeepsDifferentEffectiveTimeouts(t *testing.T) {
+	t.Parallel()
 	const shipped = "Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob"
 	canonical := managedMatchers["claude"]["PreToolUse"]
 	for _, tc := range []struct {
@@ -153,6 +156,7 @@ func TestInitDedupKeepsDifferentEffectiveTimeouts(t *testing.T) {
 // updates it only when no shared field changes; otherwise it refuses and
 // leaves the file byte-identical.
 func TestInitMixedCodexHandlerSharedFields(t *testing.T) {
+	t.Parallel()
 	canonical := managedMatchers["codex"]["PreToolUse"]
 	gate := func(fields string) string {
 		return `{"hooks":{"PreToolUse":[{"matcher":"` + canonical + `","hooks":[{"type":"command","command":"'/bin/jev-guard' --codex-hook","commandWindows":"my-check.exe --strict"` + fields + `}]}]}}`
@@ -195,6 +199,7 @@ func TestInitMixedCodexHandlerSharedFields(t *testing.T) {
 // client misses MCP calls; one that selects every sample but is not of
 // either form is reported as unverified.
 func TestInitAndDoctorMCPFamilyCoverage(t *testing.T) {
+	t.Parallel()
 	const builtins = "Bash|exec_command|apply_patch|view_file|read_file|list_dir"
 	const missing, unverified, covered = "missing", "unverified", "covered"
 	for _, tc := range []struct {
@@ -246,6 +251,7 @@ func TestInitAndDoctorMCPFamilyCoverage(t *testing.T) {
 // mcp_.* alternative covers the family, a narrower pattern that selects every
 // sample is unverified.
 func TestMatcherCoverageAntigravityMCPFamily(t *testing.T) {
+	t.Parallel()
 	const rest = "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|list_dir|grep_search|find_by_name|read_resource|read_url_content|read_file|write_file|edit_file|search_web|call_mcp_tool|list_resources"
 	if c := matcherCoverage("antigravity", "PreToolUse", "^("+rest+"|mcp_.*)$"); !c.complete() {
 		t.Fatalf("canonical: %+v", c)
@@ -264,6 +270,7 @@ func TestMatcherCoverageAntigravityMCPFamily(t *testing.T) {
 // compile, such as a Claude Code matcher with lookahead, is reported as
 // unverified rather than as missing every tool, by doctor and by init.
 func TestDoctorReportsUncompilableMatcherAsUnverified(t *testing.T) {
+	t.Parallel()
 	const matcher = "^(?=.+).+$"
 	settings := `{"hooks":{"PreToolUse":[{"matcher":"` + matcher + `","hooks":[{"type":"command","command":"EXE","args":[],"timeout":20,"onFailure":"block"}]}]}}`
 	out := doctorWithScopes(t, "claude", settings, "")
@@ -293,6 +300,7 @@ func TestDoctorReportsUncompilableMatcherAsUnverified(t *testing.T) {
 // unknown, so neither doctor nor init reports full coverage. init keeps the
 // field as it is and says so.
 func TestMalformedMatcherIsNotFullCoverage(t *testing.T) {
+	t.Parallel()
 	for name, matcher := range map[string]string{
 		"number": `7`,
 		"object": `{"tool":"Bash"}`,

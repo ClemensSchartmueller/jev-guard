@@ -12,6 +12,7 @@ import (
 )
 
 func TestConfig_Defaults(t *testing.T) {
+	t.Parallel()
 	cfg := DefaultConfig()
 	if cfg.Mode != "enforcing" {
 		t.Errorf("expected mode enforcing, got %s", cfg.Mode)
@@ -44,6 +45,7 @@ func TestConfig_Defaults(t *testing.T) {
 }
 
 func TestDefaultSensitiveFiles_IncludesRepoGitConfig(t *testing.T) {
+	t.Parallel()
 	for _, s := range DefaultSensitiveFiles() {
 		if s == ".git/config" {
 			return
@@ -236,6 +238,7 @@ func TestConfig_LoadConfigForCall_WorkspaceRootsFallback(t *testing.T) {
 }
 
 func TestConfig_LogAudit(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-audit-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -271,6 +274,7 @@ func TestConfig_LogAudit(t *testing.T) {
 }
 
 func TestConfig_LogAudit_CreatesParentDirectory(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-audit-nested-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -306,6 +310,7 @@ func TestConfig_LogAudit_CreatesParentDirectory(t *testing.T) {
 }
 
 func TestConfig_FastpathEnabled_Default(t *testing.T) {
+	t.Parallel()
 	cfg := DefaultConfig()
 	if !cfg.IsFastpathEnabled() {
 		t.Errorf("expected FastpathEnabled to default to true")
@@ -400,6 +405,7 @@ func TestConfig_AuditLogPath_AnchoredToConfigDir(t *testing.T) {
 }
 
 func TestConfig_LogAudit_RelativeResolvedWithCallCwd(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-config-audit-call-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -436,6 +442,7 @@ func TestConfig_LogAudit_RelativeResolvedWithCallCwd(t *testing.T) {
 }
 
 func TestConfig_ContextAwarenessEnabled_Default(t *testing.T) {
+	t.Parallel()
 	cfg := DefaultConfig()
 	if !cfg.IsContextAwarenessEnabled() {
 		t.Errorf("expected ContextAwarenessEnabled to be true by default")
@@ -539,6 +546,7 @@ func TestConfig_TargetPathDoesNotHijackConfig(t *testing.T) {
 }
 
 func TestConfig_LogAudit_NilSafety(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	logPath := filepath.Join(tempDir, "audit.log")
 
@@ -628,6 +636,7 @@ func TestConfig_IntentTTL(t *testing.T) {
 }
 
 func TestConfig_LogAuditWithModel(t *testing.T) {
+	t.Parallel()
 	logPath := filepath.Join(t.TempDir(), "audit.log")
 	cfg := &Config{AuditLogPath: logPath}
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go test ./..."}

@@ -92,6 +92,7 @@ func TestMCPAllowEligibility_PlainOnly(t *testing.T) {
 // A directory whose entries cannot be read makes every call ineligible: the check cannot
 // tell whether an argument names one of them.
 func TestMCPAllowEligibility_UnreadableDirectory(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix directory permission bits")
 	}
@@ -121,6 +122,7 @@ func TestMCPAllowEligibility_UnreadableDirectory(t *testing.T) {
 
 // Antigravity's call_mcp_tool must carry its arguments as an object for an allow rule to apply.
 func TestMCPAllowEligibility_AntigravityArgumentsShape(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	filter := fastpath.NewDefaultFilter()
 	for name, args := range map[string]map[string]interface{}{
@@ -141,6 +143,7 @@ func TestMCPAllowEligibility_AntigravityArgumentsShape(t *testing.T) {
 // The verified envelope's server and tool names identify the call; like Claude Code and
 // Codex names they are not matched against protected file names.
 func TestMCPAllowEligibility_AntigravityEnvelopeNames(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	filter := fastpath.NewDefaultFilter()
 	for _, names := range [][2]string{{"git", "config"}, {"settings", "hooks"}, {"credentials", "read"}} {

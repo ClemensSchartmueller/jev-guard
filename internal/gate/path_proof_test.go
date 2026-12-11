@@ -70,6 +70,7 @@ func TestGatePathProofResolvedSensitivePaths(t *testing.T) {
 // Absolute paths retain the conservative lexical exclusion for the .claude
 // container; only relative ordinary worktree paths receive proof.
 func TestPathProofClaudeWorktree(t *testing.T) {
+	t.Parallel()
 	wt := filepath.Join(t.TempDir(), ".claude", "worktrees", "feature")
 	if err := os.MkdirAll(filepath.Join(wt, ".claude"), 0700); err != nil {
 		t.Fatal(err)

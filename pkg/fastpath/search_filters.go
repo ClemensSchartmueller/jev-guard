@@ -204,7 +204,7 @@ func containsSegment(p, segment string) bool {
 // a boundary reason for a filter that leaves the searched directory, and broad=true for one that
 // could still match a sensitive file name or cannot be read, which must not get a local ALLOW.
 // A non-nil error wraps boundary.ErrResolutionLimit.
-func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason string, broad bool, err error) {
+func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall, e *Evaluation) (reason string, broad bool, err error) {
 	filters := searchFilters(call)
 	if !hasNameFilter(filters) && searchesDirectoryContents(call) {
 		// Without a file filter a content search reads every file under the directory.
@@ -225,7 +225,7 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason st
 			groupBroad[filter.group] = true
 			continue
 		}
-		reason, expandedOK, err := f.checkFilterBoundary(call, filter)
+		reason, expandedOK, err := f.checkFilterBoundary(call, filter, e)
 		if reason != "" || err != nil {
 			return reason, false, err
 		}
@@ -251,7 +251,7 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason st
 // absolute, starts with "~", or has a ".." segment. A relative filter is read below the tool's
 // directory argument, which the boundary check already covers. expandedOK is false when brace
 // expansion exceeds maxPatternExpansions and the filter cannot be fully verified.
-func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter) (reason string, expandedOK bool, err error) {
+func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter, e *Evaluation) (reason string, expandedOK bool, err error) {
 	expansions, ok := expandBraces(filter.value, maxPatternExpansions)
 	candidates := []string{filter.value}
 	if ok {
@@ -262,7 +262,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 		}
 	}
 	for _, value := range candidates {
-		reason, err := f.checkSingleFilterBoundary(call, filter.key, value)
+		reason, err := f.checkSingleFilterBoundary(call, filter.key, value, e)
 		if reason != "" || err != nil {
 			return reason, ok, err
 		}
@@ -270,7 +270,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 	return "", ok, nil
 }
 
-func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string) (string, error) {
+func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string, e *Evaluation) (string, error) {
 	outside := fmt.Sprintf("Search filter %s escapes workspace boundaries: %s", key, value)
 	if strings.HasPrefix(value, "~") {
 		return outside, nil
@@ -288,7 +288,7 @@ func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key
 	if !strings.HasPrefix(slashed, "/") && !(runtime.GOOS == "windows" && isAbsoluteSlashPath(slashed)) {
 		return "", nil
 	}
-	checker := f.resolveBoundaryChecker(call)
+	checker := f.resolveBoundaryChecker(call, e)
 	if checker == nil {
 		return fmt.Sprintf("Workspace boundaries cannot be resolved for search filter %s: %s", key, value), nil
 	}

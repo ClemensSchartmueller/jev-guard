@@ -32,6 +32,7 @@ func doctorConfig(t *testing.T) *config.Config {
 }
 
 func TestDoctorNoAPIKeyWarns(t *testing.T) {
+	t.Parallel()
 	out, code := doctorRun(t, &Runner{}, doctorConfig(t), t.TempDir(), t.TempDir(), true)
 	if !strings.Contains(out, "[WARN] API key: not configured") {
 		t.Fatalf("expected API key warning, got:\n%s", out)
@@ -42,6 +43,7 @@ func TestDoctorNoAPIKeyWarns(t *testing.T) {
 }
 
 func TestDoctorMasksAPIKey(t *testing.T) {
+	t.Parallel()
 	cfg := doctorConfig(t)
 	cfg.APIKey = "sk-supersecret"
 	cfg.Sources["api_key"] = "TYPESAFE_API_KEY environment variable"
@@ -52,6 +54,7 @@ func TestDoctorMasksAPIKey(t *testing.T) {
 }
 
 func TestDoctorDetectsHooks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := t.TempDir()
 	exe := filepath.Join(dir, "jev-guard")
@@ -79,6 +82,7 @@ func TestDoctorDetectsHooks(t *testing.T) {
 }
 
 func TestDoctorOfflineSkipsNetwork(t *testing.T) {
+	t.Parallel()
 	hit := false
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
 	defer srv.Close()
@@ -91,6 +95,7 @@ func TestDoctorOfflineSkipsNetwork(t *testing.T) {
 }
 
 func TestDoctorNetworkReachable(t *testing.T) {
+	t.Parallel()
 	var auth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		auth = req.Header.Get("Authorization")
@@ -110,6 +115,7 @@ func TestDoctorNetworkReachable(t *testing.T) {
 }
 
 func TestDoctorNetworkUnreachableFails(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	url := srv.URL
 	srv.Close()
@@ -167,6 +173,7 @@ func fakeGuardExe(t *testing.T) string {
 }
 
 func TestDoctorIgnoresUnrelatedHook(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	writeClaudeSettings(t, cwd, "prettier-check")
 	out, _ := doctorRun(t, &Runner{}, doctorConfig(t), cwd, t.TempDir(), true)
@@ -184,6 +191,7 @@ func TestDoctorIgnoresUnrelatedHook(t *testing.T) {
 }
 
 func TestDoctorDetectsUserScopeHooks(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	exe := fakeGuardExe(t)
 	writeClaudeHooks(t, home, execHook(exe))
@@ -204,6 +212,7 @@ func doctorConfigWithFile(t *testing.T, diagnostics ...string) *config.Config {
 }
 
 func TestDoctorProjectConfigDiagnosticWarns(t *testing.T) {
+	t.Parallel()
 	cfg := doctorConfigWithFile(t, "project config at /repo/.jevguard.json is not trusted; built-in defaults and any valid user settings remain active")
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	if code != 0 || strings.Contains(out, "[FAIL] User config") || !strings.Contains(out, "[OK]   User config:") ||
@@ -213,6 +222,7 @@ func TestDoctorProjectConfigDiagnosticWarns(t *testing.T) {
 }
 
 func TestDoctorUserConfigDiagnosticFails(t *testing.T) {
+	t.Parallel()
 	cfg := doctorConfigWithFile(t, "user config mode ignored: expected enforcing or audit")
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	if code != 1 || !strings.Contains(out, "[FAIL] User config:") {
@@ -221,6 +231,7 @@ func TestDoctorUserConfigDiagnosticFails(t *testing.T) {
 }
 
 func TestDoctorAuditLogMissingDirIsOK(t *testing.T) {
+	t.Parallel()
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = filepath.Join(t.TempDir(), "logs", "jev", "audit.jsonl")
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
@@ -230,6 +241,7 @@ func TestDoctorAuditLogMissingDirIsOK(t *testing.T) {
 }
 
 func TestDoctorAuditLogNotDirFails(t *testing.T) {
+	t.Parallel()
 	f := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(f, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -243,6 +255,7 @@ func TestDoctorAuditLogNotDirFails(t *testing.T) {
 }
 
 func TestHookExecutable(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, want string }{
 		{`'/tmp/it'"'"'s/jev-guard'`, `/tmp/it's/jev-guard`},
 		{`'/usr/local/bin/jev-guard' ingest`, `/usr/local/bin/jev-guard`},
@@ -259,6 +272,7 @@ func TestHookExecutable(t *testing.T) {
 }
 
 func TestHookExecutableExpandsHome(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, home, want string }{
 		{`"$HOME/.jevguard/bin/jev-guard"`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
 		{`$HOME/.jevguard/bin/jev-guard ingest`, "/home/u", `/home/u/.jevguard/bin/jev-guard`},
@@ -311,6 +325,7 @@ func TestDoctorResolvesHomeRelativeHook(t *testing.T) {
 }
 
 func TestDoctorRejectsNonExecutableAbsoluteHook(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not use Unix execute permissions")
 	}
@@ -327,6 +342,7 @@ func TestDoctorRejectsNonExecutableAbsoluteHook(t *testing.T) {
 }
 
 func TestDoctorAntigravityEnabledState(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
 			cwd := t.TempDir()
@@ -352,6 +368,7 @@ func TestDoctorAntigravityEnabledState(t *testing.T) {
 }
 
 func TestDoctorAuditTargetDirectoryFails(t *testing.T) {
+	t.Parallel()
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = t.TempDir()
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
@@ -361,6 +378,7 @@ func TestDoctorAuditTargetDirectoryFails(t *testing.T) {
 }
 
 func TestDoctorAuditTargetReadOnlyFails(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	if err := os.WriteFile(path, []byte("existing audit data\n"), 0400); err != nil {
 		t.Fatal(err)
@@ -379,6 +397,7 @@ func TestDoctorAuditTargetReadOnlyFails(t *testing.T) {
 }
 
 func TestDoctorAuditTargetPreservesContents(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	want := "existing audit data\n"
 	if err := os.WriteFile(path, []byte(want), 0600); err != nil {
@@ -399,6 +418,7 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 // doctor opens the audit log with the gate's no-follow opener, so a symlinked
 // log fails and its target is left alone.
 func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
 	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {
@@ -422,6 +442,7 @@ func TestDoctorAuditTargetSymlinkFails(t *testing.T) {
 // doctor clamps an existing audit log to 0600 as the gate does, and leaves
 // the directory's permissions alone.
 func TestDoctorAuditTargetClampsPermissions(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -492,6 +513,7 @@ func TestDoctorDoesNotFlagCanonicalTrustRecord(t *testing.T) {
 }
 
 func TestShellQuoteArgKeepsSuggestedPathOneArgument(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ arg, goos, want string }{
 		{"/home/u/repo/.jevguard.json", "linux", "/home/u/repo/.jevguard.json"},
 		{`C:\Users\RUNNER~1\repo\.jevguard.json`, "windows", `C:\Users\RUNNER~1\repo\.jevguard.json`},
@@ -508,6 +530,7 @@ func TestShellQuoteArgKeepsSuggestedPathOneArgument(t *testing.T) {
 // The doctor probe must not honour proxy settings from the environment, or it
 // would report a network path that real evaluations never use.
 func TestDoctorDefaultClientIgnoresEnvironmentProxy(t *testing.T) {
+	t.Parallel()
 	transport, ok := defaultDoctorClient().Transport.(*http.Transport)
 	if !ok || transport == nil {
 		t.Fatalf("expected *http.Transport, got %T", defaultDoctorClient().Transport)

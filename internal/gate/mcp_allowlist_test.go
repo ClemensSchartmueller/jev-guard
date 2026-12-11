@@ -133,6 +133,7 @@ func TestMCPAllowEligibility_Allowlist(t *testing.T) {
 // The verified Antigravity envelope fields name the server and the tool, not local files: a
 // workspace entry spelled like either does not make the call ineligible.
 func TestMCPAllowEligibility_AntigravityEnvelope(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	for _, name := range []string{"probe", "lookup", "Arguments"} {
 		if err := os.Mkdir(filepath.Join(g.workspace, name), 0o700); err != nil {

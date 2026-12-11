@@ -18,6 +18,7 @@ import (
 )
 
 func TestReadStandardInputAtLimit(t *testing.T) {
+	t.Parallel()
 	data, err := readStandardInput(strings.NewReader(strings.Repeat(" ", maxHookInput)))
 	if err != nil || len(data) != maxHookInput {
 		t.Fatalf("read %d bytes, err = %v", len(data), err)
@@ -25,6 +26,7 @@ func TestReadStandardInputAtLimit(t *testing.T) {
 }
 
 func TestRunGateHoldsOnFailures(t *testing.T) {
+	t.Parallel()
 	const antigravityInput = `{"toolCall":{"name":"view_file","args":{}}}`
 	const claudeInput = `{"tool_name":"Read","tool_input":{}}`
 	const codexInput = `{"tool_name":"Read","turn_id":"t1","tool_input":{}}`
@@ -101,6 +103,7 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			initialize := tc.initialize
 			if tc.deadline != 0 {
@@ -119,7 +122,7 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
-			code := runGate(ctx, tc.protocol, initialize, hookStreams{strings.NewReader(tc.input), &stdout, &stderr})
+			code := runGate(ctx, tc.protocol, gateRunOptions{initialize: initialize}, hookStreams{strings.NewReader(tc.input), &stdout, &stderr})
 			if tc.protocol == harness.HarnessAntigravity {
 				var verdict struct {
 					Decision, Reason string
@@ -142,10 +145,11 @@ func TestRunGateHoldsOnFailures(t *testing.T) {
 }
 
 func TestRunGateRecoversPanicDuringReplyDelivery(t *testing.T) {
+	t.Parallel()
 	for _, protocol := range []harness.HarnessType{harness.HarnessAntigravity, harness.HarnessCodex, harness.HarnessUnknown} {
 		var output bytes.Buffer
 		sink := &panicOnceWriter{Writer: &output}
-		code := runGate(context.Background(), protocol, func() error { return nil }, hookStreams{
+		code := runGate(context.Background(), protocol, gateRunOptions{initialize: func() error { return nil }}, hookStreams{
 			input: strings.NewReader("{"), output: sink, stderr: sink,
 		})
 		want := 2
@@ -181,20 +185,24 @@ func requireCodexDeny(t *testing.T, code int, stdout []byte, want string) {
 // Under --codex-hook a Claude-style payload without a usable turn_id is still
 // answered in the Codex protocol, so a block exits 0 with a JSON deny.
 func TestRunGateCodexHookTreatsPayloadsWithoutTurnIDAsCodex(t *testing.T) {
+	t.Parallel()
 	for name, turn := range map[string]string{"missing": "", "unusable": `,"turn_id":{"x":1}`, "empty": `,"turn_id":""`} {
 		t.Run(name, func(t *testing.T) {
-			testprofile.UseStateDir(t, t.TempDir())
+			t.Parallel()
 			profile := t.TempDir()
-			origLoad := gateLoadConfig
-			gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
+			loadConfig := func(call *harness.NormalizedToolCall) *config.Config {
 				return config.LoadConfigForCallWithPaths(call, filepath.Join(profile, ".jevguard.json"), filepath.Join(profile, "trusted-project-configs.json"))
 			}
-			defer func() { gateLoadConfig = origLoad }()
 			ws := t.TempDir()
-			input := `{"session_id":"cx","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":` +
+			input := `{"session_id":"cx-` + name + `","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":` +
 				jsonString(filepath.Join(ws, ".env")) + `},"cwd":` + jsonString(ws) + turn + `}`
 			var stdout, stderr bytes.Buffer
-			code := runGate(context.Background(), harness.HarnessCodex, func() error { return nil }, hookStreams{strings.NewReader(input), &stdout, &stderr})
+			opts := gateRunOptions{
+				initialize: func() error { return nil },
+				loadConfig: loadConfig,
+				workDir:    ws,
+			}
+			code := runGate(context.Background(), harness.HarnessCodex, opts, hookStreams{strings.NewReader(input), &stdout, &stderr})
 			requireCodexDeny(t, code, stdout.Bytes(), ".env")
 		})
 	}
@@ -206,18 +214,20 @@ func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	chdirForTest(t, processDir)
 
 	const auditLog = "audit.jsonl"
-	origLoad := gateLoadConfig
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
+	loadConfig := func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.AuditLogPath = auditLog
 		return cfg
 	}
-	t.Cleanup(func() { gateLoadConfig = origLoad })
 
 	input := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"cwd":` +
 		jsonString(outside) + `}`
 	var stdout, stderr bytes.Buffer
-	code := runGate(context.Background(), harness.HarnessCodex, func() error { return nil }, hookStreams{strings.NewReader(input), &stdout, &stderr})
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: loadConfig,
+	}
+	code := runGate(context.Background(), harness.HarnessCodex, opts, hookStreams{strings.NewReader(input), &stdout, &stderr})
 	requireCodexDeny(t, code, stdout.Bytes(), "Working directory escapes workspace boundaries")
 
 	logged, err := os.ReadFile(filepath.Join(processDir, auditLog))

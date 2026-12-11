@@ -9,6 +9,7 @@ import (
 )
 
 func TestHookRoundSevenCommentsAndScopes(t *testing.T) {
+	t.Parallel()
 	commands := []string{
 		"# Let's reset the hooks\nrm .claude/settings.json",
 		"# Let's reset the hooks\necho '{}' > .claude/settings.json",
@@ -36,6 +37,7 @@ func TestHookRoundSevenCommentsAndScopes(t *testing.T) {
 }
 
 func TestHookRoundSevenDirectorySaturation(t *testing.T) {
+	t.Parallel()
 	commands := []string{
 		"cd a && make; cd b && make; cd c && make; cd d && make; cd e && make; cd f && make; cd g && make",
 		"cd web && npm install && npm run build; cd ..; cd api && go build; cd ..; cd cli && cargo build; cd ..; cd sdk && npm test; cd ..; cd e2e && npm test; cd ..",
@@ -69,6 +71,7 @@ func TestHookRoundSevenAlternativesExhaustWorkBudget(t *testing.T) {
 }
 
 func TestHookRoundSevenCommentBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, prefix := range []string{"echo a#b", "echo ${#x}", "echo $#", "echo https://example.com/a#b", "echo $(true)#"} {
 		assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "Bash", Command: prefix + "; rm .claude/settings.json", Cwd: t.TempDir()})
 	}
@@ -89,6 +92,7 @@ func TestHookRoundSevenCommentBoundaries(t *testing.T) {
 // comment, so it must not hide a later write. A $PWD-relative target stays
 // relative when the shell's directory is unknown.
 func TestHookRoundSevenMaskingEdges(t *testing.T) {
+	t.Parallel()
 	saturate := "cd .claude; cd a; cd b; cd c; cd d; cd e; cd f; cd g; "
 	commands := []string{
 		"echo `echo #x`; rm .claude/settings.json",

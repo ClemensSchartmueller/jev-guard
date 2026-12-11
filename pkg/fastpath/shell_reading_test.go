@@ -10,6 +10,7 @@ import (
 // native program as its own argument, so every element must pass as an option or a
 // contained operand.
 func TestTrustedCommandsCheckEveryPowerShellArrayElement(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	requireTrustedCommands(t, ws, nil, []string{
@@ -25,6 +26,7 @@ func TestTrustedCommandsCheckEveryPowerShellArrayElement(t *testing.T) {
 // PowerShell separates words at vertical tab and form feed too; other shells do not. Control
 // characters other than tab never fast-path.
 func TestTrustedCommandsDeferControlCharacters(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	deferred := []string{
@@ -38,6 +40,7 @@ func TestTrustedCommandsDeferControlCharacters(t *testing.T) {
 // A BSD or POSIXLY_CORRECT getopt stops at the first operand and reads every later word as a
 // file name, so words after an operand must also be contained.
 func TestFileReadersContainWordsAfterTheFirstOperand(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	for _, name := range []string{"5", "+5", "-n", "-l", "-L", "-i", "-20", "-p"} {
 		linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, name))
@@ -52,6 +55,7 @@ func TestFileReadersContainWordsAfterTheFirstOperand(t *testing.T) {
 
 // D:name is relative to the current directory of drive D, not to the working directory.
 func TestFileReadersDeferDriveRelativePaths(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, nil, []string{
 		"cat D:secret.txt", "cat D:outside/notes.txt", "head -n 5 c:notes.txt", "cat C:", "git diff D:notes.txt",
@@ -61,6 +65,7 @@ func TestFileReadersDeferDriveRelativePaths(t *testing.T) {
 
 // PowerShell takes an en dash, em dash or horizontal bar as a parameter prefix.
 func TestTrustedCommandsDeferUnicodeDashOptions(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, nil, []string{
 		"cat –Wait notes.txt", "cat —Wait notes.txt", "cat ―Wait notes.txt",
@@ -70,6 +75,7 @@ func TestTrustedCommandsDeferUnicodeDashOptions(t *testing.T) {
 
 // An unquoted # starts a comment in POSIX shells and PowerShell, dropping the words after it.
 func TestTrustedCommandsDeferComments(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, nil, []string{
 		"cat # notes.txt", "head -n 5 # notes.txt", "tail -n 5 # notes.txt", "wc -l # notes.txt",
@@ -80,6 +86,7 @@ func TestTrustedCommandsDeferComments(t *testing.T) {
 // PowerShell-only quoting (typographic quotes, doubled single quotes) keeps a comma inside
 // one argument, so the whole word must be contained as well as each comma-separated piece.
 func TestPowerShellQuotedCommaWordsStayContained(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "a,b"))
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "a'b,c"))
@@ -92,6 +99,7 @@ func TestPowerShellQuotedCommaWordsStayContained(t *testing.T) {
 
 // git reads every word after the first "--" as a path, a later "--" included.
 func TestRepeatedSeparatorIsAnOperand(t *testing.T) {
+	t.Parallel()
 	plain, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, plain, []string{"git diff -- notes.txt", "git log -- src", "git show -- notes.txt"}, nil)
 	ws, outside := inspectionWorkspace(t)
@@ -103,6 +111,7 @@ func TestRepeatedSeparatorIsAnOperand(t *testing.T) {
 
 // With a directory named "--" holding a file, a second "--" adds a path git can compare.
 func TestGitDiffCountsARepeatedSeparatorAsAPath(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	if err := os.MkdirAll(filepath.Join(ws, "--"), 0o700); err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestEnsureUserConfigCreatesDefaultsAndPreservesExistingFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".jevguard", ".jevguard.json")
 	if err := ensureUserConfigAt(path); err != nil {
 		t.Fatal(err)
@@ -47,6 +48,7 @@ func TestEnsureUserConfigCreatesDefaultsAndPreservesExistingFile(t *testing.T) {
 }
 
 func TestEnsureUserConfigConcurrentFirstLaunch(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".jevguard", ".jevguard.json")
 	var wg sync.WaitGroup
 	errors := make(chan error, 8)
@@ -70,6 +72,7 @@ func TestEnsureUserConfigConcurrentFirstLaunch(t *testing.T) {
 }
 
 func TestEnsureUserConfigRejectsInvalidAndNonregularExistingPaths(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"invalid JSON", "invalid field type", "directory", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()

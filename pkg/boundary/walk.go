@@ -100,7 +100,7 @@ func (n *prefixNode) child(component, resolved string, dir bool) *prefixNode {
 	return c
 }
 
-func newEvaluation() *evaluation {
+func newEvaluationLocked() *evaluation {
 	return &evaluation{
 		remaining:     workBudget,
 		normRemaining: workBudget,
@@ -109,30 +109,33 @@ func newEvaluation() *evaluation {
 	}
 }
 
+func newEvaluation() *evaluation {
+	evalMu.Lock()
+	defer evalMu.Unlock()
+	return newEvaluationLocked()
+}
+
 var (
 	evalMu      sync.Mutex
 	active      *evaluation
 	activeHolds int
 )
 
-// BeginEvaluation starts a shared resolution scope: until the returned function is called,
-// every path resolved by this package (CanonicalizePath, Resolver, EvalSymlinks) draws on one
-// work budget of WorkBudget and reuses the prefixes already resolved. Call it once per
-// tool call evaluated, so the checks that resolve the call's paths (anti-tampering, sensitive
-// files, boundary, trusted-command arguments, taint) cannot each spend a full budget. A call
-// made while a scope is active joins it; the scope ends when the last holder calls its end
-// function (each end function takes effect once). Outside any scope, each resolution gets a
-// budget of its own.
+// BeginEvaluation starts a shared process-wide resolution scope: until the returned
+// function is called, every path resolved without an explicit Scope (CanonicalizePath,
+// Resolver, EvalSymlinks, ChargeWork) draws on one work budget of WorkBudget and reuses
+// the prefixes already resolved. A call made while a scope is active joins it; the scope
+// ends when the last holder calls its end function (each end function takes effect once).
+// Outside any scope, each resolution gets a budget of its own.
 //
-// The scope is process-wide. The CLI evaluates one tool call per process, so there is only
-// ever one evaluation. Evaluations overlapping in one process would join one scope: they
-// share one budget and one prefix cache until the last of them ends, which can only make
-// them ask more, never give one of them a fresh budget.
+// Callers that evaluate tool calls concurrently (such as parallel tests or in-process
+// callers) should attach an explicit NewScope() to PathLookups instead of sharing this
+// process-wide scope.
 func BeginEvaluation() (end func()) {
 	evalMu.Lock()
 	defer evalMu.Unlock()
 	if active == nil {
-		active = newEvaluation()
+		active = newEvaluationLocked()
 	}
 	activeHolds++
 	var once sync.Once
@@ -148,13 +151,61 @@ func BeginEvaluation() (end func()) {
 	}
 }
 
+// HasActiveEvaluation reports whether a process-wide BeginEvaluation scope is currently active.
+func HasActiveEvaluation() bool {
+	evalMu.Lock()
+	defer evalMu.Unlock()
+	return active != nil
+}
+
+// Scope holds a per-evaluation path resolution work budget and prefix cache.
+// Attach one created by NewScope to PathLookups so concurrent evaluations do not
+// share a budget or contend on the process-wide mutex. A nil Scope falls back to
+// the process-wide evaluation scope (BeginEvaluation).
+type Scope struct {
+	mu   sync.Mutex
+	eval *evaluation
+}
+
+// NewScope returns a fresh resolution scope with its own work budget and prefix cache.
+func NewScope() *Scope {
+	return &Scope{eval: newEvaluation()}
+}
+
+func (s *Scope) withEvaluation(fn func(e *evaluation) (string, error)) (string, error) {
+	if s == nil {
+		return withEvaluation(fn)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.eval == nil {
+		s.eval = newEvaluation()
+	}
+	return fn(s.eval)
+}
+
+func (s *Scope) evalSymlinks(path string) (string, error) {
+	abs, err := absInput(path)
+	if err != nil {
+		return "", err
+	}
+	return s.withEvaluation(func(e *evaluation) (string, error) {
+		return e.resolve(abs, true)
+	})
+}
+
+func (s *Scope) chargeWork(n int) error {
+	_, err := s.withEvaluation(func(e *evaluation) (string, error) { return "", charge(&e.remaining, n) })
+	return err
+}
+
 // withEvaluation runs fn with the active evaluation, or a fresh one outside any scope.
 func withEvaluation(fn func(e *evaluation) (string, error)) (string, error) {
 	evalMu.Lock()
 	defer evalMu.Unlock()
 	e := active
 	if e == nil {
-		e = newEvaluation()
+		e = newEvaluationLocked()
 	}
 	return fn(e)
 }

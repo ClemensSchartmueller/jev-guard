@@ -26,6 +26,7 @@ func antigravityCall(ws, tool string, args map[string]interface{}) map[string]in
 }
 
 func TestAntigravityCLIHookConfigAsk(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	hookPath := filepath.Join(ws, ".agents", "hooks.json")
 
@@ -60,6 +61,7 @@ func TestAntigravityCLIHookConfigAsk(t *testing.T) {
 }
 
 func TestAntigravityCLIAntiTamperingDeny(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	projectConfig := filepath.Join(ws, ".jevguard.json")
 	homeConfig := filepath.Join(session.GetJevguardDir(), ".jevguard.json")
@@ -104,6 +106,7 @@ func TestAntigravityCLIAntiTamperingDeny(t *testing.T) {
 }
 
 func TestAntigravityCLIWriteTaintEscalation(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	sensitiveTarget := filepath.Join(ws, ".github", "workflows", "ci.yml")
 	taint := &session.TaintSource{ToolName: "WebFetch", At: time.Now()}
@@ -138,6 +141,7 @@ func TestAntigravityCLIWriteTaintEscalation(t *testing.T) {
 }
 
 func TestAntigravityCLIReadFileMatchesViewFile(t *testing.T) {
+	t.Parallel()
 	ws, _, plainOutside := literalTargetTree(t)
 	plainInside := filepath.Join(ws, "readme.md")
 	envFile := filepath.Join(ws, ".env")
@@ -176,6 +180,7 @@ func TestAntigravityCLIReadFileMatchesViewFile(t *testing.T) {
 }
 
 func TestAntigravityCLISingleTargetVerification(t *testing.T) {
+	t.Parallel()
 	ws, _, plainOutside := literalTargetTree(t)
 	plainInside := filepath.Join(ws, "readme.md")
 	sensitiveInside := filepath.Join(ws, ".github", "workflows", "ci.yml")

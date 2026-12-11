@@ -56,6 +56,7 @@ func matchesStartupOutput(got, want string) bool {
 }
 
 func TestHookCommandsNeverBlockOnOtherStartupErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		code int

@@ -30,6 +30,7 @@ func (g *mcpGate) runFresh(t *testing.T, expected harness.HarnessType, payload m
 // An allow rule for a trusted server allows an eligible call without the judge, in each
 // harness's wire shape.
 func TestMCPPolicyGate_AllowRuleAllowsEligibleCallWithoutJudge(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers": {"Probe": {"tools": {"LOOKUP": "allow"}}}}`
 	for _, hc := range g.harnessCases() {
@@ -54,6 +55,7 @@ func TestMCPPolicyGate_AllowRuleAllowsEligibleCallWithoutJudge(t *testing.T) {
 }
 
 func TestMCPPolicyGate_ClaudeAllowRequiresUserProvenance(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers":{"probe":{"tools":{"lookup":"allow"}}}}`
 	for _, tc := range []struct {
@@ -94,6 +96,7 @@ func TestMCPPolicyGate_ClaudeAllowRequiresUserProvenance(t *testing.T) {
 }
 
 func TestMCPPolicyGate_AllowsRequireExactServerProvenanceWhenPresent(t *testing.T) {
+	t.Parallel()
 	const userServer = `{"name":"probe","source":"user"}`
 	const projectServer = `{"name":"probe","source":"project"}`
 	const exactField = `"mcp_server":`
@@ -150,6 +153,7 @@ func TestMCPPolicyGate_AllowsRequireExactServerProvenanceWhenPresent(t *testing.
 }
 
 func TestMCPPolicyGate_RepeatedProvenanceKeepsDenyForAnAgreedServerName(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers":{"probe":{"default":"deny"}}}`
 	const server = `"mcp_server":{"name":"probe","source":"user"}`
@@ -173,6 +177,7 @@ func TestMCPPolicyGate_RepeatedProvenanceKeepsDenyForAnAgreedServerName(t *testi
 }
 
 func TestMCPPolicyGate_AntigravityResourceSelectorsOnlyMatchResources(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers":{"probe":{"tools":{"list_resources":"allow","read_resource":"allow","lookup":"allow"}}}}`
 	for _, tc := range []struct {
@@ -198,6 +203,7 @@ func TestMCPPolicyGate_AntigravityResourceSelectorsOnlyMatchResources(t *testing
 }
 
 func TestMCPPolicyGate_ClaudeAndCodexAllowRequireAnArgumentObject(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers":{"probe":{"default":"allow"}}}`
 	for _, hc := range g.harnessCases()[:2] {
@@ -266,6 +272,7 @@ func TestMCPPolicyGate_CodexChecksProjectConfigBeforeSkippingJudge(t *testing.T)
 				}
 			}
 			chdirForTest(t, sessionDir)
+			g.workDir = ""
 			if tc.layer != "" {
 				layers := map[string]string{"parent": parent, "repo": repo, "session": sessionDir, "sub": sub, "cwd": cwd}
 				path := filepath.Join(layers[tc.layer], ".codex", "config.toml")
@@ -302,6 +309,7 @@ func TestMCPPolicyGate_CodexChecksProjectConfigBeforeSkippingJudge(t *testing.T)
 }
 
 func TestMCPPolicyGate_AntigravityChecksWorkspaceConfigBeforeSkippingJudge(t *testing.T) {
+	t.Parallel()
 	const present = "workspace .agents/mcp_config.json exists"
 	const unreadable = "could not read workspace .agents/mcp_config.json"
 	for _, tc := range []struct {
@@ -377,6 +385,7 @@ func TestMCPPolicyGate_AntigravityChecksWorkspaceConfigBeforeSkippingJudge(t *te
 }
 
 func TestMCPPolicyGate_MixedWorkspaceSpellings(t *testing.T) {
+	t.Parallel()
 	for _, client := range []harness.HarnessType{harness.HarnessCodex, harness.HarnessAntigravity} {
 		t.Run(string(client), func(t *testing.T) {
 			g := newMCPGate(t)
@@ -435,6 +444,7 @@ func TestMCPPolicyGate_MixedWorkspaceSpellings(t *testing.T) {
 }
 
 func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		policy, source string
 		decision       harness.Decision
@@ -462,6 +472,7 @@ func TestMCPPolicyGate_DenyAndAskRulesDecideWithoutJudge(t *testing.T) {
 }
 
 func TestMCPPolicyGate_ResourceRulesCanTightenSameNamedCallableTools(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers":{"probe":{"default":"allow","tools":{"read_resource":"deny","List_Resources":"ask"}}}}`
 	for _, tc := range []struct {
@@ -488,6 +499,7 @@ func TestMCPPolicyGate_ResourceRulesCanTightenSameNamedCallableTools(t *testing.
 // An allow rule does not skip the judge for a call that is not eligible; the audit entry
 // records the rule and the reason.
 func TestMCPPolicyGate_IneligibleAllowGoesToJudge(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers": {"probe": {"default": "allow"}}}`
 	for _, hc := range g.harnessCases() {
@@ -513,6 +525,7 @@ func TestMCPPolicyGate_IneligibleAllowGoesToJudge(t *testing.T) {
 // A call whose identity is not verified never matches a server allow rule: it goes to the
 // judge, or a raw tool rule decides it.
 func TestMCPPolicyGate_UnverifiedIdentityNeverAllowedByRule(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers": {"probe": {"default": "allow"}, "a": {"default": "allow"}}, "raw_tools": {"mcp_probe_lookup": "deny"}}`
 	unverified := []struct {
@@ -550,6 +563,7 @@ func TestMCPPolicyGate_UnverifiedIdentityNeverAllowedByRule(t *testing.T) {
 
 // The deterministic floors run before an allow rule; a deny rule outranks a floor's ask.
 func TestMCPPolicyGate_FloorsRunBeforeAllowRules(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mcpPolicy = `{"servers": {"probe": {"default": "allow", "tools": {"remove": "deny"}}}}`
 	outside := t.TempDir()
@@ -596,6 +610,7 @@ func TestMCPPolicyGate_FloorsRunBeforeAllowRules(t *testing.T) {
 // Every MCP call is egress: in enforce mode a tainted session asks even when an allow rule
 // matches an eligible call.
 func TestMCPPolicyGate_TaintEscalatesAllowRule(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
 	g.mcpPolicy = `{"servers": {"probe": {"tools": {"lookup": "allow"}}}}`
@@ -623,6 +638,7 @@ func TestMCPPolicyGate_TaintEscalatesAllowRule(t *testing.T) {
 
 // Audit mode records what a deny rule would do without blocking.
 func TestMCPPolicyGate_AuditModeRecordsDenyRule(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	g.mode = "audit"
 	g.mcpPolicy = `{"servers": {"probe": {"default": "deny"}}}`

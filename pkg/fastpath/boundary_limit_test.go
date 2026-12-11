@@ -13,6 +13,7 @@ import (
 	"jev-guard/internal/testpaths"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/session"
 )
 
 // pathologicalWord is the issue #72 input: a 64 KiB relative path of missing components.
@@ -39,6 +40,7 @@ func assertBoundaryLimitAsk(t *testing.T, res *harness.EvaluationResult) {
 
 // A trusted command with an over-limit argument used to be resolved in ~14 s and then allowed.
 func TestFastPath_TrustedCommandOverLimitArgumentAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	filter := NewDefaultFilter()
 	for _, intent := range []string{"", "please echo this"} {
@@ -67,6 +69,7 @@ func TestFastPath_TrustedCommandOverLimitArgumentAsks(t *testing.T) {
 }
 
 func TestFastPath_TrustedCommandOverLimitFlagValueAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
 		ToolName: "Bash", Command: "ls --color=" + pathologicalWord, Cwd: ws, WorkspaceRoots: []string{ws},
@@ -75,6 +78,7 @@ func TestFastPath_TrustedCommandOverLimitFlagValueAsks(t *testing.T) {
 }
 
 func TestFastPath_OverLimitTargetAsks(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
 		ToolName:       "Read",
@@ -87,6 +91,7 @@ func TestFastPath_OverLimitTargetAsks(t *testing.T) {
 }
 
 func TestFastPath_OverLimitSensitiveCandidateFailsClosed(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	filter := NewDefaultFilter()
 	target := filepath.Join(ws, pathologicalWord)
@@ -111,6 +116,7 @@ func budgetForTrees(parent string, depth, n int) int64 {
 // 500 levels (fewer where the platform's path limit is lower) are enough: walking the prefix
 // once per word would cost about 30 MiB of lookups, far over the budget.
 func TestFastPath_ManyWordsUnderDeepExistingPrefix(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	dir, _ := testpaths.DeepDirs(t, ws, 500, 16)
 	rel, err := filepath.Rel(ws, dir)
@@ -171,6 +177,7 @@ func TestFastPath_ExhaustedResolutionBudgetAsks(t *testing.T) {
 // A read of ws/link/../f, link -> an outside directory, reads the f next to link's target. Its
 // cleaned spelling ws/f is inside the workspace; the resolved path is not.
 func TestFastPath_DotDotAfterSymlinkLeavesWorkspace(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Win32 removes .. lexically")
 	}
@@ -203,6 +210,7 @@ func TestFastPath_DotDotAfterSymlinkLeavesWorkspace(t *testing.T) {
 
 // An unresolvable declared root must not broaden into the cwd and ALLOW a sibling read.
 func TestFastPath_UnresolvableDeclaredRootNeverAllowsSibling(t *testing.T) {
+	t.Parallel()
 	ws := limitWorkspace(t)
 	if err := os.WriteFile(filepath.Join(ws, "file"), nil, 0600); err != nil {
 		t.Fatal(err)
@@ -215,5 +223,87 @@ func TestFastPath_UnresolvableDeclaredRootNeverAllowsSibling(t *testing.T) {
 	got := NewDefaultFilter().Evaluate(call)
 	if got != nil && got.Decision == harness.DecisionAllow {
 		t.Error("invalid root broadened into ALLOW")
+	}
+}
+
+// pathWalkCost returns the sum of ResolvePathLength over all component prefixes of p
+// from root to leaf, matching the work units charged by boundary path resolution.
+func pathWalkCost(p string) int64 {
+	clean := filepath.Clean(p)
+	vol := filepath.VolumeName(clean)
+	var total int64
+	for cur := clean; len(cur) > len(vol)+1; {
+		total += int64(boundary.ResolvePathLength(cur))
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return total
+}
+
+// Standalone package-level helpers join an enclosing boundary.BeginEvaluation scope
+// so callers that bracket multiple helpers with BeginEvaluation still hold them to
+// one shared path-resolution work budget.
+func TestStandaloneHelpersJoinActiveBeginEvaluation(t *testing.T) {
+	ws := limitWorkspace(t)
+	// Upper bound on resolving the jev-guard home directory (including any
+	// symlink/readlink hops on macOS or 8.3 short names on Windows).
+	jevDir := session.GetJevguardDir()
+	jevUpper := 2 * pathWalkCost(jevDir)
+	if resolved, err := filepath.EvalSymlinks(jevDir); err == nil && resolved != jevDir {
+		jevUpper += pathWalkCost(resolved)
+	}
+
+	// Choose a tree depth whose uncached tail under ws exceeds jevUpper so that
+	// CheckAntiTampering(pathA) fits in pathWalkCost(pathA)+jevUpper while leaving
+	// at most jevUpper for Filter.Evaluate(pathB), which must walk tailCostB.
+	depth := 32
+	for {
+		candB := filepath.Join(ws, "b", strings.Repeat("d"+string(filepath.Separator), depth)+"file")
+		if pathWalkCost(candB)-pathWalkCost(ws) > jevUpper {
+			break
+		}
+		depth += 16
+	}
+
+	dirA := testpaths.NestedDirs(t, filepath.Join(ws, "a"), depth)
+	dirB := testpaths.NestedDirs(t, filepath.Join(ws, "b"), depth)
+	pathA := filepath.Join(dirA, "file")
+	pathB := filepath.Join(dirB, "file")
+	if err := os.WriteFile(pathA, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathB, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lower the work budget so the first call (pathA + jev-guard home resolution)
+	// always fits, while the uncached tail of pathB exhausts the remaining budget.
+	budget := pathWalkCost(pathA) + jevUpper
+	defer boundary.SetWorkBudgetForTesting(budget)()
+
+	end := boundary.BeginEvaluation()
+	defer end()
+
+	// Spend most of the active evaluation budget via CheckAntiTampering on tree A.
+	if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: pathA, Cwd: ws}); res != nil {
+		t.Fatalf("CheckAntiTampering(pathA) = %+v, want nil", res)
+	}
+	// Filter.Evaluate on tree B joins the same enclosing scope and hits the budget limit.
+	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
+		ToolName:       "Read",
+		TargetPath:     pathB,
+		RawArgs:        map[string]interface{}{"file_path": pathB},
+		Cwd:            ws,
+		WorkspaceRoots: []string{ws},
+	})
+	if res == nil || res.Decision != harness.DecisionAsk || res.Source != sourceBoundaryLimit {
+		t.Fatalf("Filter.Evaluate(pathB) inside BeginEvaluation = %+v, want ASK %s", res, sourceBoundaryLimit)
+	}
+	// Filter.SensitiveReason also joins the exhausted scope and reports the limit.
+	if reason := NewDefaultFilter().SensitiveReason(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: pathB, Cwd: ws}); !strings.Contains(reason, "work budget") {
+		t.Fatalf("Filter.SensitiveReason(pathB) inside BeginEvaluation = %q, want work budget limit", reason)
 	}
 }

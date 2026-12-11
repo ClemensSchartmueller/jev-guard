@@ -8,6 +8,7 @@ import (
 )
 
 func TestRunGate_TrustedShellCharacterSet(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	for _, command := range []string{"echo plain text", "echo plain\ttext"} {
 		g.requireLocalAllow("characters", command)
@@ -28,6 +29,7 @@ func TestRunGate_TrustedShellCharacterSet(t *testing.T) {
 }
 
 func TestRunGate_GitDiffCountsPathsPerReading(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	separator, option, dir := "--", "--stat", "docs"
 	for _, name := range []string{option, dir, "onetwo", "one'two"} {
@@ -48,6 +50,7 @@ func TestRunGate_GitDiffCountsPathsPerReading(t *testing.T) {
 }
 
 func TestRunGate_MiseLocalConfigurationDefersVersions(t *testing.T) {
+	t.Parallel()
 	g := newInspectionGate(t)
 	ancestor := g.ws
 	g.ws = filepath.Join(ancestor, "nested")

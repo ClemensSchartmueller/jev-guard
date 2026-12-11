@@ -216,6 +216,7 @@ func TestConfigUntrustNamesRecordForAnotherSpellingOfThePath(t *testing.T) {
 }
 
 func TestConfigTrustExplainsExactSpellingFallback(t *testing.T) {
+	t.Parallel()
 	info := &config.ProjectConfigInfo{ProjectRoot: "/repo", ConfigPath: "/repo/.jevguard.json", SHA256: strings.Repeat("a", 64)}
 	record := config.ProjectConfigTrust{ProjectRoot: info.ProjectRoot, ConfigPath: info.ConfigPath, SHA256: info.SHA256}
 	var out bytes.Buffer
@@ -235,6 +236,7 @@ func TestConfigTrustExplainsExactSpellingFallback(t *testing.T) {
 }
 
 func TestTrustAliasHintsNoteSkippedAliasCheck(t *testing.T) {
+	t.Parallel()
 	hints := trustAliasHints(&config.ProjectConfigInfo{ConfigPath: "/repo/.jevguard.json", TrustAliasCheckSkipped: true}, true)
 	if len(hints) != 1 || !strings.Contains(hints[0], "Skipped the registry lookups that check the filesystem") {
 		t.Fatalf("expected a skipped-check note, got %q", hints)

@@ -50,6 +50,7 @@ func managedGroups(t *testing.T, data []byte, agent string) map[string][]string 
 // init rewrites the matchers an older init wrote, in place, adds the MCP and
 // taint hooks, keeps unrelated hooks and is idempotent.
 func TestInstallAgentHooksUpgradesMCPAndTaintMatchers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		agent, original string
 		want            map[string]string
@@ -141,26 +142,10 @@ func TestInitChild(t *testing.T) {
 // are ones a later init and doctor recognise, and returns its output.
 func jevGuardInit(t *testing.T) func(cwd string, args ...string) string {
 	t.Helper()
-	name := "jev-guard"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	exe := filepath.Join(t.TempDir(), name)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	binary, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, binary, 0700); err != nil {
-		t.Fatal(err)
-	}
 	home := t.TempDir()
 	return func(cwd string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(exe, "-test.run=^TestInitChild$")
+		cmd := exec.Command(jevGuardTestExe, "-test.run=^TestInitChild$")
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), initChildArgs+"="+strings.Join(args, " "), "HOME="+home, "USERPROFILE="+home)
 		out, err := cmd.CombinedOutput()
@@ -174,6 +159,7 @@ func jevGuardInit(t *testing.T) func(cwd string, args ...string) string {
 // Codex runs a changed hooks.json only after the user approves it again in
 // /hooks, so init says so each time it changes that file, and only then.
 func TestInitRemindsCodexReapprovalWhenHooksChange(t *testing.T) {
+	t.Parallel()
 	const reminder = "re-approve them in `/hooks`"
 	project, runInit := t.TempDir(), jevGuardInit(t)
 	path := initSettingsPath("codex", "project", project, "")
@@ -231,6 +217,7 @@ func doctorWithSettings(t *testing.T, agent, content string) string {
 
 // Hooks written by this version's init draw no hook or taint warning.
 func TestDoctorAcceptsCurrentMCPAndTaintHooks(t *testing.T) {
+	t.Parallel()
 	for _, agent := range initAgents {
 		t.Run(agent, func(t *testing.T) {
 			out := doctorWithSettings(t, agent, "")
@@ -252,6 +239,7 @@ func TestDoctorAcceptsCurrentMCPAndTaintHooks(t *testing.T) {
 // Hooks written by an earlier init warn: the gate matcher is stale and skips
 // MCP calls, and the newer taint hooks are missing.
 func TestDoctorWarnsOnStaleOrMissingMCPAndTaintHooks(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		agent, settings string
 		want            []string
@@ -309,6 +297,7 @@ func TestDoctorWarnsOnStaleOrMissingMCPAndTaintHooks(t *testing.T) {
 // The examples in docs/hooks.md are exactly what init writes, with the
 // binary's absolute path shown as jev-guard.
 func TestHooksDocExamplesMatchInit(t *testing.T) {
+	t.Parallel()
 	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "hooks.md"))
 	if err != nil {
 		t.Fatal(err)

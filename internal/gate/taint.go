@@ -182,7 +182,18 @@ func touchesExecutionSensitivePath(call *harness.NormalizedToolCall) bool {
 }
 
 func touchesExecutionSensitivePathWithLookups(call *harness.NormalizedToolCall, lookups *boundary.PathLookups) bool {
-	defer boundary.BeginEvaluation()()
+	if lookups == nil || lookups.Scope == nil {
+		if boundary.HasActiveEvaluation() {
+			defer boundary.BeginEvaluation()()
+		} else {
+			var scoped boundary.PathLookups
+			if lookups != nil {
+				scoped = *lookups
+			}
+			scoped.Scope = boundary.NewScope()
+			lookups = &scoped
+		}
+	}
 	scope := newPathScope(call, lookups)
 	if writeTools[call.ToolName] || call.Command != "" {
 		for _, path := range call.Targets() {
