@@ -27,6 +27,20 @@ func OpenAppend(path string) (*os.File, error) {
 	return open(path, true)
 }
 
+// Append writes one JSONL entry (without its trailing newline) to the audit log
+// at path, opened as OpenAppend does. It is the only way entries are written.
+func Append(path string, entry []byte) error {
+	f, err := OpenAppend(path)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(entry, '\n'))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 // OpenExisting opens an existing audit log at path for appending without
 // creating it or its directory. A missing log is reported as fs.ErrNotExist.
 func OpenExisting(path string) (*os.File, error) {

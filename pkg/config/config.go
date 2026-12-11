@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1423,18 +1425,43 @@ type AuditEntry struct {
 	// MCPPolicy records an MCP policy rule that matched but did not decide the call, such as
 	// an allow rule for a call that was not eligible to skip the judge.
 	MCPPolicy string `json:"mcp_policy,omitempty"`
+
+	// The fields below were added in #185. Each is omitted when the caller had no value.
+
+	// Harness, SessionID, TurnID, HookEvent and Cwd come from the hook payload.
+	// TurnID is the string turn key (Codex) or the numeric turn (Antigravity).
+	Harness   harness.HarnessType `json:"harness,omitempty"`
+	SessionID string              `json:"session_id,omitempty"`
+	TurnID    string              `json:"turn_id,omitempty"`
+	HookEvent string              `json:"hook_event,omitempty"`
+	Cwd       string              `json:"cwd,omitempty"`
+	// Mode is the operating mode the call was evaluated in.
+	Mode string `json:"mode,omitempty"`
+	// OriginalDecision is the verdict before audit mode converted it to allow.
+	// Decision is always the decision that was applied.
+	OriginalDecision harness.Decision `json:"original_decision,omitempty"`
+	// DurationMS is the time from the parsed hook payload to the verdict.
+	DurationMS *float64 `json:"duration_ms,omitempty"`
+}
+
+// AuditDetails carries what an audit entry records beyond the call and its result.
+type AuditDetails struct {
+	// Model is the semantic model that answered; empty when none did.
+	Model string
+	// Duration is the time from the parsed hook payload to the verdict; zero
+	// when the caller did not measure it.
+	Duration time.Duration
 }
 
 // LogAudit writes evaluation results to the configured audit file when active.
 func (c *Config) LogAudit(call *harness.NormalizedToolCall, res *harness.EvaluationResult) error {
-	return c.LogAuditWithModel(call, res, "")
+	return c.LogAuditWith(call, res, AuditDetails{})
 }
 
-// LogAuditWithModel is LogAudit that also records the semantic model that
-// answered; an empty model is omitted from the entry. The destination is
-// c.AuditLogPath, which config load leaves empty or absolute; the call never
-// chooses it.
-func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harness.EvaluationResult, model string) error {
+// LogAuditWith is LogAudit with details the call and result do not carry; empty
+// details are omitted from the entry. The destination is c.AuditLogPath, which
+// config load leaves empty or absolute; the call never chooses it.
+func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.EvaluationResult, details AuditDetails) error {
 	if c == nil || c.AuditLogPath == "" {
 		return nil
 	}
@@ -1447,7 +1474,12 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 
 	entry := AuditEntry{
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
+		Model:     details.Model,
+		Mode:      c.Mode,
+	}
+	if details.Duration > 0 {
+		ms := math.Round(float64(details.Duration)/float64(time.Microsecond)) / 1000
+		entry.DurationMS = &ms
 	}
 	if call != nil {
 		entry.ToolName = call.ToolName
@@ -1456,6 +1488,11 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		if call.MCP != nil {
 			entry.MCPServer, entry.MCPTool = call.MCP.Server, call.MCP.Tool
 		}
+		entry.Harness = call.Harness
+		entry.SessionID = call.SessionID
+		entry.TurnID = auditTurnID(call)
+		entry.HookEvent = call.HookEvent
+		entry.Cwd = call.Cwd
 	}
 	if res != nil {
 		entry.Decision = res.Decision
@@ -1464,19 +1501,29 @@ func (c *Config) LogAuditWithModel(call *harness.NormalizedToolCall, res *harnes
 		entry.Confidence = res.Confidence
 		entry.Taint = res.TaintNote
 		entry.MCPPolicy = res.MCPPolicyNote
+		entry.OriginalDecision = res.OriginalDecision
 	}
 
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("failed to marshal audit entry: %w", err)
 	}
-
-	f, err := auditlog.OpenAppend(c.AuditLogPath)
-	if err != nil {
-		return fmt.Errorf("failed to open audit log file %s: %w", c.AuditLogPath, err)
+	if err := auditlog.Append(c.AuditLogPath, data); err != nil {
+		return fmt.Errorf("failed to write audit log file %s: %w", c.AuditLogPath, err)
 	}
-	defer f.Close()
+	return nil
+}
 
-	_, err = f.Write(append(data, '\n'))
-	return err
+// auditTurnID names the call's turn: the string key when the harness sent one,
+// otherwise the numeric turn, or "" when the payload named no usable turn.
+func auditTurnID(call *harness.NormalizedToolCall) string {
+	switch {
+	case call.TurnUnusable:
+		return ""
+	case call.TurnKey != "":
+		return call.TurnKey
+	case call.TurnID != 0:
+		return strconv.Itoa(call.TurnID)
+	}
+	return ""
 }

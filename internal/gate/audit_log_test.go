@@ -13,6 +13,7 @@ import (
 	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/session"
 )
 
 // runGateAudited runs one trusted Claude Code tool call through the hook
@@ -20,24 +21,118 @@ import (
 func runGateAudited(t *testing.T, logPath string) string {
 	t.Helper()
 	testprofile.UseStateDir(t, t.TempDir())
-	ws := t.TempDir()
+	return runGateLogged(t, logPath, "enforcing", map[string]interface{}{
+		"session_id": "audit-test", "hook_event_name": "PreToolUse", "cwd": t.TempDir(),
+		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": "ls"},
+	})
+}
+
+// runGateLogged runs payload through the hook entry point in mode with the audit
+// log at logPath, and returns stderr.
+func runGateLogged(t *testing.T, logPath, mode string, payload map[string]interface{}) string {
+	t.Helper()
 	origLoad := gateLoadConfig
 	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.AuditLogPath = logPath
+		cfg.Mode = mode
 		return cfg
 	}
 	t.Cleanup(func() { gateLoadConfig = origLoad })
-	payload, err := json.Marshal(map[string]interface{}{
-		"session_id": "audit-test", "hook_event_name": "PreToolUse", "cwd": ws,
-		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": "ls"},
-	})
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(payload), &stdout, &stderr})
+	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(raw), &stdout, &stderr})
 	return stderr.String()
+}
+
+// gateAuditEntry runs payload through the hook in mode and returns its one audit entry.
+func gateAuditEntry(t *testing.T, mode string, payload map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	if stderr := runGateLogged(t, logPath, mode, payload); strings.Contains(stderr, "audit") {
+		t.Fatalf("unexpected audit warning: %s", stderr)
+	}
+	requireAuditEntries(t, logPath, 1)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry map[string]interface{}
+	if err := json.Unmarshal(data, &entry); err != nil {
+		t.Fatal(err)
+	}
+	return entry
+}
+
+// sensitiveCommand reads a credential file, which the fast path never allows.
+const sensitiveCommand = "git diff .env"
+
+func claudePayload(ws, command string) map[string]interface{} {
+	return map[string]interface{}{
+		"session_id": "entry-claude", "hook_event_name": "PreToolUse", "cwd": ws,
+		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": command},
+	}
+}
+
+func codexPayload(ws, command string) map[string]interface{} {
+	return map[string]interface{}{
+		"session_id": "entry-codex", "turn_id": "turn-7", "hook_event_name": "PreToolUse", "cwd": ws,
+		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": command},
+	}
+}
+
+func antigravityPayload(ws, command string) map[string]interface{} {
+	return map[string]interface{}{
+		"conversationId": "entry-antigravity", "hookEventName": "PreToolUse", "cwd": ws, "invocationNum": 3,
+		"toolCall": map[string]interface{}{"name": "run_command", "args": map[string]interface{}{"CommandLine": command, "Cwd": ws}},
+	}
+}
+
+// Each harness's hook call records who made it, where, in which mode, and how long it took.
+func TestGateAuditEntryRecordsHarnessContext(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload func(ws, command string) map[string]interface{}
+		want    map[string]interface{}
+	}{
+		{"claude code", claudePayload, map[string]interface{}{
+			"harness": "claude-code", "session_id": "entry-claude", "hook_event": "PreToolUse"}},
+		{"codex", codexPayload, map[string]interface{}{
+			"harness": "codex", "session_id": "entry-codex", "turn_id": "turn-7", "hook_event": "PreToolUse"}},
+		{"antigravity", antigravityPayload, map[string]interface{}{
+			"harness": "antigravity", "session_id": "entry-antigravity", "turn_id": "3", "hook_event": "PreToolUse"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			testprofile.UseStateDir(t, t.TempDir())
+			ws := t.TempDir()
+			entry := gateAuditEntry(t, "enforcing", c.payload(ws, sensitiveCommand))
+			c.want["cwd"] = ws
+			c.want["mode"] = "enforcing"
+			for key, want := range c.want {
+				if entry[key] != want {
+					t.Errorf("%s = %v, want %v", key, entry[key], want)
+				}
+			}
+			if c.want["turn_id"] == nil {
+				if _, ok := entry["turn_id"]; ok {
+					t.Errorf("turn_id = %v for a payload without a turn", entry["turn_id"])
+				}
+			}
+			if ms, ok := entry["duration_ms"].(float64); !ok || ms <= 0 {
+				t.Errorf("duration_ms = %v, want a positive number", entry["duration_ms"])
+			}
+			if entry["decision"] == "allow" {
+				t.Errorf("decision = allow for a sensitive read in enforcing mode")
+			}
+			if _, ok := entry["original_decision"]; ok {
+				t.Errorf("original_decision = %v in enforcing mode", entry["original_decision"])
+			}
+		})
+	}
 }
 
 func requireMode(t *testing.T, path string, want os.FileMode) {
@@ -124,5 +219,51 @@ func TestGateAuditLogRefusesSymlink(t *testing.T) {
 	}
 	if data, err := os.ReadFile(victim); err != nil || string(data) != "original\n" {
 		t.Fatalf("symlink target changed: %q, %v", data, err)
+	}
+}
+
+// In audit mode, decision is what the harness was told and original_decision is the
+// verdict audit mode converted, for fast-path verdicts and for holds alike.
+func TestGateAuditModeEntryRecordsOriginalDecision(t *testing.T) {
+	cases := []struct {
+		name     string
+		command  string
+		aborted  bool
+		original string
+		source   string
+	}{
+		{"fast-path verdict", sensitiveCommand, false, "", "fastpath_sensitive"},
+		{"session hold", "ls", true, "force_ask", sourceSessionAborted},
+		{"anti-tampering denial", escapedTamperingCommands[0], false, "deny", "fastpath_tampering"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			testprofile.UseStateDir(t, t.TempDir())
+			payload := claudePayload(t.TempDir(), c.command)
+			if c.aborted {
+				if err := session.SaveSession(&session.SessionState{SessionID: payload["session_id"].(string), Aborted: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			enforced := gateAuditEntry(t, "enforcing", payload)
+			if c.original != "" && enforced["decision"] != c.original {
+				t.Fatalf("enforcing decision = %v, want %s", enforced["decision"], c.original)
+			}
+			original, _ := enforced["decision"].(string)
+
+			entry := gateAuditEntry(t, "audit", payload)
+			if entry["decision"] != "allow" || entry["original_decision"] != original || original == "allow" {
+				t.Errorf("decision = %v, original_decision = %v; want allow and %s", entry["decision"], entry["original_decision"], original)
+			}
+			if entry["source"] != c.source {
+				t.Errorf("source = %v, want %s", entry["source"], c.source)
+			}
+			if reason, _ := entry["reason"].(string); !strings.HasPrefix(reason, "[AUDIT-MODE: "+original+"] ") {
+				t.Errorf("reason = %q, want the [AUDIT-MODE: %s] prefix", reason, original)
+			}
+			if entry["mode"] != "audit" {
+				t.Errorf("mode = %v, want audit", entry["mode"])
+			}
+		})
 	}
 }

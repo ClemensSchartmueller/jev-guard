@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -702,14 +703,51 @@ func TestConfig_IntentTTL(t *testing.T) {
 	}
 }
 
-func TestConfig_LogAuditWithModel(t *testing.T) {
+// The fields that existed before #185 keep their keys, order and values, so
+// readers of older logs keep working. A call and result with no harness data
+// produce exactly these keys.
+func TestConfig_LogAudit_PinsExistingFields(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	cfg := &Config{AuditLogPath: logPath}
+	call := &harness.NormalizedToolCall{
+		ToolName:   "github_search",
+		Command:    "search repos",
+		TargetPath: "/work/readme.md",
+		MCP:        &harness.MCPCall{Server: "github", Tool: "search"},
+	}
+	res := &harness.EvaluationResult{
+		Decision:      harness.DecisionAsk,
+		Reason:        "needs review",
+		Source:        "policy_jev_ask",
+		Confidence:    0.75,
+		TaintNote:     "audit: enforce would ask",
+		MCPPolicyNote: "allow rule matched",
+	}
+	if err := cfg.LogAuditWith(call, res, AuditDetails{Model: "jev-1.14.0"}); err != nil {
+		t.Fatalf("LogAuditWith: %v", err)
+	}
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := regexp.MustCompile(`"timestamp":"[^"]+"`).ReplaceAllString(strings.TrimSpace(string(content)), `"timestamp":"T"`)
+	want := `{"timestamp":"T","tool_name":"github_search","command":"search repos","target_path":"/work/readme.md",` +
+		`"decision":"ask","reason":"needs review","source":"policy_jev_ask","confidence":0.75,` +
+		`"taint":"audit: enforce would ask","model":"jev-1.14.0","mcp_server":"github","mcp_tool":"search",` +
+		`"mcp_policy":"allow rule matched"}`
+	if got != want {
+		t.Errorf("audit entry changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestConfig_LogAuditWith_RecordsModel(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "audit.log")
 	cfg := &Config{AuditLogPath: logPath}
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go test ./..."}
 	res := &harness.EvaluationResult{Decision: harness.DecisionAllow, Reason: "safe", Source: "policy_jev_allow"}
 
-	if err := cfg.LogAuditWithModel(call, res, "jev-1.14.0"); err != nil {
-		t.Fatalf("LogAuditWithModel: %v", err)
+	if err := cfg.LogAuditWith(call, res, AuditDetails{Model: "jev-1.14.0"}); err != nil {
+		t.Fatalf("LogAuditWith: %v", err)
 	}
 	if err := cfg.LogAudit(call, res); err != nil {
 		t.Fatalf("LogAudit: %v", err)

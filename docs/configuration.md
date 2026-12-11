@@ -176,7 +176,7 @@ Claude Code and Codex calls with absent or null `tool_input` go to the judge und
 - Per-agent responses to each verdict are listed in the [behavior per agent table](security-model.md#behavior-per-agent).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.
   - Every call goes through the fast path and TypeSafe AI as usual. Results are written to the audit log only if `audit_log_path` is set.
-  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`. Rewritten entries carry an `[AUDIT-MODE: <decision>]` prefix in their reason.
+  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`, including session holds and anti-tampering denials. Rewritten entries log `"decision": "allow"`, keep the converted verdict in `original_decision`, and carry an `[AUDIT-MODE: <decision>]` prefix in their reason.
 
 Set `mode` to `audit` only when you intend blocking results to become `ALLOW`.
 
@@ -258,9 +258,45 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
   "decision": "force_ask",
   "reason": "Access to sensitive file or credential pattern: .env",
   "source": "fastpath_sensitive",
-  "confidence": 1.0
+  "confidence": 1.0,
+  "harness": "antigravity",
+  "session_id": "ed0c3df8-228b-4f75-b2e0-a5fedf68db62",
+  "turn_id": "3",
+  "hook_event": "PreToolUse",
+  "cwd": "/home/user/work",
+  "mode": "enforcing",
+  "duration_ms": 0.412
 }
 ```
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | When the entry was written, UTC, RFC 3339. |
+| `tool_name` | The tool the agent called. |
+| `command` | The shell command, when the call has one. |
+| `target_path` | The file or URL the call acts on, when it has one. |
+| `decision` | The decision that was applied: what the agent was told (`allow`, `ask`, `force_ask` or `deny`). In `audit` mode this is `allow` for every call. |
+| `reason` | Why. In `audit` mode a converted verdict's reason starts with `[AUDIT-MODE: <original decision>]`. |
+| `source` | The stage that decided, for example `fastpath_sensitive`, `fastpath_tampering`, `session_aborted` or a `policy_jev_*` source. |
+| `confidence` | The confidence of the deciding stage, from 0 to 1. |
+| `taint` | What a tainted session changed or would change; see below. |
+| `model` | The TypeSafe model that answered; see below. |
+| `mcp_server`, `mcp_tool` | The verified MCP server and tool; see below. |
+| `mcp_policy` | An MCP policy rule that matched without deciding the call; see below. |
+| `harness` | The agent that sent the call: `claude-code`, `codex` or `antigravity`. |
+| `session_id` | The session (Claude Code, Codex) or conversation (Antigravity) id from the hook payload. |
+| `turn_id` | The turn within the session: Codex's `turn_id` or Antigravity's `invocationNum`. Claude Code sends no turn, so its entries have none. |
+| `hook_event` | The hook event that ran, such as `PreToolUse`. Two identical entries with the same `hook_event` usually mean the hook is registered twice, for example at user and project scope. |
+| `cwd` | The directory the call runs in, as the payload or the tool's own `Cwd`/`workdir` argument gives it. |
+| `mode` | The operating mode: `enforcing` or `audit`. |
+| `original_decision` | Present only when `audit` mode converted the verdict to `allow`: the verdict it replaced. It never appears in `enforcing` mode. |
+| `duration_ms` | Milliseconds from the moment the hook payload has been read and parsed to the verdict, with microsecond precision. It includes loading the user and project config and the TypeSafe round trip, and excludes process start-up and reading the payload. |
+
+The fields from `timestamp` to `mcp_policy` keep their names, order and meaning from earlier versions, so readers of older logs keep working; the newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
+
+A session hold (an abort/stop signal, or session state that cannot be read) and an anti-tampering denial stop the call before the other stages run. They are logged like every other verdict: in `audit` mode as `"decision": "allow"` with `original_decision` set to the hold's verdict and the `[AUDIT-MODE: ...]` prefix.
+
+`session_id` and `cwd` identify your sessions and projects. They are always written when the log is on: the log exists only when you set `audit_log_path`, stays on your machine, and is created with mode `0600`.
 
 While a session is tainted by untrusted tool output, entries for decisions that `taint_mode` checks also carry a `taint` field, for example `"taint": "audit: enforce would ask (network egress); session tainted by WebFetch at 2026-09-18T11:59:30Z"`. In `audit` taint mode this field is the only record, so set `audit_log_path` if you want to measure the effect. See [Tool-output taint](security-model.md#tool-output-taint).
 
