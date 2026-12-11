@@ -48,11 +48,15 @@ func TestStressAppender(t *testing.T) {
 	lines, _ := strconv.Atoi(os.Getenv(stressLinesEnv))
 	limit, _ := strconv.ParseInt(os.Getenv(stressLimitEnv), 10, 64)
 	for i := 0; i < lines; i++ {
+		// A RotateError fails too. Nothing in this run is expected to make a
+		// rotation fail: finding the lock held is not an error (Append leaves
+		// the rotation to the holder), a log another writer already rotated is
+		// re-checked and skipped, and every appender opens the log with
+		// FILE_SHARE_DELETE on Windows, so a failed rename there is a bug.
 		err := auditlog.Append(path, []byte(stressLine(writer, i)), limit)
 		var rotateErr *auditlog.RotateError
 		if errors.As(err, &rotateErr) {
-			// The line was written; only this rotation attempt failed.
-			fmt.Fprintf(os.Stderr, "writer %d line %d: %v\n", writer, i, err)
+			t.Fatalf("writer %d line %d: line written but rotation failed: %v", writer, i, err)
 		} else if err != nil {
 			t.Fatalf("writer %d line %d: %v", writer, i, err)
 		}
@@ -84,9 +88,6 @@ func runStressWriters(t *testing.T, path string, limit int64) {
 	for w, err := range errs {
 		if err != nil {
 			t.Fatalf("writer %d failed: %v\n%s", w, err, outs[w])
-		}
-		if strings.Contains(string(outs[w]), "not rotated") {
-			t.Logf("writer %d reported failed rotations (lines were kept):\n%s", w, outs[w])
 		}
 	}
 }
