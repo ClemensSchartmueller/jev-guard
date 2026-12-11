@@ -191,6 +191,8 @@ func Sweep(maxEntries int, maxBytes int64) int {
 	var live []liveEntry
 	var totalBytes int64
 	scannedShards := 0
+	partialInspected := 0
+	partialTotal := 0
 	emptyCandidates := make([]string, 0, len(shards))
 
 	start := 0
@@ -230,8 +232,8 @@ func Sweep(maxEntries int, maxBytes int64) int {
 		if err != nil {
 			continue
 		}
-		liveBefore, bytesBefore := len(live), totalBytes
 		remainingInShard := 0
+		inspectedInShard := 0
 		for _, ent := range entries {
 			if budget.scanOut {
 				remainingInShard++
@@ -245,9 +247,11 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			}
 			info, err := sweepLstat(fullPath)
 			if err != nil {
+				inspectedInShard++
 				continue
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				inspectedInShard++
 				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
@@ -256,6 +260,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if strings.Contains(entName, ".tmp.") {
+				inspectedInShard++
 				if now.Sub(info.ModTime()) > sweepStaleTempAge {
 					if budget.scanStep() && sweepRemove(fullPath) == nil {
 						removed++
@@ -268,10 +273,12 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if !strings.HasSuffix(entName, ".json") {
+				inspectedInShard++
 				remainingInShard++
 				continue
 			}
 			if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
+				inspectedInShard++
 				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
@@ -283,6 +290,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				remainingInShard++
 				break
 			}
+			inspectedInShard++
 			data, err := readSweepFile(fullPath, maxCacheEntryBytes)
 			if err != nil {
 				if !os.IsNotExist(err) && budget.scanStep() && sweepRemove(fullPath) == nil {
@@ -312,9 +320,10 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			totalBytes += info.Size()
 		}
 		if budget.scanOut {
-			// A partly scanned shard says nothing reliable about its share of
-			// the quota; leave its entries to a later pass.
-			live, totalBytes = live[:liveBefore], bytesBefore
+			if len(entries) > 0 && inspectedInShard > 0 {
+				partialInspected = inspectedInShard
+				partialTotal = len(entries)
+			}
 			break
 		}
 		scannedShards++
@@ -323,14 +332,20 @@ func Sweep(maxEntries int, maxBytes int64) int {
 		}
 	}
 
-	// Scale the quotas to the share of shards this pass fully scanned.
+	// Scale the quotas to the share of shards this pass scanned (including any
+	// partially scanned boundary shard, so even a single oversized shard makes progress).
 	entryLimit, byteLimit := maxEntries, maxBytes
-	if scannedShards < hexShards {
+	if hexShards > 0 && scannedShards < hexShards {
+		scannedShare := float64(scannedShards)
+		if partialTotal > 0 {
+			scannedShare += float64(partialInspected) / float64(partialTotal)
+		}
+		fraction := scannedShare / float64(hexShards)
 		if maxEntries > 0 {
-			entryLimit = int(int64(maxEntries) * int64(scannedShards) / int64(hexShards))
+			entryLimit = int(float64(maxEntries) * fraction)
 		}
 		if maxBytes > 0 {
-			byteLimit = maxBytes * int64(scannedShards) / int64(hexShards)
+			byteLimit = int64(float64(maxBytes) * fraction)
 		}
 	}
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -160,12 +161,8 @@ func TestSweepMakesQuotaProgressWhenScanExceedsBudget(t *testing.T) {
 	t.Cleanup(func() { cacheNow, sweepNow, sweepStartShard = origCacheNow, origSweepNow, origStart })
 	cacheNow = func() time.Time { return now }
 	sweepNow = func() time.Time { return now }
-	next := 0
-	sweepStartShard = func(n int) int {
-		s := next % n
-		next += n / 3
-		return s
-	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	sweepStartShard = rng.IntN
 
 	const total, limit = 600, 512
 	for i := 0; i < total; i++ {
@@ -186,5 +183,28 @@ func TestSweepMakesQuotaProgressWhenScanExceedsBudget(t *testing.T) {
 	}
 	if stats.TotalEntries < limit/2 {
 		t.Fatalf("sweep evicted far below quota: %d entries left, limit %d", stats.TotalEntries, limit)
+	}
+}
+
+func TestSweepEvictsFromSingleOversizedShard(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow, origMaxOps := cacheNow, sweepNow, sweepMaxOps
+	t.Cleanup(func() { cacheNow, sweepNow, sweepMaxOps = origCacheNow, origSweepNow, origMaxOps })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+	sweepMaxOps = 32
+
+	// Place 30 entries into a single shard so a single pass cannot finish scanning it.
+	for i := 0; i < 30; i++ {
+		key := fmt.Sprintf("ab%062x", i)
+		if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed := Sweep(10, 512<<20)
+	if removed == 0 {
+		t.Fatal("expected Sweep to evict entries even when a single shard exceeds the scan budget")
 	}
 }
