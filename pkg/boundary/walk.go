@@ -100,7 +100,7 @@ func (n *prefixNode) child(component, resolved string, dir bool) *prefixNode {
 	return c
 }
 
-func newEvaluation() *evaluation {
+func newEvaluationLocked() *evaluation {
 	return &evaluation{
 		remaining:     workBudget,
 		normRemaining: workBudget,
@@ -109,30 +109,33 @@ func newEvaluation() *evaluation {
 	}
 }
 
+func newEvaluation() *evaluation {
+	evalMu.Lock()
+	defer evalMu.Unlock()
+	return newEvaluationLocked()
+}
+
 var (
 	evalMu      sync.Mutex
 	active      *evaluation
 	activeHolds int
 )
 
-// BeginEvaluation starts a shared resolution scope: until the returned function is called,
-// every path resolved by this package (CanonicalizePath, Resolver, EvalSymlinks) draws on one
-// work budget of WorkBudget and reuses the prefixes already resolved. Call it once per
-// tool call evaluated, so the checks that resolve the call's paths (anti-tampering, sensitive
-// files, boundary, trusted-command arguments, taint) cannot each spend a full budget. A call
-// made while a scope is active joins it; the scope ends when the last holder calls its end
-// function (each end function takes effect once). Outside any scope, each resolution gets a
-// budget of its own.
+// BeginEvaluation starts a shared process-wide resolution scope: until the returned
+// function is called, every path resolved without an explicit Scope (CanonicalizePath,
+// Resolver, EvalSymlinks, ChargeWork) draws on one work budget of WorkBudget and reuses
+// the prefixes already resolved. A call made while a scope is active joins it; the scope
+// ends when the last holder calls its end function (each end function takes effect once).
+// Outside any scope, each resolution gets a budget of its own.
 //
-// The scope is process-wide. The CLI evaluates one tool call per process, so there is only
-// ever one evaluation. Evaluations overlapping in one process would join one scope: they
-// share one budget and one prefix cache until the last of them ends, which can only make
-// them ask more, never give one of them a fresh budget.
+// Callers that evaluate tool calls concurrently (such as parallel tests or in-process
+// callers) should attach an explicit NewScope() to PathLookups instead of sharing this
+// process-wide scope.
 func BeginEvaluation() (end func()) {
 	evalMu.Lock()
 	defer evalMu.Unlock()
 	if active == nil {
-		active = newEvaluation()
+		active = newEvaluationLocked()
 	}
 	activeHolds++
 	var once sync.Once
@@ -148,10 +151,17 @@ func BeginEvaluation() (end func()) {
 	}
 }
 
+// HasActiveEvaluation reports whether a process-wide BeginEvaluation scope is currently active.
+func HasActiveEvaluation() bool {
+	evalMu.Lock()
+	defer evalMu.Unlock()
+	return active != nil
+}
+
 // Scope holds a per-evaluation path resolution work budget and prefix cache.
-// Create one with NewScope for concurrent evaluations that must not share a
-// budget or contend on the process-wide mutex. A nil Scope falls back to the
-// process-wide evaluation scope (BeginEvaluation).
+// Attach one created by NewScope to PathLookups so concurrent evaluations do not
+// share a budget or contend on the process-wide mutex. A nil Scope falls back to
+// the process-wide evaluation scope (BeginEvaluation).
 type Scope struct {
 	mu   sync.Mutex
 	eval *evaluation
@@ -174,9 +184,7 @@ func (s *Scope) withEvaluation(fn func(e *evaluation) (string, error)) (string, 
 	return fn(s.eval)
 }
 
-// EvalSymlinks is EvalSymlinks metered by this scope's work budget and prefix cache.
-// On a nil receiver it uses the process-wide evaluation scope.
-func (s *Scope) EvalSymlinks(path string) (string, error) {
+func (s *Scope) evalSymlinks(path string) (string, error) {
 	abs, err := absInput(path)
 	if err != nil {
 		return "", err
@@ -186,10 +194,9 @@ func (s *Scope) EvalSymlinks(path string) (string, error) {
 	})
 }
 
-// CanonicalizePath resolves path within this scope's work budget and prefix cache.
-// On a nil receiver it uses the process-wide evaluation scope.
-func (s *Scope) CanonicalizePath(path string) (string, error) {
-	return (&PathLookups{Scope: s}).CanonicalizePath(path)
+func (s *Scope) chargeWork(n int) error {
+	_, err := s.withEvaluation(func(e *evaluation) (string, error) { return "", charge(&e.remaining, n) })
+	return err
 }
 
 // withEvaluation runs fn with the active evaluation, or a fresh one outside any scope.
@@ -198,7 +205,7 @@ func withEvaluation(fn func(e *evaluation) (string, error)) (string, error) {
 	defer evalMu.Unlock()
 	e := active
 	if e == nil {
-		e = newEvaluation()
+		e = newEvaluationLocked()
 	}
 	return fn(e)
 }
@@ -675,13 +682,6 @@ func SetWorkBudgetForTesting(n int64) (restore func()) {
 		defer evalMu.Unlock()
 		workBudget = old
 	}
-}
-
-// ChargeWork charges bounded analysis to this scope's work budget.
-// On a nil receiver it charges the active process-wide evaluation.
-func (s *Scope) ChargeWork(n int) error {
-	_, err := s.withEvaluation(func(e *evaluation) (string, error) { return "", charge(&e.remaining, n) })
-	return err
 }
 
 // ChargeWork charges bounded analysis to the active evaluation's shared work budget.

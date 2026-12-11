@@ -38,10 +38,7 @@ func SetSessionTTL(ttl time.Duration) {
 
 // SessionTTL returns the intent TTL currently in effect.
 func SessionTTL() time.Duration {
-	if ttl := time.Duration(sessionTTL.Load()); ttl > 0 {
-		return ttl
-	}
-	return DefaultSessionTTL
+	return time.Duration(sessionTTL.Load())
 }
 
 // Named sub-patterns for abort detection; combined into abortPattern.
@@ -724,11 +721,7 @@ func CanonicalJevguardDirWithLookups(lookups *boundary.PathLookups) (string, err
 	if cleanHome == "" {
 		return "", nil
 	}
-	var scope *boundary.Scope
-	if lookups != nil {
-		scope = lookups.Scope
-	}
-	canonHome, err := scope.CanonicalizePath(cleanHome)
+	canonHome, err := lookups.CanonicalizePath(cleanHome)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err
 	}

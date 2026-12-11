@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"jev-guard/internal/shell"
-	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 )
 
@@ -195,11 +194,11 @@ const maxVersionManagerDirs = 256
 // entries are looked up, never read. Anything it cannot rule out counts as present: an
 // empty or relative cwd, a lookup error other than not-exist, a resolution the evaluation's
 // work budget cannot cover, or a walk past the bound.
-func versionManagerFileInScope(cwd string, scope *boundary.Scope) bool {
+func (e *Evaluation) versionManagerFileInScope(cwd string) bool {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return true
 	}
-	resolved, err := scope.EvalSymlinks(cwd)
+	resolved, err := e.pathLookups().EvalSymlinks(cwd)
 	if err != nil {
 		return true
 	}

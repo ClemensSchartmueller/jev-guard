@@ -27,6 +27,14 @@ const (
 	maxHookInput = 8 << 20
 )
 
+// defaultConfigLoader returns fn when set, or config.LoadConfigForCall.
+func defaultConfigLoader(fn func(*harness.NormalizedToolCall) *config.Config) func(*harness.NormalizedToolCall) *config.Config {
+	if fn != nil {
+		return fn
+	}
+	return config.LoadConfigForCall
+}
+
 // gateRunOptions carries per-invocation dependencies for runGate.
 // Production ExecuteGate passes the zero value, which loads configuration from
 // the real OS account profile and uses the process working directory.
@@ -140,7 +148,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 		return reply
 	}
 
-	lookups := &boundary.PathLookups{Scope: boundary.NewScope()}
+	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if opts.initialize == nil && opts.loadConfig == nil {
 		cfg, err = config.LoadHookConfig(call, lookups, false)
@@ -149,11 +157,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 			err = opts.initialize()
 		}
 		if err == nil {
-			loadConfig := opts.loadConfig
-			if loadConfig == nil {
-				loadConfig = config.LoadConfigForCall
-			}
-			cfg = loadConfig(call)
+			cfg = defaultConfigLoader(opts.loadConfig)(call)
 		}
 	}
 	if err != nil {
@@ -170,11 +174,7 @@ func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, o
 		cfg, err = config.LoadHookConfig(call, nil, true)
 	} else {
 		// In-process tests supply settings independently of startup.
-		loadConfig := opts.loadConfig
-		if loadConfig == nil {
-			loadConfig = config.LoadConfigForCall
-		}
-		cfg = loadConfig(call)
+		cfg = defaultConfigLoader(opts.loadConfig)(call)
 	}
 
 	// Publish taint before sending optional diagnostics or preparing a hold.
@@ -249,7 +249,7 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 	if lookups.Scope == nil {
 		lookups.Scope = boundary.NewScope()
 	}
-	e := &fastpath.Evaluation{Scope: lookups.Scope, Paths: lookups}
+	e := &fastpath.Evaluation{Paths: lookups}
 	tampering := e.CheckAntiTampering(call)
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
 		if auditErr := cfg.LogAudit(call, hold); auditErr != nil {
@@ -462,8 +462,7 @@ func traceGateEvaluation(call *harness.NormalizedToolCall, cfg *config.Config, o
 }
 
 func traceGateEvaluationWithContext(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool) *gateTrace {
-	scope := boundary.NewScope()
-	e := &fastpath.Evaluation{Scope: scope, Paths: &boundary.PathLookups{Scope: scope}}
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
 	return traceAfterTampering(ctx, call, cfg, offline, e.CheckAntiTampering(call), e)
 }
 

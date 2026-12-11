@@ -547,27 +547,33 @@ func TestScopeIsolatesBudgets(t *testing.T) {
 	cost := walkCost(t, pathA)
 	lowerBudget(t, cost+10)
 
-	scopeA := NewScope()
-	scopeB := NewScope()
+	lookupsA := &PathLookups{Scope: NewScope()}
+	lookupsB := &PathLookups{Scope: NewScope()}
 
-	if _, err := scopeA.CanonicalizePath(pathA); err != nil {
+	if _, err := lookupsA.CanonicalizePath(pathA); err != nil {
 		t.Fatalf("scopeA first path: %v", err)
 	}
-	if _, err := scopeA.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
+	if _, err := lookupsA.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
 		t.Fatalf("scopeA second tree: err = %v, want ErrWorkBudgetExhausted", err)
 	}
-	// scopeB has its own full budget even though scopeA is exhausted.
-	if _, err := scopeB.CanonicalizePath(pathB); err != nil {
+	// lookupsB has its own full budget even though lookupsA is exhausted.
+	if _, err := lookupsB.CanonicalizePath(pathB); err != nil {
 		t.Fatalf("scopeB unaffected by scopeA exhaustion: %v", err)
 	}
-	// A nil scope still falls back to the process-wide scope.
+	// A nil PathLookups / Scope still falls back to the process-wide scope.
+	if HasActiveEvaluation() {
+		t.Fatal("HasActiveEvaluation = true before BeginEvaluation")
+	}
 	end := BeginEvaluation()
 	defer end()
-	var nilScope *Scope
-	if _, err := nilScope.CanonicalizePath(pathA); err != nil {
+	if !HasActiveEvaluation() {
+		t.Fatal("HasActiveEvaluation = false during BeginEvaluation")
+	}
+	var nilLookups *PathLookups
+	if _, err := nilLookups.CanonicalizePath(pathA); err != nil {
 		t.Fatalf("nil scope first path: %v", err)
 	}
-	if _, err := nilScope.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
+	if _, err := nilLookups.CanonicalizePath(pathB); !errors.Is(err, ErrWorkBudgetExhausted) {
 		t.Fatalf("nil scope second tree: err = %v, want ErrWorkBudgetExhausted", err)
 	}
 }

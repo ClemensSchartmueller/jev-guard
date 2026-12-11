@@ -54,7 +54,7 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 		return nil
 	}
 	// One resolution scope for every path checked below: they share the per-call work budget
-	// and the prefix cache (using e.Scope when set, or joining the process-wide scope).
+	// and the prefix cache (using e.Paths.Scope when set, or joining the process-wide scope).
 	defer e.beginScope()()
 
 	reason := ""

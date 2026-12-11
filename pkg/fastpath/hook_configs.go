@@ -94,7 +94,7 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	for _, target := range targets {
 		if strings.Contains(target, "\x00u") {
 			raw, directories, windows := hookTargetMode(target)
-			match, err := hookUnknownTarget(raw, directories, windows, e.Scope)
+			match, err := e.hookUnknownTarget(raw, directories, windows)
 			if err != nil {
 				return hookConfigLimit()
 			}
@@ -113,13 +113,13 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 		seenPatterns[key] = true
 		if !namesRead {
 			var err error
-			names, err = hookPatternNames(roots, e.Scope)
+			names, err = e.hookPatternNames(roots)
 			if err != nil {
 				return hookConfigLimit()
 			}
 			namesRead = true
 		}
-		match, err := hookConfigPatternMode(target, names, directoryOps, windows, e.Scope)
+		match, err := e.hookConfigPatternMode(target, names, directoryOps, windows)
 		if err != nil {
 			return hookConfigLimit()
 		}
@@ -326,11 +326,11 @@ func hookConfigLimit() *harness.EvaluationResult {
 }
 
 // Build and deduplicate parents once, rather than walking every ancestor for every pattern.
-func hookPatternNames(roots []hookConfigRoot, scope *boundary.Scope) ([]string, error) {
+func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) ([]string, error) {
 	seen := map[string]bool{}
 	add := func(name string) error {
 		for name != "." && name != "/" && !seen[name] {
-			if err := scope.ChargeWork(len(name) + 1); err != nil {
+			if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
 				return err
 			}
 			seen[name] = true
@@ -418,7 +418,7 @@ func hookGlob(pattern, name string, windows bool) bool {
 	return true
 }
 
-func hookConfigPatternMode(pattern string, names []string, directories, windows bool, scope *boundary.Scope) (bool, error) {
+func (e *Evaluation) hookConfigPatternMode(pattern string, names []string, directories, windows bool) (bool, error) {
 	alternatives, ok := expandBraces(strings.ToLower(expandBraceSequences(expandPatternVariables(pattern))), maxPatternExpansions)
 	if !ok {
 		return false, boundary.ErrWorkBudgetExhausted
@@ -460,7 +460,7 @@ func hookConfigPatternMode(pattern string, names []string, directories, windows 
 			if strings.Count(alternative, "/") != strings.Count(name, "/") || !hookConfigName(name, directories) {
 				continue
 			}
-			if err := scope.ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
+			if err := e.pathLookups().ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
 				return false, err
 			}
 			if hookGlob(alternative, name, windows) {
@@ -499,7 +499,7 @@ func sameHookConfigPath(a, b string) bool {
 
 // With an unknown cwd only relative targets use basename fallback. Absolute
 // targets continue through the exact path policy above.
-func hookUnknownTarget(target string, directories, windows bool, scope *boundary.Scope) (bool, error) {
+func (e *Evaluation) hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 	patterns, ok := expandBraces(strings.ToLower(expandBraceSequences(expandPatternVariables(target))), maxPatternExpansions)
 	if !ok {
 		return false, boundary.ErrWorkBudgetExhausted
@@ -512,7 +512,7 @@ func hookUnknownTarget(target string, directories, windows bool, scope *boundary
 			}
 			for _, relative := range []string{file.Project, file.User} {
 				for relative != "." {
-					if err := scope.ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {
+					if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {
 						return false, err
 					}
 					if hookGlob(last, path.Base(relative), windows) {

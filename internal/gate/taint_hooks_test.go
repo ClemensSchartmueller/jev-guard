@@ -109,7 +109,7 @@ func TestTaintHooks_PostEventsEscalateLaterEgress(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := "taint-hooks-" + strings.ReplaceAll(tc.name, " ", "-")
+			id := g.sessionID("taint-hooks-" + strings.ReplaceAll(tc.name, " ", "-"))
 			judged := len(g.judgeRequests())
 			got := g.run(tc.expected, tc.post(id))
 			if got.code != 0 {
@@ -176,7 +176,7 @@ func TestTaintHooks_PostEventsEscalateMCPPolicyAllow(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := "taint-policy-" + strings.ReplaceAll(tc.name, " ", "-")
+			id := g.sessionID("taint-policy-" + strings.ReplaceAll(tc.name, " ", "-"))
 			tc.pre[tc.sessionKey] = id
 			before := len(g.judgeRequests())
 
@@ -243,7 +243,7 @@ func TestTaintHooks_RetaintExtendsTaintLifetime(t *testing.T) {
 	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
-	id := "taint-hooks-retaint"
+	id := g.sessionID("retaint")
 	ttl := config.DefaultConfig().IntentTTL()
 	first := time.Now().Add(-ttl + 2500*time.Millisecond).UTC()
 	if err := session.SaveSession(&session.SessionState{
@@ -280,7 +280,7 @@ func TestTaintHooks_AntigravitySearchWebTaintsAndIsEgress(t *testing.T) {
 	t.Parallel()
 	g := newMCPGate(t)
 	g.taintMode = config.TaintModeEnforce
-	id := "taint-hooks-search-web"
+	id := g.sessionID("search-web")
 	search := func() map[string]interface{} {
 		p := g.antigravityPayload("search_web", map[string]interface{}{"query": "release notes"})
 		p["conversationId"] = id
@@ -349,13 +349,14 @@ func TestTaintHooks_MixedEnvelopesAreHeld(t *testing.T) {
 			t.Parallel()
 			g := newMCPGate(t)
 			g.taintMode = config.TaintModeEnforce
+			id := g.sessionID(tc.id)
 			judged := len(g.judgeRequests())
-			got := g.run(harness.HarnessUnknown, tc.payload(g, tc.id))
+			got := g.run(harness.HarnessUnknown, tc.payload(g, id))
 			requireMCPBlocked(t, harness.HarnessClaudeCode, got, "")
 			if len(g.judgeRequests()) != judged {
 				t.Fatal("sent a mixed envelope to the judge")
 			}
-			if state, err := session.LoadSession(tc.id); err != nil || state != nil {
+			if state, err := session.LoadSession(id); err != nil || state != nil {
 				t.Fatalf("mixed envelope wrote state: %+v, error %v", state, err)
 			}
 		})
@@ -366,7 +367,7 @@ func TestTaintHooks_DuplicatePostMarkerIsGated(t *testing.T) {
 	t.Parallel()
 	g := newMCPGate(t)
 	mcpCall := map[string]interface{}{"ServerName": "probe", "ToolName": "lookup", "Arguments": map[string]interface{}{"id": "a1"}}
-	p := g.antigravityPostToolUse("duplicate-marker", "call_mcp_tool", mcpCall, "x", "")
+	p := g.antigravityPostToolUse(g.sessionID("duplicate-marker"), "call_mcp_tool", mcpCall, "x", "")
 	p["ToolCall"] = map[string]interface{}{"id": "call_2", "name": "run_command", "args": map[string]interface{}{"CommandLine": "ls"}}
 	got := g.run(harness.HarnessUnknown, p)
 	if _, err := os.Stat(g.auditLog); err != nil {
@@ -387,7 +388,7 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		t.Parallel()
 		g := newMCPGate(t)
 		g.taintMode = config.TaintModeEnforce
-		id := "taint-hooks-oversized-antigravity"
+		id := g.sessionID("oversized-antigravity")
 		got := g.run(harness.HarnessAntigravity, g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, huge, ""))
 		if got.code != 0 || got.stdout != "{}\n" {
 			t.Fatalf("reply = exit %d stdout %.200q, want exit 0 and {}", got.code, got.stdout)
@@ -398,7 +399,7 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		t.Parallel()
 		g := newMCPGate(t)
 		g.taintMode = config.TaintModeEnforce
-		id := "taint-hooks-oversized-antigravity-error"
+		id := g.sessionID("oversized-antigravity-error")
 		// json.Marshal sorts object keys, matching the recorded failure
 		// envelope's conversationId, cwd, error, hookEventName order.
 		got := g.run(harness.HarnessAntigravity, g.antigravityPostToolUse(id, "call_mcp_tool", mcpCall, "", huge))
@@ -409,7 +410,7 @@ func TestTaintHooks_OversizedPostEventTaints(t *testing.T) {
 		t.Parallel()
 		g := newMCPGate(t)
 		g.taintMode = config.TaintModeEnforce
-		id := "taint-hooks-oversized-claude"
+		id := g.sessionID("oversized-claude")
 		p := g.claudePostToolUseFailure(id, "WebFetch")
 		p["hook_event_name"] = "PostToolUse"
 		p["tool_response"] = huge
@@ -479,7 +480,7 @@ func TestTaintHooks_AntigravityPostRecordsTaintBeforeDiagnostics(t *testing.T) {
 
 	t.Run("internal error", func(t *testing.T) {
 		var stderr bytes.Buffer
-		run(t, context.Background(), "post-panic", func(data []byte) (int, error) {
+		run(t, context.Background(), g.sessionID("post-panic"), func(data []byte) (int, error) {
 			if strings.Contains(string(data), diagnostic) {
 				panic("diagnostic write")
 			}
@@ -504,7 +505,7 @@ func TestTaintHooks_AntigravityPostRecordsTaintBeforeDiagnostics(t *testing.T) {
 			}
 		})
 		var stderr bytes.Buffer
-		run(t, ctx, "post-deadline", func(data []byte) (int, error) {
+		run(t, ctx, g.sessionID("post-deadline"), func(data []byte) (int, error) {
 			if strings.Contains(string(data), diagnostic) {
 				defer close(finished)
 				close(started)

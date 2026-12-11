@@ -224,3 +224,47 @@ func TestFastPath_UnresolvableDeclaredRootNeverAllowsSibling(t *testing.T) {
 		t.Error("invalid root broadened into ALLOW")
 	}
 }
+
+// Standalone package-level helpers join an enclosing boundary.BeginEvaluation scope
+// so callers that bracket multiple helpers with BeginEvaluation still hold them to
+// one shared path-resolution work budget.
+func TestStandaloneHelpersJoinActiveBeginEvaluation(t *testing.T) {
+	ws := limitWorkspace(t)
+	dirA := testpaths.NestedDirs(t, filepath.Join(ws, "a"), 16)
+	dirB := testpaths.NestedDirs(t, filepath.Join(ws, "b"), 16)
+	pathA := filepath.Join(dirA, "file")
+	pathB := filepath.Join(dirB, "file")
+	if err := os.WriteFile(pathA, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathB, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lower the work budget so one deep walk fits, but a second distinct tree exhausts it.
+	costA := int64(len(pathA) * 18)
+	defer boundary.SetWorkBudgetForTesting(costA)()
+
+	end := boundary.BeginEvaluation()
+	defer end()
+
+	// Spend most of the active evaluation budget via CheckAntiTampering on tree A.
+	if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: pathA, Cwd: ws}); res != nil {
+		t.Fatalf("CheckAntiTampering(pathA) = %+v, want nil", res)
+	}
+	// Filter.Evaluate on tree B joins the same enclosing scope and hits the budget limit.
+	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
+		ToolName:       "Read",
+		TargetPath:     pathB,
+		RawArgs:        map[string]interface{}{"file_path": pathB},
+		Cwd:            ws,
+		WorkspaceRoots: []string{ws},
+	})
+	if res == nil || res.Decision != harness.DecisionAsk || res.Source != sourceBoundaryLimit {
+		t.Fatalf("Filter.Evaluate(pathB) inside BeginEvaluation = %+v, want ASK %s", res, sourceBoundaryLimit)
+	}
+	// Filter.SensitiveReason also joins the exhausted scope and reports the limit.
+	if reason := NewDefaultFilter().SensitiveReason(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: pathB, Cwd: ws}); !strings.Contains(reason, "work budget") {
+		t.Fatalf("Filter.SensitiveReason(pathB) inside BeginEvaluation = %q, want work budget limit", reason)
+	}
+}

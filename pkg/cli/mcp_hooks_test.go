@@ -142,26 +142,10 @@ func TestInitChild(t *testing.T) {
 // are ones a later init and doctor recognise, and returns its output.
 func jevGuardInit(t *testing.T) func(cwd string, args ...string) string {
 	t.Helper()
-	name := "jev-guard"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	exe := filepath.Join(t.TempDir(), name)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	binary, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, binary, 0700); err != nil {
-		t.Fatal(err)
-	}
 	home := t.TempDir()
 	return func(cwd string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(exe, "-test.run=^TestInitChild$")
+		cmd := exec.Command(jevGuardTestExe, "-test.run=^TestInitChild$")
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), initChildArgs+"="+strings.Join(args, " "), "HOME="+home, "USERPROFILE="+home)
 		out, err := cmd.CombinedOutput()

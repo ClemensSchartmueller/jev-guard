@@ -279,13 +279,8 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer, runOpts
 	}
 
 	// One path resolution budget for the whole evaluation, as in the hook (runGate).
-	scope := boundary.NewScope()
-	loadConfig := runOpts.loadConfig
-	if loadConfig == nil {
-		loadConfig = config.LoadConfigForCall
-	}
-	cfg := loadConfig(call)
-	e := &fastpath.Evaluation{Scope: scope, Paths: &boundary.PathLookups{Scope: scope}}
+	cfg := defaultConfigLoader(runOpts.loadConfig)(call)
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
 	tampering := e.CheckAntiTampering(call)
 	intent := applyEvalIntent(call, cfg, o.intent)
 	var trace *gateTrace

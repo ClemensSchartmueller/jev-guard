@@ -837,13 +837,7 @@ func (f *Filter) resolveBoundaryChecker(call *harness.NormalizedToolCall, e *Eva
 	if f.boundaryChecker != nil {
 		return f.boundaryChecker
 	}
-	if e != nil {
-		if resolver := e.NewCallResolver(call); resolver != nil {
-			return resolver
-		}
-		return nil
-	}
-	if resolver := NewCallResolver(call); resolver != nil {
+	if resolver := e.NewCallResolver(call); resolver != nil {
 		return resolver
 	}
 	return nil
@@ -969,7 +963,7 @@ func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedT
 			return false, err
 		}
 		if operands, ok := e.trustedOperands(prefix, args); ok {
-			if trustedInspectionCommands[prefix].versionManaged && versionManagerFileInScope(call.Cwd, e.Scope) {
+			if trustedInspectionCommands[prefix].versionManaged && e.versionManagerFileInScope(call.Cwd) {
 				return false, nil
 			}
 			if !trustedInspectionCommands[prefix].pathOperands {

@@ -17,6 +17,25 @@ type PathLookups struct {
 	gitEntries    map[string]gitEntry
 }
 
+func (l *PathLookups) scope() *Scope {
+	if l == nil {
+		return nil
+	}
+	return l.Scope
+}
+
+// EvalSymlinks resolves path using this invocation's scope when set, or the
+// process-wide evaluation scope otherwise.
+func (l *PathLookups) EvalSymlinks(path string) (string, error) {
+	return l.scope().evalSymlinks(path)
+}
+
+// ChargeWork charges bounded analysis to this invocation's scope when set, or
+// to the process-wide evaluation scope otherwise.
+func (l *PathLookups) ChargeWork(n int) error {
+	return l.scope().chargeWork(n)
+}
+
 func isMissingLeaf(err error) bool {
 	// Win32 distinguishes a missing last component (ERROR_FILE_NOT_FOUND)
 	// from a missing or invalid prefix (ERROR_PATH_NOT_FOUND).

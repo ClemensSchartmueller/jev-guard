@@ -82,6 +82,10 @@ func newMCPGate(t *testing.T) *mcpGate {
 	return g
 }
 
+func (g *mcpGate) sessionID(suffix string) string {
+	return g.sessionPrefix + "-" + suffix
+}
+
 func (g *mcpGate) loadConfig(*harness.NormalizedToolCall) *config.Config {
 	cfg := config.DefaultConfig()
 	if g.mcpPolicy != "" {

@@ -214,8 +214,10 @@ func inTime(t *testing.T, call *harness.NormalizedToolCall) *harness.EvaluationR
 	}
 }
 
+// Parent stays serial while its subtests run in parallel so CPU-heavy cases
+// (notably substitutions) are not starved past inTime's 30s bound by unrelated
+// parallel gate tests under -race.
 func TestTranscriptGuardStaysLinear(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		command string

@@ -5,45 +5,42 @@ import (
 	"jev-guard/pkg/boundary"
 )
 
-// Evaluation shares lexical results, path lookups, and an optional boundary
-// resolution scope among the checks for one tool call. Each check still
+// Evaluation shares lexical results and path lookups (including any attached
+// boundary.Scope on Paths) among the checks for one tool call. Each check still
 // enforces its own budget and shell interpretation.
 //
 // The package-level helpers (CheckAntiTampering, Filter.Evaluate,
-// Filter.SensitiveReason) each start a fresh Scope; they do not join an
-// enclosing boundary.BeginEvaluation. To hold the checks for one tool call to a
-// single path-resolution budget, use one Evaluation for all of them
-// (Evaluation.CheckAntiTampering, Filter.EvaluateWith, Filter.SensitiveReasonWith).
+// Filter.SensitiveReason) join an enclosing boundary.BeginEvaluation when one
+// is active, or start a fresh isolated boundary.NewScope otherwise. To hold the
+// checks for one tool call to a single isolated path-resolution budget without
+// using the process-wide BeginEvaluation, construct one Evaluation with
+// Paths: &boundary.PathLookups{Scope: boundary.NewScope()} and pass it to
+// Evaluation.CheckAntiTampering, Filter.EvaluateWith, and Filter.SensitiveReasonWith.
 type Evaluation struct {
-	Scope *boundary.Scope
 	Paths *boundary.PathLookups
 	shell.LexCache
 	reads map[string]shellRead
 }
 
 func newScopedEvaluation() *Evaluation {
-	scope := boundary.NewScope()
-	return &Evaluation{Scope: scope, Paths: &boundary.PathLookups{Scope: scope}}
+	if boundary.HasActiveEvaluation() {
+		return &Evaluation{Paths: new(boundary.PathLookups)}
+	}
+	return &Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
 }
 
 func (e *Evaluation) pathLookups() *boundary.PathLookups {
 	if e == nil {
 		return nil
 	}
-	if e.Paths == nil && e.Scope != nil {
-		e.Paths = &boundary.PathLookups{Scope: e.Scope}
-	} else if e.Paths != nil && e.Paths.Scope == nil && e.Scope != nil {
-		e.Paths.Scope = e.Scope
-	}
 	return e.Paths
 }
 
 // beginScope ensures path resolutions within this evaluation share one budget.
-// When an explicit Scope is set, it is used directly without acquiring the
-// process-wide boundary mutex. Otherwise it falls back to boundary.BeginEvaluation.
+// When Paths carries an explicit Scope, it is used directly without acquiring
+// the process-wide boundary mutex. Otherwise it falls back to boundary.BeginEvaluation.
 func (e *Evaluation) beginScope() func() {
-	if e != nil && e.Scope != nil {
-		e.pathLookups()
+	if e != nil && e.Paths != nil && e.Paths.Scope != nil {
 		return func() {}
 	}
 	return boundary.BeginEvaluation()
