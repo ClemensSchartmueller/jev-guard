@@ -67,9 +67,59 @@ jobs:
         run: |
           go build -trimpath -ldflags="-s -w -X jev-guard/pkg/cli.Version=ci -X jev-guard/pkg/cli.Commit=${{ github.sha }} -X 'jev-guard/pkg/cli.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" -o dist/${{ matrix.output }} .
 
-  npm-launcher:
-    name: npm launcher
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: binary-${{ matrix.output }}
+          path: dist/${{ matrix.output }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release-pack-dry-run:
+    name: Release pack dry-run
+    needs: release-build
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: npm/jev-guard
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: ${{ runner.temp }}/binaries
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Embed binary checksums
+        env:
+          BINARIES: ${{ runner.temp }}/binaries
+        run: |
+          node scripts/write-checksums.js "$BINARIES" checksums.json
+          jq -e 'length == 5 and all(.[]; type == "string" and test("^[0-9a-f]{64}$"))' checksums.json
+
+      - name: Test and inspect npm package
+        run: |
+          npm test
+          npm pack --dry-run
+          npm pack --dry-run --json | jq -e 'any(.[0].files[]; .path == "checksums.json")'
+
+  npm-launcher:
+    name: npm launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     defaults:
       run:
         working-directory: npm/jev-guard
@@ -90,12 +140,17 @@ jobs:
         run: npm pack --dry-run
 
   test:
+    # macos-retry.yml matches this workflow's name (CI) and the job name
+    # prefix "Test (macos-"; keep them in sync when renaming.
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # macOS only on pushes to main: hosted macOS runners are often not
+        # assigned at all (#171), which would turn pull request runs red.
+        # macos-retry.yml re-runs the push job when that happens.
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest"]') }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -135,6 +190,10 @@ jobs:
       - name: Check Formatting
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+      - name: Test macOS retry decision
+        if: runner.os == 'Linux'
+        run: ./scripts/test-macos-retry.sh
 
       - name: Vet Code
         run: go vet ./...
