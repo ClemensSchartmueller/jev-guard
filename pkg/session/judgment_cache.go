@@ -19,12 +19,12 @@ var ErrUnsafeJudgmentCacheDir = errors.New("judgment cache directory or one of i
 // component is a symlink or a non-directory, and errSessionStateUnavailable when
 // the account home cannot be resolved.
 func CheckJudgmentCacheDir() (string, error) {
-	jevDir := GetJevguardDir()
-	if jevDir == "" {
+	judgmentsDir := GetJudgmentCacheDir()
+	if judgmentsDir == "" {
 		return "", errSessionStateUnavailable
 	}
-	cacheRoot := filepath.Join(jevDir, "cache")
-	judgmentsDir := filepath.Join(cacheRoot, "judgments")
+	cacheRoot := filepath.Dir(judgmentsDir)
+	jevDir := filepath.Dir(cacheRoot)
 	for _, dir := range []string{jevDir, cacheRoot, judgmentsDir} {
 		info, err := os.Lstat(dir)
 		if err != nil {

@@ -1,15 +1,26 @@
 //go:build windows
 
-package judgmentcache
+package fsutil
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
 )
+
+// Files are replaced while lock-free readers may have them open. Go's
+// os.ReadFile opens without FILE_SHARE_DELETE and os.Rename uses MoveFileEx,
+// so every rename over a file a reader holds open fails with a sharing
+// violation. OpenSharedFile/ReadSharedFile and ReplaceFile remove that
+// conflict: readers share delete access, and replacement uses POSIX semantics,
+// which unlinks the old file even while it is open. A reader keeps reading
+// the content it opened. Readers that do not share delete access (older
+// binaries, scanners) can still cause transient errors, which RetryTransient
+// handles.
 
 var procSetFileInformationByHandle = kernel32.NewProc("SetFileInformationByHandle")
 
@@ -27,6 +38,7 @@ const (
 	fileRenameInfoMinimumBytes = unsafe.Sizeof(fileRenameInfo{})
 )
 
+// fileRenameInfo mirrors FILE_RENAME_INFO with the Flags member of its union.
 type fileRenameInfo struct {
 	Flags          uint32
 	RootDirectory  syscall.Handle
@@ -34,11 +46,15 @@ type fileRenameInfo struct {
 	FileName       [1]uint16
 }
 
-func openSharedFile(path string) (*os.File, error) {
+// OpenSharedFile is os.Open, except that it opens the file with
+// FILE_SHARE_DELETE so a concurrent ReplaceFile or removal does not fail.
+func OpenSharedFile(path string) (*os.File, error) {
 	p, err := syscall.UTF16PtrFromString(longPath(path))
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
+	// Backup semantics, as in os.Open, so a directory fails on read with a
+	// permanent error instead of a retried access-denied open.
 	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, shareReadWriteDelete, nil, syscall.OPEN_EXISTING, fileFlagBackupSemantics, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -46,7 +62,22 @@ func openSharedFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
-func replaceFile(src, dst string) error {
+// ReadSharedFile is os.ReadFile through OpenSharedFile.
+func ReadSharedFile(path string) ([]byte, error) {
+	f, err := OpenSharedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// ReplaceFile renames src over dst. It first tries a POSIX-semantics rename,
+// which succeeds while readers that share delete access have dst open. On any
+// failure other than a missing file it falls back to os.Rename, so the old
+// behaviour is the floor wherever POSIX semantics are unsupported (FAT,
+// Windows before 10 1709, some network filesystems and filter drivers).
+func ReplaceFile(src, dst string) error {
 	err := posixRename(src, dst)
 	if err == nil {
 		return nil
@@ -57,6 +88,9 @@ func replaceFile(src, dst string) error {
 	return os.Rename(src, dst)
 }
 
+// longPath returns path in a form CreateFile and FILE_RENAME_INFO accept
+// beyond MAX_PATH: an absolute path, with the \\?\ prefix when it is long,
+// as os does internally.
 func longPath(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -89,12 +123,12 @@ func posixRename(src, dst string) error {
 	}
 	defer syscall.CloseHandle(h)
 
-	nameBytes := uintptr(len(name)-1) * 2
+	nameBytes := uintptr(len(name)-1) * 2 // without the terminating NUL
 	size := fileRenameInfoNameOffset + nameBytes + 2
 	if size < fileRenameInfoMinimumBytes {
 		size = fileRenameInfoMinimumBytes
 	}
-	buf := make([]uint64, (size+7)/8)
+	buf := make([]uint64, (size+7)/8) // 8-byte aligned, like the C struct
 	info := (*fileRenameInfo)(unsafe.Pointer(&buf[0]))
 	info.Flags = fileRenameFlagReplaceIfExists | fileRenameFlagPOSIXSemantics
 	info.FileNameLength = uint32(nameBytes)

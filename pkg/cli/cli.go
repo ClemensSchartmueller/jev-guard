@@ -539,13 +539,30 @@ func (r *Runner) failIngest(sessionID, message string) (Action, int) {
 
 func (r *Runner) handleCacheClear(args []string) (Action, int) {
 	judgmentsOnly := false
-	for _, arg := range args {
-		switch strings.ToLower(arg) {
+	hasAll := false
+	hasSession := false
+	for i := 0; i < len(args); i++ {
+		if _, ok := parseFlagValue(args, &i, "-s", "--session", "--session-id", "--session_id"); ok {
+			hasSession = true
+			continue
+		}
+		switch strings.ToLower(args[i]) {
 		case "-j", "--judgments":
 			judgmentsOnly = true
+		case "-a", "--all":
+			hasAll = true
+		default:
+			fmt.Fprintf(r.Stderr, "Error: unknown flag for cache clear: %s\n", args[i])
+			fmt.Fprintln(r.Stderr, "Usage: jev-guard cache clear [--session <id> | --all | --judgments]")
+			return ActionHandled, 1
 		}
 	}
 	if judgmentsOnly {
+		if hasAll || hasSession {
+			fmt.Fprintln(r.Stderr, "Error: --judgments cannot be combined with --all or --session (use --all to clear both sessions and cached judgments)")
+			fmt.Fprintln(r.Stderr, "Usage: jev-guard cache clear [--session <id> | --all | --judgments]")
+			return ActionHandled, 1
+		}
 		removed, err := judgmentcache.Clear()
 		if err != nil {
 			fmt.Fprintf(r.Stderr, "Error: failed to clear judgment cache: %v\n", err)
@@ -743,6 +760,8 @@ func (r *Runner) handleStatus() (Action, int) {
 	if stats, statsErr := judgmentcache.Stats(); statsErr == nil {
 		fmt.Fprintf(r.Stdout, "  Judgment Cache:     %d active, %d expired (%d bytes) in %s\n",
 			stats.ActiveEntries, stats.ExpiredEntries, stats.TotalBytes, stats.Dir)
+	} else {
+		fmt.Fprintf(r.Stdout, "  Judgment Cache:     unavailable (%v)\n", statsErr)
 	}
 	fmt.Fprintf(r.Stdout, "  Antigravity transcript intent: %s\n", transcriptIntent)
 	fmt.Fprintf(r.Stdout, "  Active Sessions:    %d\n", len(scan.Active))

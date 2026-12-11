@@ -1,7 +1,6 @@
 package judgmentcache
 
 import (
-	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"jev-guard/internal/fsutil"
 	"jev-guard/pkg/session"
 )
 
@@ -22,7 +22,7 @@ var (
 	sweepNow      = time.Now
 	sweepLstat    = os.Lstat
 	sweepReadDir  = os.ReadDir
-	sweepOpenFile = openSharedFile
+	sweepOpenFile = fsutil.OpenSharedFile
 	sweepRemove   = os.Remove
 
 	// sweepStartShard picks the shard a pass starts from, so passes that run
@@ -58,10 +58,10 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 		return
 	}
 	defer f.Close()
-	if locked, err := tryLockFile(f); !locked || err != nil {
+	if locked, err := fsutil.TryLockFile(f); !locked || err != nil {
 		return
 	}
-	defer func() { _ = unlockFile(f) }()
+	defer func() { _ = fsutil.UnlockFile(f) }()
 	if sweepLockedHook != nil {
 		sweepLockedHook()
 	}
@@ -80,7 +80,7 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 // the regular file named by stamp. Anything else skips maintenance so the
 // stamp's truncate and write never reach another file.
 func openSweepStamp(stamp string) (*os.File, bool) {
-	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_RDWR|openNoFollow, 0600)
+	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_RDWR|fsutil.OpenNoFollow, 0600)
 	if err != nil {
 		return nil, false
 	}
@@ -103,7 +103,7 @@ func recentSweep(info os.FileInfo) bool {
 }
 
 func markSweepStamp(f *os.File) bool {
-	if err := touchLockFile(f); err != nil {
+	if err := fsutil.TouchLockFile(f); err != nil {
 		return false
 	}
 	if err := f.Truncate(0); err != nil {
@@ -291,7 +291,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				break
 			}
 			inspectedInShard++
-			data, err := readSweepFile(fullPath, maxCacheEntryBytes)
+			data, err := fsutil.ReadFileLimited(sweepOpenFile, fullPath, maxCacheEntryBytes)
 			if err != nil {
 				if !os.IsNotExist(err) && budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
@@ -301,7 +301,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			parsed, ok := decodeEntry(data)
-			if !ok || !now.Before(parsed.ExpiresAt) {
+			if !ok || entryExpired(parsed, now, MaxTTL) {
 				if budget.scanStep() && sweepRemove(fullPath) == nil {
 					removed++
 				} else {
@@ -387,20 +387,4 @@ func Sweep(maxEntries int, maxBytes int64) int {
 	}
 
 	return removed
-}
-
-func readSweepFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := sweepOpenFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return data, nil
 }

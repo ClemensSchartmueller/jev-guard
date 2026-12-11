@@ -667,21 +667,13 @@ func pathProofResolvable(target, cwd string) bool {
 	}
 }
 
-func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, error) {
-	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-
-	return client.EvaluateWithPathVerification(ctx, call, pathVerified)
-}
-
 func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, bool, error) {
 	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
 	var cacheKey string
 	if cfg.IsJudgmentCacheEnabled() && client.APIKey != "" && config.ValidateBaseURL(client.BaseURL) == nil {
 		if key, err := client.CacheKey(call, pathVerified); err == nil {
 			cacheKey = key
-			if cached, hit := judgmentcache.Lookup(cacheKey, call.UserIntent != "", pathVerified); hit {
+			if cached, hit := judgmentcache.Lookup(cacheKey, call.UserIntent != "", pathVerified, cfg.JudgmentCacheTTL()); hit {
 				return cached, true, nil
 			}
 		}

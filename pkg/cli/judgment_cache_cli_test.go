@@ -79,3 +79,30 @@ func TestCLI_CacheStatsAndClearJudgments(t *testing.T) {
 		t.Fatalf("expected session cleared after clear --all, got s=%+v err=%v", s, err)
 	}
 }
+
+func TestCLI_CacheClearRejectsUnknownAndConflictingFlags(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"cache", "clear", "--bogus"}, "unknown flag"},
+		{"conflicting judgments and all", []string{"cache", "clear", "--judgments", "--all"}, "cannot be combined"},
+		{"conflicting judgments and session", []string{"cache", "clear", "--judgments", "--session", "s1"}, "cannot be combined"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			runner := NewRunner(&stdout, &stderr, func() bool { return false })
+			action, code := runner.EvaluateArgs(tc.args)
+			if action != ActionHandled || code != 1 {
+				t.Fatalf("%s: got action=%v code=%d stderr=%q, want exit 1", tc.name, action, code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("%s: stderr = %q, want substring %q", tc.name, stderr.String(), tc.want)
+			}
+		})
+	}
+}

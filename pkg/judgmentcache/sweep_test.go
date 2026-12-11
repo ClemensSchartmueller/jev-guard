@@ -43,12 +43,12 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 
 	// Oldest 2 active entries should be evicted; newest 3 must remain intact.
 	for i := 0; i < 2; i++ {
-		if _, ok := Lookup(activeKeys[i], false, false); ok {
+		if _, ok := Lookup(activeKeys[i], false, false, 5*time.Minute); ok {
 			t.Fatalf("expected oldest active entry %d to be evicted", i)
 		}
 	}
 	for i := 2; i < 5; i++ {
-		if _, ok := Lookup(activeKeys[i], false, false); !ok {
+		if _, ok := Lookup(activeKeys[i], false, false, 5*time.Minute); !ok {
 			t.Fatalf("expected newer active entry %d to remain intact", i)
 		}
 	}

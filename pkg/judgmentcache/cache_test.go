@@ -44,16 +44,16 @@ func TestStoreAndLookup(t *testing.T) {
 	key := testKey("store-and-lookup")
 	want := sampleJudgments(true, false)
 
-	if got, ok := Lookup(key, true, false); ok || got != nil {
+	if got, ok := Lookup(key, true, false, 5*time.Minute); ok || got != nil {
 		t.Fatalf("expected initial cache miss, got (%+v, %t)", got, ok)
 	}
 	if err := Store(key, want, 5*time.Minute); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 
-	path, ok := EntryPath(key)
+	path, ok := entryPath(key)
 	if !ok {
-		t.Fatal("EntryPath returned false")
+		t.Fatal("entryPath returned false")
 	}
 	if filepath.Base(filepath.Dir(path)) != key[:2] {
 		t.Fatalf("expected shard dir %q, got path %q", key[:2], path)
@@ -70,7 +70,7 @@ func TestStoreAndLookup(t *testing.T) {
 		}
 	}
 
-	got, ok := Lookup(key, true, false)
+	got, ok := Lookup(key, true, false, 5*time.Minute)
 	if !ok || got == nil {
 		t.Fatalf("expected cache hit, got (%+v, %t)", got, ok)
 	}
@@ -90,17 +90,70 @@ func TestLookupExpiresAndDeletesEntry(t *testing.T) {
 	if err := Store(key, sampleJudgments(false, false), 60*time.Second); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
-	if _, ok := Lookup(key, false, false); !ok {
+	if _, ok := Lookup(key, false, false, 60*time.Second); !ok {
 		t.Fatal("expected hit before TTL")
 	}
 
 	now = now.Add(61 * time.Second)
-	if got, ok := Lookup(key, false, false); ok || got != nil {
+	if got, ok := Lookup(key, false, false, 60*time.Second); ok || got != nil {
 		t.Fatalf("expected miss after TTL, got (%+v, %t)", got, ok)
 	}
-	path, _ := EntryPath(key)
+	path, _ := entryPath(key)
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected expired file to be removed, lstat err=%v", err)
+	}
+}
+
+func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origNow := cacheNow
+	t.Cleanup(func() { cacheNow = origNow })
+	cacheNow = func() time.Time { return now }
+
+	// Lowering maxTTL shortens already-written entries based on CreatedAt.
+	key := testKey("lowered-ttl")
+	if err := Store(key, sampleJudgments(false, false), 5*time.Minute); err != nil {
+		t.Fatalf("Store failed: %v", err)
+	}
+	now = now.Add(30 * time.Second)
+	if _, ok := Lookup(key, false, false, time.Minute); !ok {
+		t.Fatal("expected hit within lowered 1m TTL at +30s")
+	}
+	now = now.Add(31 * time.Second) // +61s total
+	if got, ok := Lookup(key, false, false, time.Minute); ok || got != nil {
+		t.Fatalf("expected miss after lowered 1m TTL at +61s, got (%+v, %t)", got, ok)
+	}
+
+	// Far-future ExpiresAt without CreatedAt is rejected and deleted.
+	farKey := testKey("far-future-no-created")
+	farPath, _ := entryPath(farKey)
+	if err := os.MkdirAll(filepath.Dir(farPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"version":1,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`
+	if err := os.WriteFile(farPath, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := Lookup(farKey, false, false, MaxTTL); ok || got != nil {
+		t.Fatalf("expected miss for far-future expires_at, got (%+v, %t)", got, ok)
+	}
+	if _, err := os.Lstat(farPath); !os.IsNotExist(err) {
+		t.Fatalf("expected far-future file to be deleted, lstat err=%v", err)
+	}
+
+	// Far-future ExpiresAt with CreatedAt is also rejected.
+	farCreatedKey := testKey("far-future-with-created")
+	farCreatedPath, _ := entryPath(farCreatedKey)
+	if err := os.MkdirAll(filepath.Dir(farCreatedPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bodyWithCreated := fmt.Sprintf(`{"version":1,"created_at":%q,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, now.Format(time.RFC3339))
+	if err := os.WriteFile(farCreatedPath, []byte(bodyWithCreated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := Lookup(farCreatedKey, false, false, MaxTTL); ok || got != nil {
+		t.Fatalf("expected miss for far-future expires_at with created_at, got (%+v, %t)", got, ok)
 	}
 }
 
@@ -120,14 +173,14 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			key := testKey("corrupt-" + tc.name)
-			path, _ := EntryPath(key)
+			path, _ := entryPath(key)
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if got, ok := Lookup(key, false, false); ok || got != nil {
+			if got, ok := Lookup(key, false, false, 5*time.Minute); ok || got != nil {
 				t.Fatalf("expected miss for %s, got (%+v, %t)", tc.name, got, ok)
 			}
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -140,7 +193,7 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 func TestLookupRejectsSymlinkEntry(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("symlink-entry")
-	path, _ := EntryPath(key)
+	path, _ := entryPath(key)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +204,7 @@ func TestLookupRejectsSymlinkEntry(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if got, ok := Lookup(key, false, false); ok || got != nil {
+	if got, ok := Lookup(key, false, false, 5*time.Minute); ok || got != nil {
 		t.Fatalf("expected symlink entry to be rejected as miss, got (%+v, %t)", got, ok)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -183,7 +236,7 @@ func TestConcurrentLockFreeStoreAndLookup(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				if got, ok := Lookup(key, false, true); ok && *got != *want {
+				if got, ok := Lookup(key, false, true, 5*time.Minute); ok && *got != *want {
 					errs <- fmt.Errorf("reader %d saw corrupt judgment %+v", id, *got)
 					return
 				}
@@ -195,7 +248,7 @@ func TestConcurrentLockFreeStoreAndLookup(t *testing.T) {
 	for err := range errs {
 		t.Fatal(err)
 	}
-	got, ok := Lookup(key, false, true)
+	got, ok := Lookup(key, false, true, 5*time.Minute)
 	if !ok || got == nil || *got != *want {
 		t.Fatalf("final lookup = (%+v, %t), want %+v", got, ok, want)
 	}

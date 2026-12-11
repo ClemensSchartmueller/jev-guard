@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"jev-guard/internal/fsutil"
 	"jev-guard/pkg/evaluator"
 	"jev-guard/pkg/session"
 )
@@ -18,6 +18,9 @@ import (
 const (
 	// EntrySchemaVersion is the on-disk JSON schema version for cached judgment entries.
 	EntrySchemaVersion = 1
+
+	// MaxTTL is the hard upper bound on how long any cached judgment may remain valid (24 hours).
+	MaxTTL = 24 * time.Hour
 
 	// maxCacheEntryBytes bounds the size of a single cache file read from disk.
 	maxCacheEntryBytes = 64 << 10
@@ -27,9 +30,10 @@ const (
 var ErrCacheUnavailable = errors.New("judgment cache unavailable: cannot resolve the OS account home")
 
 // CacheEntry is the on-disk representation of a cached semantic judgment.
-// It stores only the schema version, expiration timestamp, and validated JevJudgments.
+// It stores only the schema version, timestamps, and validated JevJudgments.
 type CacheEntry struct {
 	Version   int                    `json:"version"`
+	CreatedAt time.Time              `json:"created_at,omitempty"`
 	ExpiresAt time.Time              `json:"expires_at"`
 	Judgments evaluator.JevJudgments `json:"judgments"`
 }
@@ -57,9 +61,9 @@ func CacheDir() string {
 	return session.GetJudgmentCacheDir()
 }
 
-// EntryPath returns the content-addressed path <CacheDir>/<key[:2]>/<key>.json
+// entryPath returns the content-addressed path <CacheDir>/<key[:2]>/<key>.json
 // when key is a valid 64-character lowercase hex SHA-256 digest and CacheDir is available.
-func EntryPath(key string) (string, bool) {
+func entryPath(key string) (string, bool) {
 	dir := CacheDir()
 	if dir == "" || !isValidKey(key) {
 		return "", false
@@ -67,37 +71,59 @@ func EntryPath(key string) (string, bool) {
 	return filepath.Join(dir, key[:2], key+".json"), true
 }
 
-func isValidKey(key string) bool {
-	if len(key) != 64 {
+func isLowerHex(s string, length int) bool {
+	if len(s) != length {
 		return false
 	}
-	for i := 0; i < len(key); i++ {
-		c := key[i]
+	for i := 0; i < length; i++ {
+		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}
 	return true
+}
+
+func isValidKey(key string) bool {
+	return isLowerHex(key, 64)
 }
 
 func isHexShard(name string) bool {
-	if len(name) != 2 {
-		return false
-	}
-	for i := 0; i < 2; i++ {
-		c := name[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return isLowerHex(name, 2)
 }
 
-// Lookup returns a validated, non-expired cached judgment for key.
+// entryExpired reports whether entry is expired or exceeds the allowed TTL window
+// at time now. Lowering the configured maxTTL shortens already-written entries
+// (via CreatedAt + maxTTL when present, or capping ExpiresAt to now + maxTTL),
+// and far-future timestamps are rejected.
+func entryExpired(entry *CacheEntry, now time.Time, maxTTL time.Duration) bool {
+	if maxTTL <= 0 {
+		return true
+	}
+	if maxTTL > MaxTTL {
+		maxTTL = MaxTTL
+	}
+	if !now.Before(entry.ExpiresAt) {
+		return true
+	}
+	if !entry.CreatedAt.IsZero() {
+		if entry.CreatedAt.After(now) || entry.ExpiresAt.After(entry.CreatedAt.Add(MaxTTL)) {
+			return true
+		}
+		effectiveExpiry := entry.CreatedAt.Add(maxTTL)
+		if entry.ExpiresAt.Before(effectiveExpiry) {
+			effectiveExpiry = entry.ExpiresAt
+		}
+		return !now.Before(effectiveExpiry)
+	}
+	return entry.ExpiresAt.After(now.Add(maxTTL))
+}
+
+// Lookup returns a validated, non-expired cached judgment for key within maxTTL.
 // Unreadable, corrupt, symlinked, invalid, or expired files are treated as
 // cache misses and removed safely without failing closed.
-func Lookup(key string, hasIntent, pathVerified bool) (*evaluator.JevJudgments, bool) {
-	if !isValidKey(key) {
+func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*evaluator.JevJudgments, bool) {
+	if !isValidKey(key) || maxTTL <= 0 {
 		return nil, false
 	}
 	dir, err := session.CheckJudgmentCacheDir()
@@ -108,29 +134,29 @@ func Lookup(key string, hasIntent, pathVerified bool) (*evaluator.JevJudgments, 
 	if !isSafeExistingDir(shardDir) {
 		return nil, false
 	}
-	entryPath := filepath.Join(shardDir, key+".json")
-	info, err := os.Lstat(entryPath)
+	path := filepath.Join(shardDir, key+".json")
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, false
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		_ = os.Remove(entryPath)
+		_ = os.Remove(path)
 		return nil, false
 	}
 	if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
-		_ = os.Remove(entryPath)
+		_ = os.Remove(path)
 		return nil, false
 	}
-	data, err := readSharedFileLimited(entryPath, maxCacheEntryBytes)
+	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, path, maxCacheEntryBytes)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			_ = os.Remove(entryPath)
+			_ = os.Remove(path)
 		}
 		return nil, false
 	}
 	entry, ok := decodeEntry(data)
-	if !ok || !cacheNow().Before(entry.ExpiresAt) || !evaluator.ValidateJudgments(&entry.Judgments, hasIntent, pathVerified) {
-		_ = os.Remove(entryPath)
+	if !ok || entryExpired(entry, cacheNow(), maxTTL) || !evaluator.ValidateJudgments(&entry.Judgments, hasIntent, pathVerified) {
+		_ = os.Remove(path)
 		return nil, false
 	}
 	j := entry.Judgments
@@ -143,12 +169,15 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) err
 	if !isValidKey(key) || judgments == nil || ttl <= 0 {
 		return nil
 	}
-	jevDir := session.GetJevguardDir()
-	if jevDir == "" {
+	if ttl > MaxTTL {
+		ttl = MaxTTL
+	}
+	judgmentsDir := session.GetJudgmentCacheDir()
+	if judgmentsDir == "" {
 		return nil
 	}
-	cacheRoot := filepath.Join(jevDir, "cache")
-	judgmentsDir := filepath.Join(cacheRoot, "judgments")
+	cacheRoot := filepath.Dir(judgmentsDir)
+	jevDir := filepath.Dir(cacheRoot)
 	shardDir := filepath.Join(judgmentsDir, key[:2])
 
 	for _, dir := range []string{jevDir, cacheRoot, judgmentsDir, shardDir} {
@@ -157,9 +186,11 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) err
 		}
 	}
 
+	now := cacheNow().UTC()
 	entry := CacheEntry{
 		Version:   EntrySchemaVersion,
-		ExpiresAt: cacheNow().UTC().Add(ttl),
+		CreatedAt: now,
+		ExpiresAt: now.Add(ttl),
 		Judgments: *judgments,
 	}
 	data, err := json.Marshal(entry)
@@ -173,7 +204,7 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) err
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to write temporary judgment cache file: %w", err)
 	}
-	if err := replaceFile(tempPath, targetPath); err != nil {
+	if err := fsutil.RenameWithRetry(tempPath, targetPath); err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to commit judgment cache file: %w", err)
 	}
@@ -188,7 +219,7 @@ func Stats() (*CacheStats, error) {
 	}
 	stats := &CacheStats{Dir: dir}
 	if _, err := session.CheckJudgmentCacheDir(); err != nil {
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrUnsafeJudgmentCacheDir) {
+		if errors.Is(err, os.ErrNotExist) {
 			return stats, nil
 		}
 		return nil, fmt.Errorf("failed to inspect judgment cache directory: %w", err)
@@ -230,7 +261,7 @@ func Stats() (*CacheStats, error) {
 			}
 			stats.TotalEntries++
 			stats.TotalBytes += fInfo.Size()
-			data, err := readSharedFileLimited(fullPath, maxCacheEntryBytes)
+			data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, fullPath, maxCacheEntryBytes)
 			if err != nil {
 				stats.CorruptEntries++
 				continue
@@ -240,7 +271,7 @@ func Stats() (*CacheStats, error) {
 				stats.CorruptEntries++
 				continue
 			}
-			if !now.Before(parsed.ExpiresAt) {
+			if entryExpired(parsed, now, MaxTTL) {
 				stats.ExpiredEntries++
 			} else {
 				stats.ActiveEntries++
@@ -289,20 +320,4 @@ func ensurePrivateDir(dir string) error {
 func isSafeExistingDir(dir string) bool {
 	info, err := os.Lstat(dir)
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
-}
-
-func readSharedFileLimited(path string, maxBytes int64) ([]byte, error) {
-	f, err := openSharedFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, errors.New("cache entry exceeds size limit")
-	}
-	return data, nil
 }

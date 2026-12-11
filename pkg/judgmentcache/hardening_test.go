@@ -31,7 +31,7 @@ func TestStoreRemovesTempFileWhenWriteFails(t *testing.T) {
 	if err := Store(key, sampleJudgments(false, false), time.Minute); err == nil {
 		t.Fatal("expected Store to report the write failure")
 	}
-	path, _ := EntryPath(key)
+	path, _ := entryPath(key)
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +83,11 @@ func TestCacheRejectsSymlinkedAncestor(t *testing.T) {
 	key := testKey("symlinked-ancestor")
 	outsideEntry, outsideKeep := linkCacheRootOutside(t, key)
 
-	if got, ok := Lookup(key, false, false); ok || got != nil {
+	if got, ok := Lookup(key, false, false, time.Hour); ok || got != nil {
 		t.Fatalf("expected miss through symlinked cache ancestor, got (%+v, %t)", got, ok)
+	}
+	if _, err := Stats(); !errors.Is(err, session.ErrUnsafeJudgmentCacheDir) {
+		t.Fatalf("expected Stats to report ErrUnsafeJudgmentCacheDir, got %v", err)
 	}
 	if _, err := Clear(); err == nil {
 		t.Fatal("expected Clear to refuse a symlinked cache ancestor")
@@ -111,7 +114,7 @@ func TestClearReportsRemovalFailure(t *testing.T) {
 	if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	path, _ := EntryPath(key)
+	path, _ := entryPath(key)
 	shard := filepath.Dir(path)
 	if err := os.Chmod(shard, 0500); err != nil {
 		t.Fatal(err)

@@ -581,7 +581,7 @@ func ClearAllSessions() error {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
 	if _, err := ClearJudgmentCache(); err != nil {
-		return err
+		return fmt.Errorf("sessions cleared, but failed to clear judgment cache: %w", err)
 	}
 	return nil
 }
