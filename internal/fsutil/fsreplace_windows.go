@@ -1,6 +1,6 @@
 //go:build windows
 
-package session
+package fsutil
 
 import (
 	"errors"
@@ -12,15 +12,15 @@ import (
 	"unsafe"
 )
 
-// Session files are replaced while lock-free readers may have them open. Go's
+// Files are replaced while lock-free readers may have them open. Go's
 // os.ReadFile opens without FILE_SHARE_DELETE and os.Rename uses MoveFileEx,
 // so every rename over a file a reader holds open fails with a sharing
-// violation and is retried while the writer holds the session lock (#172).
-// readSharedFile and replaceFile remove that conflict: readers share delete
-// access, and the replacement uses POSIX semantics, which unlinks the old
-// file even while it is open. A reader keeps reading the content it opened.
-// Readers that do not share delete access (older binaries, scanners) can
-// still cause transient errors, which retryTransient handles as before.
+// violation. OpenSharedFile/ReadSharedFile and ReplaceFile remove that
+// conflict: readers share delete access, and replacement uses POSIX semantics,
+// which unlinks the old file even while it is open. A reader keeps reading
+// the content it opened. Readers that do not share delete access (older
+// binaries, scanners) can still cause transient errors, which RetryTransient
+// handles.
 
 var procSetFileInformationByHandle = kernel32.NewProc("SetFileInformationByHandle")
 
@@ -46,9 +46,9 @@ type fileRenameInfo struct {
 	FileName       [1]uint16
 }
 
-// openSharedFile is os.Open, except that it opens the file with
-// FILE_SHARE_DELETE so a concurrent replaceFile or removal does not fail.
-func openSharedFile(path string) (*os.File, error) {
+// OpenSharedFile is os.Open, except that it opens the file with
+// FILE_SHARE_DELETE so a concurrent ReplaceFile or removal does not fail.
+func OpenSharedFile(path string) (*os.File, error) {
 	p, err := syscall.UTF16PtrFromString(longPath(path))
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -62,9 +62,9 @@ func openSharedFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
-// readSharedFile is os.ReadFile through openSharedFile.
-func readSharedFile(path string) ([]byte, error) {
-	f, err := openSharedFile(path)
+// ReadSharedFile is os.ReadFile through OpenSharedFile.
+func ReadSharedFile(path string) ([]byte, error) {
+	f, err := OpenSharedFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -72,12 +72,12 @@ func readSharedFile(path string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-// replaceFile renames src over dst. It first tries a POSIX-semantics rename,
+// ReplaceFile renames src over dst. It first tries a POSIX-semantics rename,
 // which succeeds while readers that share delete access have dst open. On any
 // failure other than a missing file it falls back to os.Rename, so the old
 // behaviour is the floor wherever POSIX semantics are unsupported (FAT,
 // Windows before 10 1709, some network filesystems and filter drivers).
-func replaceFile(src, dst string) error {
+func ReplaceFile(src, dst string) error {
 	err := posixRename(src, dst)
 	if err == nil {
 		return nil

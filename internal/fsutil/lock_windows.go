@@ -1,6 +1,6 @@
 //go:build windows
 
-package session
+package fsutil
 
 import (
 	"errors"
@@ -9,6 +9,10 @@ import (
 	"time"
 	"unsafe"
 )
+
+// OpenNoFollow is 0 on Windows where os.OpenFile has no O_NOFOLLOW equivalent;
+// callers verify file identity with os.Lstat and os.SameFile.
+const OpenNoFollow = 0
 
 var (
 	kernel32         = syscall.NewLazyDLL("kernel32.dll")
@@ -21,9 +25,9 @@ const (
 	lockfileExclusiveLock   = 0x00000002
 )
 
-// tryLockFile takes a non-blocking exclusive LockFileEx lock on the first
+// TryLockFile takes a non-blocking exclusive LockFileEx lock on the first
 // byte of f. It reports false with a nil error when another handle holds it.
-func tryLockFile(f *os.File) (bool, error) {
+func TryLockFile(f *os.File) (bool, error) {
 	var ol syscall.Overlapped
 	r, _, err := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r != 0 {
@@ -35,7 +39,8 @@ func tryLockFile(f *os.File) (bool, error) {
 	return false, err
 }
 
-func unlockFile(f *os.File) error {
+// UnlockFile releases the LockFileEx lock held on f.
+func UnlockFile(f *os.File) error {
 	var ol syscall.Overlapped
 	r, _, err := procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r == 0 {
@@ -44,21 +49,19 @@ func unlockFile(f *os.File) error {
 	return nil
 }
 
-// touchLockFile sets the lock file's modification time to now, through the
+// TouchLockFile sets the lock file's modification time to now, through the
 // open handle (opening the path again would hit a sharing violation).
-func touchLockFile(f *os.File) error {
+func TouchLockFile(f *os.File) error {
 	ft := syscall.NsecToFiletime(time.Now().UnixNano())
 	return syscall.SetFileTime(syscall.Handle(f.Fd()), nil, nil, &ft)
 }
 
-// removeLockedFile releases the lock and then deletes the lock file. Windows
+// RemoveLockedFile releases the lock and then deletes the lock file. Windows
 // cannot delete a file while any handle is open on it, because Go opens files
-// without FILE_SHARE_DELETE, so the deletion has to come after the close. A
-// process that opens the file in between holds a handle, and the deletion
-// then fails, which is ignored: the file stays and that process keeps a valid
-// lock. verifyLock also covers a file pending deletion. Errors are ignored.
-func removeLockedFile(path string, f *os.File) {
-	_ = unlockFile(f)
+// without FILE_SHARE_DELETE, so the deletion has to come after the close.
+// Errors are ignored.
+func RemoveLockedFile(path string, f *os.File) {
+	_ = UnlockFile(f)
 	_ = f.Close()
 	_ = os.Remove(path)
 }

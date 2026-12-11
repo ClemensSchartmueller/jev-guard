@@ -1,10 +1,10 @@
 //go:build !windows
 
-package session
+package fsutil
 
-// isTransientFSError reports whether err is worth retrying. On POSIX systems
+// IsTransientFSError reports whether err is worth retrying. On POSIX systems
 // rename(2) atomically replaces the target even while readers hold it open,
 // so no filesystem error is considered transient.
-func isTransientFSError(err error) bool {
+func IsTransientFSError(err error) bool {
 	return false
 }

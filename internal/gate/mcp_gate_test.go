@@ -91,6 +91,10 @@ func newMCPGate(t *testing.T) *mcpGate {
 		cfg.APIKey, cfg.BaseURL = "test-key", g.judgeURL
 		cfg.AuditLogPath = g.auditLog
 		cfg.TaintMode = g.taintMode
+		// mcpGate tests verify whether MCP calls bypass local floors by counting
+		// HTTP requests to the judge stub across repeated identical payloads.
+		cacheDisabled := false
+		cfg.JudgmentCacheEnabled = &cacheDisabled
 		if g.noFast {
 			disabled := false
 			cfg.FastpathEnabled = &disabled

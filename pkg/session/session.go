@@ -131,6 +131,16 @@ func GetSessionsDir() string {
 	return filepath.Join(dir, "sessions")
 }
 
+// GetJudgmentCacheDir returns the directory where cached semantic judgments reside,
+// or "" when the account home is unavailable.
+func GetJudgmentCacheDir() string {
+	dir := GetJevguardDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "cache", "judgments")
+}
+
 var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
 
 // hashedSessionPrefix starts the file name of every session ID that is not stored
@@ -552,26 +562,26 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files, including legacy files and markers.
+// ClearAllSessions deletes all cached session files, including legacy files, markers,
+// and cached semantic judgments under ~/.jevguard/cache/judgments/.
 func ClearAllSessions() error {
 	sessionsDir := GetSessionsDir()
 	if sessionsDir == "" {
 		return errSessionStateUnavailable
 	}
-	entries, err := os.ReadDir(sessionsDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
+	if entries, err := os.ReadDir(sessionsDir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			_, _, isMarker := parseMarkerName(name)
+			if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
+				_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
+			}
 		}
+	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
-
-	for _, entry := range entries {
-		name := entry.Name()
-		_, _, isMarker := parseMarkerName(name)
-		if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
-			_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
-		}
+	if _, err := ClearJudgmentCache(); err != nil {
+		return fmt.Errorf("sessions cleared, but failed to clear judgment cache: %w", err)
 	}
 	return nil
 }

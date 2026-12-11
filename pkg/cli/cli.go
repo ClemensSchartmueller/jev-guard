@@ -14,6 +14,7 @@ import (
 
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
+	"jev-guard/pkg/judgmentcache"
 	"jev-guard/pkg/session"
 )
 
@@ -124,7 +125,7 @@ func (r *Runner) handleStartupError(args []string, err error) (Action, int) {
 		case "doctor", "status", "-v", "--version", "-version", "version", "-h", "--help", "-help", "help":
 			return r.handleArgs(args)
 		case "cache":
-			if len(args) == 1 || strings.EqualFold(args[1], "status") {
+			if len(args) == 1 || strings.EqualFold(args[1], "status") || strings.EqualFold(args[1], "stats") {
 				return r.handleArgs(args)
 			}
 		}
@@ -149,13 +150,16 @@ func (r *Runner) handleArgs(args []string) (Action, int) {
 		if len(args) == 1 {
 			return r.handleStatus()
 		}
-		if strings.EqualFold(args[1], "clear") {
-			return r.handleClearIntent(args[2:])
-		}
-		if strings.EqualFold(args[1], "status") {
+		switch strings.ToLower(args[1]) {
+		case "clear":
+			return r.handleCacheClear(args[2:])
+		case "status":
 			return r.handleStatus()
+		case "stats":
+			return r.handleCacheStats()
+		default:
+			return r.handleUnknown(args[0] + " " + args[1])
 		}
-		return r.handleUnknown(args[0] + " " + args[1])
 	case "status":
 		return r.handleStatus()
 	case "config":
@@ -205,6 +209,11 @@ func (r *Runner) handleConfigShow() (Action, int) {
 	fmt.Fprintf(r.Stdout, "  Fastpath enabled:     %t (%s)\n", cfg.IsFastpathEnabled(), cfg.Sources["fastpath_enabled"])
 	fmt.Fprintf(r.Stdout, "  Context awareness:    %t (%s)\n", cfg.IsContextAwarenessEnabled(), cfg.Sources["context_awareness_enabled"])
 	fmt.Fprintf(r.Stdout, "  Intent TTL:           %d minutes (%s)\n", int(cfg.IntentTTL()/time.Minute), cfg.Sources["intent_ttl_minutes"])
+	fmt.Fprintf(r.Stdout, "  Judgment cache:       %t (%s)\n", cfg.IsJudgmentCacheEnabled(), cfg.Sources["judgment_cache_enabled"])
+	fmt.Fprintf(r.Stdout, "  Judgment cache TTL:   %d seconds (%s)\n", int(cfg.JudgmentCacheTTL()/time.Second), cfg.Sources["judgment_cache_ttl_seconds"])
+	fmt.Fprintf(r.Stdout, "  Judgment cache quota: %d entries (%s), %d bytes (%s)\n",
+		cfg.JudgmentCacheMaxEntriesLimit(), cfg.Sources["judgment_cache_max_entries"],
+		cfg.JudgmentCacheMaxBytesLimit(), cfg.Sources["judgment_cache_max_bytes"])
 	fmt.Fprintf(r.Stdout, "  Taint mode:           %s (%s)\n", cfg.EffectiveTaintMode(), cfg.Sources["taint_mode"])
 	fmt.Fprintf(r.Stdout, "  Antigravity transcript intent: %t (%s)\n", cfg.IsAntigravityTranscriptIntentEnabled(), cfg.Sources["antigravity_transcript_intent"])
 	fmt.Fprintf(r.Stdout, "  Sensitive files:      %d patterns (%s)\n", len(cfg.SensitiveFiles), cfg.Sources["sensitive_files"])
@@ -528,6 +537,71 @@ func (r *Runner) failIngest(sessionID, message string) (Action, int) {
 	return ActionHandled, 1
 }
 
+func (r *Runner) handleCacheClear(args []string) (Action, int) {
+	judgmentsOnly := false
+	hasAll := false
+	hasSession := false
+	for i := 0; i < len(args); i++ {
+		if _, ok := parseFlagValue(args, &i, "-s", "--session", "--session-id", "--session_id"); ok {
+			hasSession = true
+			continue
+		}
+		switch strings.ToLower(args[i]) {
+		case "-j", "--judgments":
+			judgmentsOnly = true
+		case "-a", "--all":
+			hasAll = true
+		default:
+			fmt.Fprintf(r.Stderr, "Error: unknown flag for cache clear: %s\n", args[i])
+			fmt.Fprintln(r.Stderr, "Usage: jev-guard cache clear [--session <id> | --all | --judgments]")
+			return ActionHandled, 1
+		}
+	}
+	if judgmentsOnly {
+		if hasAll || hasSession {
+			fmt.Fprintln(r.Stderr, "Error: --judgments cannot be combined with --all or --session (use --all to clear both sessions and cached judgments)")
+			fmt.Fprintln(r.Stderr, "Usage: jev-guard cache clear [--session <id> | --all | --judgments]")
+			return ActionHandled, 1
+		}
+		removed, err := judgmentcache.Clear()
+		if err != nil {
+			fmt.Fprintf(r.Stderr, "Error: failed to clear judgment cache: %v\n", err)
+			return ActionHandled, 1
+		}
+		fmt.Fprintf(r.Stdout, "Judgment cache cleared (%d entries removed)\n", removed)
+		return ActionHandled, 0
+	}
+	return r.handleClearIntent(args)
+}
+
+func (r *Runner) handleCacheStats() (Action, int) {
+	stats, err := judgmentcache.Stats()
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "Error reading judgment cache: %v\n", err)
+		return ActionHandled, 1
+	}
+	var cfg *config.Config
+	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+		cfg = loadConfig(cwd)
+	}
+	fmt.Fprintln(r.Stdout, "jev-guard judgment cache:")
+	fmt.Fprintf(r.Stdout, "  Directory:       %s\n", stats.Dir)
+	if cfg != nil {
+		fmt.Fprintf(r.Stdout, "  Enabled:         %t (%s)\n", cfg.IsJudgmentCacheEnabled(), cfg.Sources["judgment_cache_enabled"])
+		fmt.Fprintf(r.Stdout, "  TTL:             %d seconds (%s)\n", int(cfg.JudgmentCacheTTL()/time.Second), cfg.Sources["judgment_cache_ttl_seconds"])
+		fmt.Fprintf(r.Stdout, "  Max Entries:     %d (%s)\n", cfg.JudgmentCacheMaxEntriesLimit(), cfg.Sources["judgment_cache_max_entries"])
+		fmt.Fprintf(r.Stdout, "  Max Bytes:       %d (%s)\n", cfg.JudgmentCacheMaxBytesLimit(), cfg.Sources["judgment_cache_max_bytes"])
+	}
+	fmt.Fprintf(r.Stdout, "  Total Entries:   %d\n", stats.TotalEntries)
+	fmt.Fprintf(r.Stdout, "  Active Entries:  %d\n", stats.ActiveEntries)
+	fmt.Fprintf(r.Stdout, "  Expired Entries: %d\n", stats.ExpiredEntries)
+	if stats.CorruptEntries > 0 {
+		fmt.Fprintf(r.Stdout, "  Corrupt Entries: %d\n", stats.CorruptEntries)
+	}
+	fmt.Fprintf(r.Stdout, "  Total Size:      %d bytes\n", stats.TotalBytes)
+	return ActionHandled, 0
+}
+
 func (r *Runner) handleClearIntent(args []string) (Action, int) {
 	var sessionID string
 	clearAll := false
@@ -683,6 +757,12 @@ func (r *Runner) handleStatus() (Action, int) {
 	fmt.Fprintln(r.Stdout, "jev-guard status:")
 	fmt.Fprintf(r.Stdout, "  Home Directory:     %s\n", homeDir)
 	fmt.Fprintf(r.Stdout, "  Sessions Directory: %s\n", sessionsDir)
+	if stats, statsErr := judgmentcache.Stats(); statsErr == nil {
+		fmt.Fprintf(r.Stdout, "  Judgment Cache:     %d active, %d expired (%d bytes) in %s\n",
+			stats.ActiveEntries, stats.ExpiredEntries, stats.TotalBytes, stats.Dir)
+	} else {
+		fmt.Fprintf(r.Stdout, "  Judgment Cache:     unavailable (%v)\n", statsErr)
+	}
 	fmt.Fprintf(r.Stdout, "  Antigravity transcript intent: %s\n", transcriptIntent)
 	fmt.Fprintf(r.Stdout, "  Active Sessions:    %d\n", len(scan.Active))
 	if len(scan.Unreadable) > 0 {
@@ -731,8 +811,9 @@ Commands:
   init            Configure agent hooks in the current project
   ingest          Ingest active user prompt/intent into session cache
   end-turn        Clear the session intent when a reply ends (Claude Code / Codex Stop hook)
-  clear-intent    Clear active user intent for one session (--all for every session)
-  cache clear     Alias for clear-intent
+  clear-intent    Clear active user intent for one session (--all for every session and judgment cache)
+  cache stats     Inspect semantic judgment cache statistics
+  cache clear     Clear session intents (--session <id> | --all) or cached judgments (--judgments)
   eval            Simulate how a tool call would be judged (--cmd, --tool/--target, --payload; --offline, --explain, --json)
   explain         Shorthand for 'eval --explain': show every pipeline stage for a simulated call
   status          Display active sessions and jev-guard environment status

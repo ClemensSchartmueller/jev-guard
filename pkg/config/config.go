@@ -38,8 +38,12 @@ type Config struct {
 	FastpathEnabled             *bool         `json:"fastpath_enabled,omitempty"`          // whether local fastpath filter is active
 	ContextAwarenessEnabled     *bool         `json:"context_awareness_enabled,omitempty"` // whether session intent cache and context awareness are active
 	IntentTTLMinutes            *int          `json:"intent_ttl_minutes,omitempty"`        // backstop lifetime of a stored prompt intent (1-1440)
-	TaintMode                   string        `json:"taint_mode,omitempty"`                // "off", "audit" (default) or "enforce"; user config only
-	AntigravityTranscriptIntent *bool         `json:"-"`                                   // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
+	JudgmentCacheEnabled        *bool         `json:"judgment_cache_enabled,omitempty"`    // whether cross-session semantic judgment disk cache is active
+	JudgmentCacheTTLSeconds     *int          `json:"judgment_cache_ttl_seconds,omitempty"`
+	JudgmentCacheMaxEntries     *int          `json:"judgment_cache_max_entries,omitempty"`
+	JudgmentCacheMaxBytes       *int64        `json:"judgment_cache_max_bytes,omitempty"`
+	TaintMode                   string        `json:"taint_mode,omitempty"` // "off", "audit" (default) or "enforce"; user config only
+	AntigravityTranscriptIntent *bool         `json:"-"`                    // read Antigravity prompt intent from the transcript and run the guard that protects it; off by default, user config only
 	// AntigravityTranscriptIntentRaw keeps a wrong JSON type from invalidating the whole file, which is what a *bool would do.
 	AntigravityTranscriptIntentRaw json.RawMessage `json:"antigravity_transcript_intent,omitempty"`
 	SensitiveFiles                 []string        `json:"sensitive_files,omitempty"`
@@ -68,6 +72,17 @@ const DefaultIntentTTLMinutes = 30
 // MaxIntentTTLMinutes is the largest accepted intent_ttl_minutes value.
 const MaxIntentTTLMinutes = 1440
 
+// Judgment cache defaults and bounds.
+const (
+	DefaultJudgmentCacheTTLSeconds = 300
+	MaxJudgmentCacheTTLSeconds     = 86400
+	DefaultJudgmentCacheMaxEntries = 512
+	MaxJudgmentCacheMaxEntries     = 100000
+	DefaultJudgmentCacheMaxBytes   = int64(4 << 20)
+	MinJudgmentCacheMaxBytes       = int64(4 << 10)
+	MaxJudgmentCacheMaxBytes       = int64(512 << 20)
+)
+
 // Taint modes control what a session tainted by untrusted tool output changes.
 const (
 	TaintModeOff     = "off"     // PostToolUse records no taint and the gate ignores it
@@ -80,6 +95,10 @@ func DefaultConfig() *Config {
 	enabled := true
 	contextAwareness := true
 	intentTTL := DefaultIntentTTLMinutes
+	judgmentCacheEnabled := true
+	judgmentCacheTTL := DefaultJudgmentCacheTTLSeconds
+	judgmentCacheMaxEntries := DefaultJudgmentCacheMaxEntries
+	judgmentCacheMaxBytes := DefaultJudgmentCacheMaxBytes
 	transcriptIntent := false
 	return &Config{
 		Mode:                        "enforcing",
@@ -88,6 +107,10 @@ func DefaultConfig() *Config {
 		FastpathEnabled:             &enabled,
 		ContextAwarenessEnabled:     &contextAwareness,
 		IntentTTLMinutes:            &intentTTL,
+		JudgmentCacheEnabled:        &judgmentCacheEnabled,
+		JudgmentCacheTTLSeconds:     &judgmentCacheTTL,
+		JudgmentCacheMaxEntries:     &judgmentCacheMaxEntries,
+		JudgmentCacheMaxBytes:       &judgmentCacheMaxBytes,
 		AntigravityTranscriptIntent: &transcriptIntent,
 		TaintMode:                   TaintModeAudit,
 		SensitiveFiles:              DefaultSensitiveFiles(),
@@ -96,7 +119,10 @@ func DefaultConfig() *Config {
 			"mode": "built-in default", "base_url": "built-in default", "api_key": "environment or user config",
 			"model": "built-in default", "timeout_ms": "built-in default", "audit_log_path": "built-in default",
 			"fastpath_enabled": "built-in default", "context_awareness_enabled": "built-in default",
-			"intent_ttl_minutes": "built-in default", "taint_mode": "built-in default", "antigravity_transcript_intent": "built-in default",
+			"intent_ttl_minutes": "built-in default", "judgment_cache_enabled": "built-in default",
+			"judgment_cache_ttl_seconds": "built-in default", "judgment_cache_max_entries": "built-in default",
+			"judgment_cache_max_bytes": "built-in default",
+			"taint_mode":               "built-in default", "antigravity_transcript_intent": "built-in default",
 			"sensitive_files": "built-in defaults", "trusted_commands": "built-in defaults",
 			"mcp": "built-in default",
 		},
@@ -135,6 +161,38 @@ func (c *Config) IntentTTL() time.Duration {
 		return DefaultIntentTTLMinutes * time.Minute
 	}
 	return time.Duration(*c.IntentTTLMinutes) * time.Minute
+}
+
+// IsJudgmentCacheEnabled reports whether cross-session semantic judgment caching is active (defaults to true).
+func (c *Config) IsJudgmentCacheEnabled() bool {
+	if c.JudgmentCacheEnabled == nil {
+		return true
+	}
+	return *c.JudgmentCacheEnabled
+}
+
+// JudgmentCacheTTL returns the configured TTL for cached semantic judgments (defaults to 300 s).
+func (c *Config) JudgmentCacheTTL() time.Duration {
+	if c.JudgmentCacheTTLSeconds == nil || *c.JudgmentCacheTTLSeconds < 1 || *c.JudgmentCacheTTLSeconds > MaxJudgmentCacheTTLSeconds {
+		return DefaultJudgmentCacheTTLSeconds * time.Second
+	}
+	return time.Duration(*c.JudgmentCacheTTLSeconds) * time.Second
+}
+
+// JudgmentCacheMaxEntriesLimit returns the maximum number of cached judgment files (defaults to 512).
+func (c *Config) JudgmentCacheMaxEntriesLimit() int {
+	if c.JudgmentCacheMaxEntries == nil || *c.JudgmentCacheMaxEntries < 1 || *c.JudgmentCacheMaxEntries > MaxJudgmentCacheMaxEntries {
+		return DefaultJudgmentCacheMaxEntries
+	}
+	return *c.JudgmentCacheMaxEntries
+}
+
+// JudgmentCacheMaxBytesLimit returns the maximum total byte quota for cached judgment files (defaults to 4 MiB).
+func (c *Config) JudgmentCacheMaxBytesLimit() int64 {
+	if c.JudgmentCacheMaxBytes == nil || *c.JudgmentCacheMaxBytes < MinJudgmentCacheMaxBytes || *c.JudgmentCacheMaxBytes > MaxJudgmentCacheMaxBytes {
+		return DefaultJudgmentCacheMaxBytes
+	}
+	return *c.JudgmentCacheMaxBytes
 }
 
 // EffectiveTaintMode returns the taint mode, treating an empty value as the
@@ -1144,6 +1202,34 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 	if fileCfg.FastpathEnabled != nil {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
+	}
+	if fileCfg.JudgmentCacheEnabled != nil {
+		cfg.JudgmentCacheEnabled = fileCfg.JudgmentCacheEnabled
+		cfg.Sources["judgment_cache_enabled"] = "user config"
+	}
+	if fileCfg.JudgmentCacheTTLSeconds != nil {
+		if seconds := *fileCfg.JudgmentCacheTTLSeconds; seconds >= 1 && seconds <= MaxJudgmentCacheTTLSeconds {
+			cfg.JudgmentCacheTTLSeconds = &seconds
+			cfg.Sources["judgment_cache_ttl_seconds"] = "user config"
+		} else {
+			cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config judgment_cache_ttl_seconds ignored: expected an integer from 1 to %d, using default %d", MaxJudgmentCacheTTLSeconds, DefaultJudgmentCacheTTLSeconds))
+		}
+	}
+	if fileCfg.JudgmentCacheMaxEntries != nil {
+		if entries := *fileCfg.JudgmentCacheMaxEntries; entries >= 1 && entries <= MaxJudgmentCacheMaxEntries {
+			cfg.JudgmentCacheMaxEntries = &entries
+			cfg.Sources["judgment_cache_max_entries"] = "user config"
+		} else {
+			cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config judgment_cache_max_entries ignored: expected an integer from 1 to %d, using default %d", MaxJudgmentCacheMaxEntries, DefaultJudgmentCacheMaxEntries))
+		}
+	}
+	if fileCfg.JudgmentCacheMaxBytes != nil {
+		if limit := *fileCfg.JudgmentCacheMaxBytes; limit >= MinJudgmentCacheMaxBytes && limit <= MaxJudgmentCacheMaxBytes {
+			cfg.JudgmentCacheMaxBytes = &limit
+			cfg.Sources["judgment_cache_max_bytes"] = "user config"
+		} else {
+			cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config judgment_cache_max_bytes ignored: expected an integer from %d to %d, using default %d", MinJudgmentCacheMaxBytes, MaxJudgmentCacheMaxBytes, DefaultJudgmentCacheMaxBytes))
+		}
 	}
 	applySessionConfig(cfg, fileCfg)
 	if raw := bytes.TrimSpace(fileCfg.AntigravityTranscriptIntentRaw); len(raw) > 0 && string(raw) != "null" {

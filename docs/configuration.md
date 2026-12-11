@@ -23,6 +23,10 @@ The same directory holds the binary, trust registry, and session data:
     ├── .jevguard.json                    # User-owned security settings
     ├── bin/
     │   └── jev-guard (or jev-guard.exe)  # Executable binary (install.ps1 adds this to User PATH)
+    ├── cache/
+    │   └── judgments/
+    │       ├── <sha256[:2]>/<sha256>.json # Content-addressed semantic judgment cache
+    │       └── .sweep                     # Judgment cache sweep coordination lock/stamp
     ├── sessions/
     │   ├── <session_hash>.json           # Ephemeral, atomic session intent cache
     │   ├── <session_hash>.json.lock      # Per-session write lock
@@ -87,13 +91,17 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Context awareness** | `context_awareness_enabled` | — | `true` | Enable session intent caching and intent-aware evaluation |
 | **Taint mode** | `taint_mode` | — | `audit` | `off`, `audit` or `enforce`: what a session tainted by `WebFetch`, `WebSearch` or MCP output changes (see [Tool-output taint](security-model.md#tool-output-taint)). User config only; an invalid value uses `enforce` |
 | **Intent TTL** | `intent_ttl_minutes` | — | `30` | Backstop lifetime of a stored prompt intent in minutes (1–1440); the Claude Code or Codex `Stop` hook normally ends it sooner. Does not apply to Antigravity transcript intent. User config only |
+| **Judgment cache** | `judgment_cache_enabled` | — | `true` | Enable the cross-session content-addressed disk cache for validated TypeSafe semantic judgments (`~/.jevguard/cache/judgments/`). User config only |
+| **Judgment cache TTL** | `judgment_cache_ttl_seconds` | — | `300` | Lifetime of cached semantic judgments in seconds (1–86400). Lowering this value also caps already-written entries at read time. User config only |
+| **Judgment cache max entries** | `judgment_cache_max_entries` | — | `512` | Maximum number of cached judgment files retained by the bounded cache sweep (1–100000). User config only |
+| **Judgment cache max bytes** | `judgment_cache_max_bytes` | — | `4194304` | Maximum total disk usage in bytes for cached judgment files (4096–536870912; default 4 MiB). User config only |
 | **Antigravity transcript intent** | `antigravity_transcript_intent` | — | `false` | Opt-in. Read Antigravity prompt intent from the conversation transcript at `PreToolUse`, and run the transcript guard for every agent. An agent with shell access can still forge a transcript, so turning this on trusts your agents not to. See [Intent per agent](security-model.md#intent-per-agent). Codex and Claude Code intent do not depend on it. User config only |
 | **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. Relative paths are anchored to `~/.jevguard` |
 | **Sensitive files** | `sensitive_files` | — | *(built-in defaults)* | User config adds patterns; a trusted project config can only add more |
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
 | **MCP policy** | `mcp` | — | *(every MCP call is evaluated)* | Per-server and per-tool rules for MCP calls (see [MCP policy](#mcp-policy)). User config only |
 
-**Invalid values.** If the user config is not valid JSON, it is ignored entirely and the enforcing built-in defaults apply. An invalid `mode` or `base_url` is ignored and also forces `mode` to `enforcing` as a safe fallback. An out-of-range `intent_ttl_minutes` (must be 1–1440) is ignored and the default `30` is used. An `antigravity_transcript_intent` that is not `true` or `false` means off. An invalid `mcp` value never loosens MCP policy (see [MCP policy](#mcp-policy)). Problems are printed to stderr as `jev-guard: ...` diagnostics and reported by `jev-guard doctor`.
+**Invalid values.** If the user config is not valid JSON, it is ignored entirely and the enforcing built-in defaults apply. An invalid `mode` or `base_url` is ignored and also forces `mode` to `enforcing` as a safe fallback. An out-of-range `intent_ttl_minutes` (must be 1–1440) is ignored and the default `30` is used. Out-of-range `judgment_cache_ttl_seconds` (1–86400), `judgment_cache_max_entries` (1–100000), or `judgment_cache_max_bytes` (4096–536870912) values are ignored and fall back to their defaults (`300`, `512`, and `4194304`). An `antigravity_transcript_intent` that is not `true` or `false` means off. An invalid `mcp` value never loosens MCP policy (see [MCP policy](#mcp-policy)). Problems are printed to stderr as `jev-guard: ...` diagnostics and reported by `jev-guard doctor`.
 
 ### Model pinning
 
@@ -185,11 +193,11 @@ Set `mode` to `audit` only when you intend blocking results to become `ALLOW`.
 1. **User config** (`~/.jevguard/.jevguard.json`) owns policy and endpoint settings.
 2. **Credential environment variable** (`TYPESAFE_API_KEY`) supplies the API key and, when set, overrides `api_key` in the user config.
 3. **Trusted project config** can add `sensitive_files`, only when its path and exact SHA-256 digest match a record in the user trust registry (see [Project configs and trust](#project-configs-and-trust)).
-4. **Built-in defaults** include `mode: "enforcing"`, `timeout_ms: 1500`, `fastpath_enabled: true`, `context_awareness_enabled: true`, `intent_ttl_minutes: 30`, `antigravity_transcript_intent: false`, standard sensitive file patterns, and read commands.
+4. **Built-in defaults** include `mode: "enforcing"`, `timeout_ms: 1500`, `fastpath_enabled: true`, `context_awareness_enabled: true`, `intent_ttl_minutes: 30`, `judgment_cache_enabled: true`, `judgment_cache_ttl_seconds: 300`, `judgment_cache_max_entries: 512`, `judgment_cache_max_bytes: 4194304`, `antigravity_transcript_intent: false`, standard sensitive file patterns, and read commands.
 
 ## Project configs and trust
 
-Repository files named `.jevguard.json` or `jevguard.json` are ignored until you explicitly trust their exact contents. Even then, only additive `sensitive_files` entries are applied. Project values for `mode`, `base_url`, API keys, `model`, `fastpath_enabled`, `context_awareness_enabled`, `taint_mode`, `trusted_commands`, and `mcp` are ignored. See [`.jevguard.json.example`](../.jevguard.json.example).
+Repository files named `.jevguard.json` or `jevguard.json` are ignored until you explicitly trust their exact contents. Even then, only additive `sensitive_files` entries are applied. Project values for `mode`, `base_url`, API keys, `model`, `fastpath_enabled`, `context_awareness_enabled`, `taint_mode`, `judgment_cache_enabled`, `judgment_cache_ttl_seconds`, `judgment_cache_max_entries`, `judgment_cache_max_bytes`, `trusted_commands`, and `mcp` are ignored. See [`.jevguard.json.example`](../.jevguard.json.example).
 
 **Discovery.** Discovery checks the tool call's working directory and walks up to the nearest declared workspace root, inclusive. It also checks declared workspace roots directly. If no workspace root contains the working directory, discovery is bounded by the nearest `.git` directory or file; without one, it checks only the candidate directory. When a hook payload has neither a working directory nor workspace roots, the process working directory is the fallback and uses the same bounds. Target file directories are never used for config discovery.
 

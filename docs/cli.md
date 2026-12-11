@@ -15,10 +15,12 @@ Run `jev-guard --help` for the built-in summary. When run in an interactive term
 | `jev-guard doctor` | Check config, API key, network, audit log, and hook setup |
 | `jev-guard config show` | Show effective policy and its source, without secrets |
 | `jev-guard eval` / `explain` | Simulate how a tool call would be judged |
-| `jev-guard status` | Show active sessions and the cache directory |
+| `jev-guard status` | Show active sessions, judgment cache summary, and the cache directory |
+| `jev-guard cache stats` | Show judgment cache settings, entry counts, and disk usage |
+| `jev-guard cache clear` | Clear session intent, cached judgments (`--judgments`), or both (`--all`) |
 | `jev-guard ingest` | Store the user's prompt as session intent (used by hooks) |
 | `jev-guard end-turn` | Clear intent when a reply ends (Claude Code and Codex `Stop` hook) |
-| `jev-guard clear-intent` | Clear intent for one session, or all with `--all` |
+| `jev-guard clear-intent` | Clear intent for one session, or all sessions and cached judgments with `--all` |
 | `jev-guard config trust` / `untrust` | Prepare or revoke a project config trust record ([details](configuration.md#project-configs-and-trust)) |
 | `<payload-json> \| jev-guard` | Evaluate a hook payload; this is what the hooks run |
 
@@ -106,7 +108,7 @@ Flags take values as `--flag value` or `--flag=value`. Boolean flags accept expl
 
 ### Side effects and exit codes
 
-- `eval` never writes session state, ingests intents, or writes audit-log entries.
+- `eval` never writes session state, ingests intents, or writes audit-log entries. When online and `judgment_cache_enabled` is true, `eval` reads and writes the shared semantic judgment cache (reported as `judgment_cache_hit` in `--json` and noted in `--explain`); pass `--offline` to skip TypeSafe and avoid cache reads/writes.
 - Exit code `0` whenever the evaluation succeeded, regardless of the decision (the hook's exit code is reported in `--explain`/`--json`).
 - Exit code `2` on usage errors or unreadable payloads, with a `jev-guard eval: usage error: ...` diagnostic on stderr and nothing on stdout.
 
@@ -154,12 +156,17 @@ cat hook_payload.json | jev-guard ingest
 cat stop_payload.json | jev-guard end-turn
 jev-guard end-turn --session "my-session"
 
-# Clear intent for one session, or every session with --all
+# Clear intent for one session, or every session and cached judgments with --all
 jev-guard clear-intent --session "my-session"
 jev-guard clear-intent --all
-jev-guard cache clear              # alias for clear-intent
 
-# Show active sessions and the cache directory
+# Inspect or clear the semantic judgment cache
+jev-guard cache stats              # show judgment cache settings, counts, and disk usage
+jev-guard cache clear --judgments  # clear cached judgments only (keeps active sessions)
+jev-guard cache clear --all        # clear all sessions and cached judgments
+jev-guard cache clear --session "my-session"
+
+# Show active sessions, judgment cache summary, and the cache directory
 jev-guard status                   # also: jev-guard cache status, jev-guard cache
 ```
 
@@ -167,6 +174,9 @@ jev-guard status                   # also: jev-guard cache status, jev-guard cac
 - `ingest` exits 1 when it records no prompt (an empty prompt, or a payload it cannot read or parse). If it still knows the session, from `--session`, the payload, or `default` for valid JSON without a session ID, it first clears that session's previous prompt and turn. A recorded abort, a taint, and an unreadable session file are kept.
 - `end-turn` clears only that session's intent, prints nothing to stdout, and always exits 0. A recorded abort ("stop") is kept until the TTL expires or the next prompt replaces it. A session file that cannot be read is also kept, since its abort state is unknown.
 - `clear-intent` without `--session`, a stdin payload, or `--all` prints usage and exits 1.
+- `clear-intent --all` (and `cache clear --all`) deletes all session files (including legacy 32-digit hex files and markers) and all cached semantic judgments under `~/.jevguard/cache/judgments/`.
+- `cache clear --judgments` (shorthand `-j`) deletes only cached semantic judgments while keeping active sessions intact. It cannot be combined with `--all` or `--session`, and `cache clear` rejects unknown flags.
+- `cache stats` prints the effective judgment cache settings and active, expired, corrupt, and total byte counts. Both `cache stats` and `status` surface an unsafe (symlinked or non-directory) cache path rather than reporting empty counts.
 - Session loads and `status` ignore legacy files named with a bare 32-digit hexadecimal hash. `clear-intent --all` also removes those files and their markers.
 - `status` lists unreadable session files together with their error, reports `antigravity_transcript_intent`, and shows when a session is tainted by untrusted tool output, with the tool name and time.
 - `ingest --turn-key <id>` stores an opaque string turn ID, the same value a Codex `turn_id` provides. Payloads with a string `turn_id` set it automatically, and a tool call whose `turn_id` differs or is missing does not get that intent. A blank key gives no intent for any call, though a stop prompt saved with one still holds. `status` shows it as the session's turn.
