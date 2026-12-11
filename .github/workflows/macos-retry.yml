@@ -1,0 +1,74 @@
+name: Retry macOS tests
+
+# GitHub sometimes never assigns a hosted macOS runner to the CI macOS test
+# job; after about 15 minutes it cancels the job without running a step
+# ("The job was not acquired by Runner of type hosted even after multiple
+# attempts"). This re-runs only that job, at most twice per CI run, and only
+# for pushes to main (pull requests do not run macOS tests). Real test
+# failures and jobs cancelled after they started are never re-run.
+#
+# Locked down on purpose: it never checks out or runs repository code, only
+# reads run/job metadata through the API and asks for a job re-run. The
+# decision filter below is tested by scripts/test-macos-retry.sh, which
+# extracts it from this file.
+#
+# workflow_run workflows only run from the default branch's copy of this file.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Retry macOS test job
+    # Cheap pre-filter so pull request runs and green runs do not start a
+    # runner; the decision filter checks the full rule.
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Re-run macOS test job if no runner picked it up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_RUN: ${{ toJSON(github.event.workflow_run) }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DECISION: |
+            # BEGIN decision
+            # Input:  {run: <workflow run>, jobs: [<jobs of that run attempt>]}
+            # Output: {rerun: [<job id>], reason: <string>}
+            def max_attempts: 3; # the first run plus at most 2 re-runs
+            def never_started:
+              .conclusion == "cancelled"
+              and (.runner_id // 0) == 0
+              and (.runner_name // "") == ""
+              and ((.steps // []) | length) == 0;
+            [.jobs[] | select(.name | startswith("Test (macos-")) | select(never_started) | .id] as $ids
+            | if .run.event != "push" or .run.head_branch != "main" then
+                {rerun: [], reason: "not a push to main"}
+              elif $ids == [] then
+                {rerun: [], reason: "no macOS test job was cancelled before it started"}
+              elif .run.run_attempt >= max_attempts then
+                {rerun: [], reason: "attempt cap reached (\(.run.run_attempt) of \(max_attempts))"}
+              else
+                {rerun: $ids, reason: "macOS test job was never picked up by a runner"}
+              end
+            # END decision
+        run: |
+          set -euo pipefail
+          jobs="$RUNNER_TEMP/jobs.json"
+          gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]' | jq -s '.' > "$jobs"
+          decision="$(jq -n --argjson run "$WORKFLOW_RUN" --slurpfile jobs "$jobs" \
+            '{run: $run, jobs: $jobs[0]}' | jq -c "$DECISION")"
+          echo "Run $RUN_ID attempt $RUN_ATTEMPT: $(jq -r '.reason' <<< "$decision")"
+          for job_id in $(jq -r '.rerun[]' <<< "$decision"); do
+            echo "Re-running job $job_id"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/rerun"
+          done
