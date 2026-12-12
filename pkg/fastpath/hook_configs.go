@@ -355,7 +355,14 @@ func hookConfigLimit() *harness.EvaluationResult {
 	return &harness.EvaluationResult{Decision: harness.DecisionAsk, Source: SourceAntiTamperingLimit, Reason: "Hook configuration analysis work budget exhausted", Confidence: 1}
 }
 
+type unresolvedHookName struct {
+	base      string
+	directory bool
+	err       error
+}
+
 type hookPatternSet struct {
+	unresolved    []unresolvedHookName
 	files         []string
 	dirs          []string
 	fileBasenames []string
@@ -366,6 +373,19 @@ type hookPatternSet struct {
 // including canonicalized destinations of existing hook configuration files.
 func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, error) {
 	var set hookPatternSet
+	// Keep lexical names available when an individual path exceeds the resolver limit.
+	// Budget exhaustion still stops the entire evaluation immediately.
+	recordLimit := func(name string, directory bool, err error) error {
+		if !errors.Is(err, boundary.ErrResolutionLimit) {
+			return nil
+		}
+		if !errors.Is(err, boundary.ErrPathTooLong) || boundary.ResolvePathLength(name) <= boundary.MaxResolvePathLength() {
+			return err
+		}
+		base := path.Base(path.Clean(strings.ToLower(normalizePathSeparators(name))))
+		set.unresolved = append(set.unresolved, unresolvedHookName{base, directory, err})
+		return nil
+	}
 	seenFiles := map[string]bool{}
 	seenDirs := map[string]bool{}
 	seenFileBase := map[string]bool{}
@@ -414,7 +434,7 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, e
 				if err := addDir(resolved); err != nil {
 					return hookPatternSet{}, err
 				}
-			} else if errors.Is(err, boundary.ErrResolutionLimit) {
+			} else if err := recordLimit(root.path, true, err); err != nil {
 				return hookPatternSet{}, err
 			}
 		}
@@ -472,11 +492,11 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, e
 						if err := addDir(resolvedDir); err != nil {
 							return hookPatternSet{}, err
 						}
-					} else if errors.Is(dirErr, boundary.ErrResolutionLimit) {
+					} else if dirErr := recordLimit(parent, true, dirErr); dirErr != nil {
 						return hookPatternSet{}, dirErr
 					}
 				}
-			} else if errors.Is(err, boundary.ErrResolutionLimit) {
+			} else if err := recordLimit(configPath, false, err); err != nil {
 				return hookPatternSet{}, err
 			}
 		}
@@ -653,16 +673,26 @@ func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatt
 	return false, nil
 }
 
+// Canonical directory names are filesystem data. Only the suffix is glob syntax.
+var hookPrefixEscaper = strings.NewReplacer("[", `\[`, "*", `\*`, "?", `\?`)
+
 func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patterns *hookPatternSet, resolvedPrefixes map[string]string, directories, windows bool) (bool, error) {
 	alternatives, ok := expandBraces(expandBraceSequences(expandPatternVariables(pattern)), maxPatternExpansions)
 	if !ok {
 		return false, boundary.ErrWorkBudgetExhausted
 	}
+	var unresolvedErr error
 	for _, alternative := range alternatives {
 		lexical := cleanHookPattern(alternative, "")
 		match, err := e.matchHookAlternative(lexical, patterns, directories, windows)
 		if err != nil || match {
 			return match, err
+		}
+		for _, unresolved := range patterns.unresolved {
+			if (!unresolved.directory || directories) && hookGlob(path.Base(lexical), unresolved.base, windows) {
+				unresolvedErr = unresolved.err
+				break
+			}
 		}
 		prefix, suffix := splitStaticGlobPrefix(normalizePathSeparators(alternative))
 		for _, dir := range dirs {
@@ -694,8 +724,9 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patter
 			if resolved == "" {
 				continue
 			}
-			combined := joinGlobSuffix(normalizePathSeparators(resolved), suffix)
-			cleaned := path.Clean(boundary.TrimComponentSuffixes(strings.ToLower(combined)))
+			literal := hookPrefixEscaper.Replace(normalizePathSeparators(resolved))
+			combined := joinGlobSuffix(literal, boundary.TrimComponentSuffixes(suffix))
+			cleaned := path.Clean(strings.ToLower(combined))
 			if cleaned != lexical {
 				match, err := e.matchHookAlternative(cleaned, patterns, directories, windows)
 				if err != nil || match {
@@ -707,7 +738,7 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patter
 			}
 		}
 	}
-	return false, nil
+	return false, unresolvedErr
 }
 
 // MultiEdit and similar tools may carry a list of edits with nested path keys.

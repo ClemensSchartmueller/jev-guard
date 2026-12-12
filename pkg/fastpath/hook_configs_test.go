@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
 
@@ -177,7 +179,57 @@ func TestHookConfigDeepPatternTiming(t *testing.T) {
 	}
 }
 
+func isolateHookGlobHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+}
+
+func TestHookGlobCanonicalLiteralPrefix(t *testing.T) {
+	isolateHookGlobHome(t)
+	for _, dest := range []string{"storage[1]", "real.", "real ", "literal*?"} {
+		t.Run(dest, func(t *testing.T) {
+			if runtime.GOOS == "windows" && dest != "storage[1]" {
+				t.Skip("unsupported Windows filename")
+			}
+			ws := t.TempDir()
+			if err := os.Mkdir(filepath.Join(ws, dest), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, dest, "settings.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, link := range []string{".claude", "alias"} {
+				if err := os.Symlink(dest, filepath.Join(ws, link)); err != nil {
+					t.Skip(err)
+				}
+			}
+			assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm alias/settings.jso?", Cwd: ws})
+		})
+	}
+}
+
+func TestHookGlobOverlongOverride(t *testing.T) {
+	isolateHookGlobHome(t)
+	ws := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(ws, strings.Repeat("x", boundary.MaxResolvePathLength())))
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm *.tmp", Cwd: ws}
+	if got := CheckAntiTampering(call); got != nil {
+		t.Fatalf("unrelated cleanup: %+v", got)
+	}
+	call.Command = "rm .claude/settings.jso?"
+	assertHookConfigAsk(t, call)
+	call.Command = "rm alias/hooks.jso?"
+	if got := CheckAntiTampering(call); got == nil || got.Decision != harness.DecisionAsk {
+		t.Fatalf("possible alias: %+v", got)
+	}
+}
+
 func TestHookConfigSymlinkPrefixAndDestinationGlobs(t *testing.T) {
+	isolateHookGlobHome(t)
 	ws := t.TempDir()
 	harnessDir := ".claude"
 	configName := "settings.json"
@@ -255,10 +307,8 @@ func TestHookConfigSymlinkPrefixAndDestinationGlobs(t *testing.T) {
 }
 
 func TestHookConfigGlobstarPatterns(t *testing.T) {
-	home, ws := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
+	isolateHookGlobHome(t)
+	ws := t.TempDir()
 	enableGlobstar := "shopt -s globstar && "
 	verb := "rm -f "
 	globstar := "**"
