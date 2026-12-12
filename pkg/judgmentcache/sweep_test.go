@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"jev-guard/internal/fsutil"
 	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/session"
 )
@@ -305,5 +306,112 @@ func TestSweepDoesNotDeleteFreshReplacement(t *testing.T) {
 	Sweep(1, 4<<20)
 	if _, ok := Lookup(expiredKey, false, false, 3*time.Hour); !ok {
 		t.Fatal("freshly replaced entry must survive quota eviction")
+	}
+}
+
+func holdCacheLock(t *testing.T, name string) *os.File {
+	t.Helper()
+	if err := os.MkdirAll(CacheDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fsutil.OpenNoFollowRegularFile(filepath.Join(CacheDir(), name))
+	if !ok {
+		t.Fatalf("open %s", name)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err := fsutil.LockFile(f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestStoreSkipsBusyCommitLock(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	holdCacheLock(t, session.JudgmentCommitLockName)
+	key := testKey("busy")
+	done := make(chan error, 1)
+	go func() { done <- Store(key, sampleJudgments(false, false), time.Hour, time.Now(), 0) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Store blocked on optional publication")
+	}
+	files, err := os.ReadDir(filepath.Join(CacheDir(), key[:2]))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("expected empty shard, got %v, %v", files, err)
+	}
+}
+
+func TestClearWaitsForSweepStatePublication(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	f := holdCacheLock(t, session.JudgmentSweepStampName)
+	done := make(chan error, 1)
+	go func() { _, err := Clear(); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("clear returned during sweep: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	state := filepath.Join(CacheDir(), sweepStateName)
+	if err := os.WriteFile(state, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.UnlockFile(f); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("clear blocked after sweep")
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("expected sweep state removed, got %v", err)
+	}
+}
+
+func TestRecentSweepRejectsWrongMarkerOfCorrectSize(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	f := holdCacheLock(t, session.JudgmentSweepStampName)
+	if _, err := f.WriteAt([]byte("xx"), 0); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recentSweep(f, info) {
+		t.Fatal("invalid marker rate-limited a sweep")
+	}
+}
+
+func TestReplacementInvalidatesCountedShard(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Now().UTC()
+	setCacheNow(t, &now)
+	old := sweepNow
+	t.Cleanup(func() { sweepNow = old })
+	sweepNow = func() time.Time { return now }
+	keys := []string{fmt.Sprintf("00%062x", 1), fmt.Sprintf("00%062x", 2), fmt.Sprintf("01%062x", 3)}
+	for _, key := range keys {
+		if err := Store(key, sampleJudgments(false, false), time.Hour, now, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSweepState(CacheDir(), sweepCycleState{NextShard: "01", SeenEntries: 2, ValidUntil: now.Add(time.Hour)})
+	if err := Store(keys[0], sampleJudgments(false, false), time.Second, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	Sweep(2, 0)
+	for _, key := range keys[1:] {
+		if _, ok := Lookup(key, false, false, time.Hour); !ok {
+			t.Fatalf("evicted live entry %s", key)
+		}
 	}
 }

@@ -78,7 +78,7 @@ func writeInvalidationStamp(at time.Time) error {
 	}
 
 	lockPath := filepath.Join(judgmentsDir, session.JudgmentInvalidationLockName)
-	lockFile, ok := openNoFollowRegularFile(lockPath)
+	lockFile, ok := fsutil.OpenNoFollowRegularFile(lockPath)
 	if !ok {
 		return fmt.Errorf("failed to open judgment cache invalidation lock: %s", lockPath)
 	}

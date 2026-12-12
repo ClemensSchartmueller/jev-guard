@@ -1,9 +1,12 @@
 package judgmentcache
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,7 +190,9 @@ func TestLookupMissesOnUnsafeInvalidationStamp(t *testing.T) {
 	stamp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)
 
 	t.Run("corrupt", func(t *testing.T) {
-		_ = os.Remove(stamp)
+		if err := os.Remove(stamp); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(stamp, []byte("not a valid stamp"), 0600); err != nil {
 			t.Fatalf("write corrupt stamp: %v", err)
 		}
@@ -197,13 +202,19 @@ func TestLookupMissesOnUnsafeInvalidationStamp(t *testing.T) {
 	})
 
 	t.Run("symlink", func(t *testing.T) {
-		_ = os.Remove(stamp)
+		if err := os.Remove(stamp); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 		target := filepath.Join(t.TempDir(), "elsewhere")
 		if err := os.WriteFile(target, []byte(`{"generation":1,"invalidated_at":"1970-01-01T00:00:00Z"}`+"\n"), 0600); err != nil {
 			t.Fatalf("write symlink target: %v", err)
 		}
 		if err := os.Symlink(target, stamp); err != nil {
-			t.Skipf("symlinks unavailable: %v", err)
+			// Windows ERROR_PRIVILEGE_NOT_HELD.
+			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Fatalf("create stamp symlink: %v", err)
 		}
 		if _, ok := Lookup(key, false, false, time.Hour); ok {
 			t.Fatal("symlink stamp: expected a miss")

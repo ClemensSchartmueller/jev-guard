@@ -58,13 +58,13 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 	}
 	stamp := filepath.Join(dir, session.JudgmentSweepStampName)
 	if info, err := os.Lstat(stamp); err == nil {
-		if !info.Mode().IsRegular() || recentSweep(info) {
+		if !info.Mode().IsRegular() {
 			return
 		}
 	} else if !os.IsNotExist(err) {
 		return
 	}
-	f, ok := openNoFollowRegularFile(stamp)
+	f, ok := fsutil.OpenNoFollowRegularFile(stamp)
 	if !ok {
 		return
 	}
@@ -77,18 +77,23 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 		sweepLockedHook()
 	}
 	// Recheck under the lock: another hook may have finished a sweep since the first stat.
-	if info, err := f.Stat(); err != nil || recentSweep(info) {
+	if info, err := f.Stat(); err != nil || recentSweep(f, info) {
 		return
 	}
 	if !markSweepStamp(f) {
 		return
 	}
-	Sweep(maxEntries, maxBytes)
+	sweepLocked(dir, maxEntries, maxBytes)
 }
 
-func recentSweep(info os.FileInfo) bool {
+func recentSweep(f *os.File, info os.FileInfo) bool {
 	age := time.Since(info.ModTime())
-	return info.Size() == int64(len(sweepStampMarker)) && age >= 0 && age < sweepInterval
+	if info.Size() != int64(len(sweepStampMarker)) || age < 0 || age >= sweepInterval {
+		return false
+	}
+	var marker [len(sweepStampMarker)]byte
+	_, err := f.ReadAt(marker[:], 0)
+	return err == nil && string(marker[:]) == sweepStampMarker
 }
 
 // markSweepStamp replaces the stamp contents with the full marker before
@@ -183,6 +188,14 @@ func readSweepState(dir string, now time.Time) sweepCycleState {
 	return st
 }
 
+// An empty state file marks a fresh scan. Only the sweep owner creates
+// state, so its absence means a concurrent replacement invalidated the scan.
+// Check it under the commit lock before quota eviction and publication.
+func sweepStatePresent(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, sweepStateName))
+	return err == nil && info.Mode().IsRegular()
+}
+
 func writeSweepState(dir string, st sweepCycleState) {
 	path := filepath.Join(dir, sweepStateName)
 	if st.NextShard == "" {
@@ -213,12 +226,15 @@ func writeSweepState(dir string, st sweepCycleState) {
 // removeEntryIfUnchanged removes fullPath only if it still refers to the same
 // file version that Sweep inspected, coordinated with Store via .commit.lock so
 // Sweep never deletes a freshly published replacement.
-func removeEntryIfUnchanged(dir, fullPath string, expected os.FileInfo) bool {
+func removeEntryIfUnchanged(dir, fullPath string, expected os.FileInfo, quota bool) bool {
 	if sweepBeforeRemoveHook != nil {
 		sweepBeforeRemoveHook(fullPath)
 	}
 	removed := false
-	_, _ = withCommitLock(dir, false, func() error {
+	_, _ = withCommitLock(dir, func() error {
+		if quota && !sweepStatePresent(dir) {
+			return nil
+		}
 		cur, err := sweepLstat(fullPath)
 		if err != nil {
 			return nil
@@ -262,6 +278,21 @@ func Sweep(maxEntries int, maxBytes int64) int {
 	if err != nil {
 		return 0
 	}
+	f, ok := fsutil.OpenNoFollowRegularFile(filepath.Join(dir, session.JudgmentSweepStampName))
+	if !ok {
+		return 0
+	}
+	defer f.Close()
+	if locked, err := fsutil.TryLockFile(f); !locked || err != nil {
+		return 0
+	}
+	defer fsutil.UnlockFile(f)
+	return sweepLocked(dir, maxEntries, maxBytes)
+}
+
+// Hold .sweep from the first state read through publication so a clear
+// cannot remove entries and then have their counts restored.
+func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 	now := sweepNow()
 	budget := &sweepBudgetState{
 		deadline:     now.Add(sweepBudget),
@@ -277,7 +308,21 @@ func Sweep(maxEntries int, maxBytes int64) int {
 		return 0
 	}
 	invState, invOK := readInvalidation(dir)
-	cycle := readSweepState(dir, now)
+	var cycle sweepCycleState
+	locked, err := withCommitLock(dir, func() error {
+		if !sweepStatePresent(dir) {
+			f, err := os.OpenFile(filepath.Join(dir, sweepStateName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			return f.Close()
+		}
+		cycle = readSweepState(dir, now)
+		return nil
+	})
+	if !locked || err != nil {
+		return 0
+	}
 
 	// Start from cycle.NextShard when present; if no shard matches (e.g. it
 	// was removed or past the end), start a fresh cycle from the beginning.
@@ -385,7 +430,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
-				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info) {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
 					removed++
 				} else {
 					remainingInShard++
@@ -398,7 +443,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			}
 			data, err := fsutil.ReadFileLimited(sweepOpenFile, fullPath, maxCacheEntryBytes)
 			if err != nil {
-				if !os.IsNotExist(err) && budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info) {
+				if !os.IsNotExist(err) && budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
 					removed++
 				} else {
 					remainingInShard++
@@ -407,7 +452,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			}
 			parsed, ok := decodeEntry(data)
 			if !ok || entryExpired(parsed, now, MaxTTL) || (invOK && invalidatedBy(parsed, invState)) {
-				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info) {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
 					removed++
 				} else {
 					remainingInShard++
@@ -462,7 +507,7 @@ func Sweep(maxEntries int, maxBytes int64) int {
 			if !budget.step() {
 				break
 			}
-			if removeEntryIfUnchanged(dir, live[idx].path, live[idx].info) {
+			if removeEntryIfUnchanged(dir, live[idx].path, live[idx].info, true) {
 				live[idx].evicted = true
 				removed++
 				confirmedCount--
@@ -489,7 +534,12 @@ func Sweep(maxEntries int, maxBytes int64) int {
 				nextState.ValidUntil = item.expiresAt
 			}
 		}
-		writeSweepState(dir, nextState)
+		_, _ = withCommitLock(dir, func() error {
+			if sweepStatePresent(dir) {
+				writeSweepState(dir, nextState)
+			}
+			return nil
+		})
 	} else {
 		writeSweepState(dir, sweepCycleState{})
 	}

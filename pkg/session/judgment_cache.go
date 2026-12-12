@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"jev-guard/internal/fsutil"
 )
 
 // Permanent coordination files inside ~/.jevguard/cache/judgments/ that
@@ -82,6 +84,16 @@ func ClearJudgmentCache() (int, error) {
 		}
 		return 0, fmt.Errorf("failed to inspect judgment cache directory: %w", err)
 	}
+	// Serialize removal of entries and .sweep.state with the entire scan.
+	stamp, ok := fsutil.OpenNoFollowRegularFile(filepath.Join(cacheDir, JudgmentSweepStampName))
+	if !ok {
+		return 0, fmt.Errorf("failed to open judgment sweep lock in %s", cacheDir)
+	}
+	defer stamp.Close()
+	if err := fsutil.LockFile(stamp); err != nil {
+		return 0, fmt.Errorf("lock judgment sweep for clear: %w", err)
+	}
+	defer fsutil.UnlockFile(stamp)
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		if os.IsNotExist(err) {

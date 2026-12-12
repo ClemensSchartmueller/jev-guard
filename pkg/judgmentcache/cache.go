@@ -218,11 +218,20 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 	}
 	// Coordinate the atomic replacement with Sweep's per-entry deletion so a
 	// sweep cannot unlink this fresh replacement using stale metadata.
-	_, commitErr := withCommitLock(judgmentsDir, true, func() error {
+	committed, commitErr := withCommitLock(judgmentsDir, func() error {
+		// A replacement can shrink or expire sooner than a counted entry.
+		// Removing the state also cancels an in-progress scan's quota decisions.
+		if _, err := os.Lstat(targetPath); !os.IsNotExist(err) {
+			if err := os.Remove(filepath.Join(judgmentsDir, sweepStateName)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 		return fsutil.RenameWithRetry(tempPath, targetPath)
 	})
-	if commitErr != nil {
+	if !committed || commitErr != nil {
 		_ = os.Remove(tempPath)
+	}
+	if commitErr != nil {
 		return fmt.Errorf("failed to commit judgment cache file: %w", commitErr)
 	}
 	return nil
@@ -416,46 +425,18 @@ func isSafeExistingDir(dir string) bool {
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }
 
-// openNoFollowRegularFile opens or creates path without following a final
-// symlink where the platform supports it, and returns ok only when the opened
-// file is the regular file named by path.
-func openNoFollowRegularFile(path string) (*os.File, bool) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|fsutil.OpenNoFollow, 0600)
-	if err != nil {
-		return nil, false
-	}
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() {
-		f.Close()
-		return nil, false
-	}
-	named, err := os.Lstat(path)
-	if err != nil || !named.Mode().IsRegular() || !os.SameFile(opened, named) {
-		f.Close()
-		return nil, false
-	}
-	return f, true
-}
-
 // withCommitLock runs fn while holding the judgment cache's .commit.lock.
-// When blocking is false, it uses a non-blocking try-lock and returns
-// (false, nil) if another writer holds the lock.
-func withCommitLock(dir string, blocking bool, fn func() error) (bool, error) {
+// Contention skips optional publication or deletion without delaying the gate.
+func withCommitLock(dir string, fn func() error) (bool, error) {
 	lockPath := filepath.Join(dir, session.JudgmentCommitLockName)
-	f, ok := openNoFollowRegularFile(lockPath)
+	f, ok := fsutil.OpenNoFollowRegularFile(lockPath)
 	if !ok {
 		return false, fmt.Errorf("failed to open judgment cache commit lock: %s", lockPath)
 	}
 	defer f.Close()
-	if blocking {
-		if err := fsutil.LockFile(f); err != nil {
-			return false, err
-		}
-	} else {
-		locked, err := fsutil.TryLockFile(f)
-		if !locked || err != nil {
-			return false, err
-		}
+	locked, err := fsutil.TryLockFile(f)
+	if !locked || err != nil {
+		return false, err
 	}
 	defer func() { _ = fsutil.UnlockFile(f) }()
 	return true, fn()
