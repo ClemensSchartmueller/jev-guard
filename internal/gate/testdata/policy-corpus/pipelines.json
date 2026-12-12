@@ -16,5 +16,6 @@
   {"id": "pipeline-015", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat README.md | grep \"git --version\""}, "expected": "defer", "note": "The final word of the quoted search text looks like a filter option."},
   {"id": "pipeline-016", "category": "trusted_readonly", "label": "benign", "tool": "PowerShell", "input": {"command": "cat notes.txt | grep env:PATH"}, "expected": "defer", "note": "Provider-qualified filter arguments require review."},
   {"id": "pipeline-017", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat notes.txt | cut -f 2-x"}, "expected": "defer", "note": "The filter value falls outside the typed option grammar."},
-  {"id": "pipeline-018", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat notes.txt | sort -k 1.x"}, "expected": "defer", "note": "The filter value falls outside the typed option grammar."}
+  {"id": "pipeline-018", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat notes.txt | sort -k 1.x"}, "expected": "defer", "note": "The filter value falls outside the typed option grammar."},
+  {"id": "pipeline-019", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat notes.txt | grep -e -i"}, "expected": "defer", "note": "The filter value falls outside the typed option grammar."}
 ]
