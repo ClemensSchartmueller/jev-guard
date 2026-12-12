@@ -117,7 +117,7 @@ func TestSelfInvocationReviewRegressions(t *testing.T) {
 }
 
 func TestSelfInvocationPerformance(t *testing.T) {
-	t.Parallel()
+	useRealAntiTamperingDeadline(t) // the deadline is what bounds the largest input
 	for _, cmd := range []string{strings.Repeat("sh;", 4000) + "<<x", strings.Repeat("sh;", 20000) + "<<x", strings.Repeat("sh|", 2000), strings.Repeat("sh|", 8000), strings.Repeat("sh;", (1<<20)/3) + "<<x"} {
 		start := time.Now()
 		got := checkSelfInvocation(&harness.NormalizedToolCall{Command: cmd})
