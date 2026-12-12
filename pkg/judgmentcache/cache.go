@@ -191,6 +191,12 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 			return err
 		}
 	}
+	// Pre-allocate .invalidated.fence before publishing any entry so a later
+	// Invalidate can arm it in place even when the filesystem has no free
+	// inodes and both .invalidated.lock and .sweep are held.
+	if err := ensureInvalidationFence(judgmentsDir); err != nil {
+		return err
+	}
 
 	now := cacheNow().UTC()
 	requestedAt = requestedAt.UTC()

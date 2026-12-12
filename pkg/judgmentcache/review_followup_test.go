@@ -80,7 +80,7 @@ func TestStatsAppliesConfiguredTTL(t *testing.T) {
 
 // holdSweepLock takes the .sweep lock through a separate file handle, as a
 // stalled sweep or clear in another process would.
-func holdSweepLock(t *testing.T) {
+func holdSweepLock(t *testing.T) func() {
 	t.Helper()
 	for _, dir := range []string{filepath.Dir(filepath.Dir(CacheDir())), filepath.Dir(CacheDir()), CacheDir()} {
 		if err := ensurePrivateDir(dir); err != nil {
@@ -92,12 +92,20 @@ func holdSweepLock(t *testing.T) {
 		t.Fatal("open .sweep")
 	}
 	if locked, err := fsutil.TryLockFile(f); !locked || err != nil {
+		_ = f.Close()
 		t.Fatalf("lock .sweep: locked=%t err=%v", locked, err)
 	}
-	t.Cleanup(func() {
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
 		_ = fsutil.UnlockFile(f)
 		_ = f.Close()
-	})
+	}
+	t.Cleanup(release)
+	return release
 }
 
 // A stalled .sweep holder must not block invalidation after an authentication
@@ -255,10 +263,10 @@ func TestInvalidateFencesAcrossProcessesWhenLockHeldThroughBothAttempts(t *testi
 		t.Fatal("expected Invalidate to report lock contention error")
 	}
 
-	// The lock-free fail-closed fence must exist on disk.
+	// The lock-free fail-closed fence must be armed on disk.
 	fencePath := filepath.Join(CacheDir(), session.JudgmentInvalidationFenceName)
-	if _, err := os.Lstat(fencePath); err != nil {
-		t.Fatalf("expected invalidation fence %s to exist: %v", fencePath, err)
+	if !hasInvalidationFence(CacheDir()) {
+		t.Fatalf("expected invalidation fence %s to be armed", fencePath)
 	}
 
 	// CurrentGeneration must fail closed while the fence is present.
@@ -295,8 +303,11 @@ func TestInvalidateFencesAcrossProcessesWhenLockHeldThroughBothAttempts(t *testi
 	if _, err := Clear(); err != nil {
 		t.Fatalf("Clear after lock release: %v", err)
 	}
-	if _, err := os.Lstat(fencePath); !os.IsNotExist(err) {
-		t.Fatalf("expected fence to be removed after Clear, lstat err=%v", err)
+	if hasInvalidationFence(CacheDir()) {
+		t.Fatalf("expected fence %s to be reset after Clear", fencePath)
+	}
+	if info, err := os.Lstat(fencePath); err != nil || info.Size() != invalidationFenceSize {
+		t.Fatalf("expected pre-allocated fence inode to remain after Clear, info=%v err=%v", info, err)
 	}
 	genAfter, ok := CurrentGeneration()
 	if !ok || genAfter != genBefore+1 {
@@ -309,6 +320,113 @@ func TestInvalidateFencesAcrossProcessesWhenLockHeldThroughBothAttempts(t *testi
 		t.Fatal("old generation must remain rejected after fence recovery")
 	}
 	freshKey := testKey("fresh-after-recovery")
+	if err := Store(freshKey, sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(freshKey, false, false, time.Hour); !ok {
+		t.Fatal("fresh entry in new generation should hit after recovery")
+	}
+}
+
+// Even when .invalidated.lock and .sweep are both held and the filesystem has
+// no free inodes (so neither .invalidated replacement, cache cleanup, nor new
+// file creation can succeed), Invalidate still fails closed across processes by
+// arming the pre-allocated .invalidated.fence file in place.
+func TestInvalidateFencesWhenLocksHeldAndNoFreeInodes(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	origLockWait := invalidationLockWait
+	origClearWait := invalidationClearWait
+	invalidationLockWait = 25 * time.Millisecond
+	invalidationClearWait = 25 * time.Millisecond
+	t.Cleanup(func() {
+		invalidationLockWait = origLockWait
+		invalidationClearWait = origClearWait
+	})
+
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
+	requestedBefore := time.Now().Add(-time.Second)
+	existingKey := testKey("existing-before-locks-and-enospc")
+	if err := Store(existingKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(existingKey, false, false, time.Hour); !ok {
+		t.Fatal("expected control hit before invalidation")
+	}
+
+	releaseInvLock := holdInvalidationLock(t)
+	releaseSweepLock := holdSweepLock(t)
+
+	// Simulate zero free inodes: any new file creation fails with ENOSPC.
+	origStampCreate := stampCreateTemp
+	origFenceCreate := fenceCreateFile
+	enospc := errors.New("no space left on device")
+	stampCreateTemp = func(string) (*os.File, error) { return nil, enospc }
+	fenceCreateFile = func(string) (*os.File, error) { return nil, enospc }
+	t.Cleanup(func() {
+		stampCreateTemp = origStampCreate
+		fenceCreateFile = origFenceCreate
+	})
+
+	err := Invalidate()
+	if err == nil {
+		t.Fatal("expected Invalidate to report lock contention / busy error")
+	}
+	if !errors.Is(err, session.ErrJudgmentCacheBusy) {
+		t.Fatalf("Invalidate error = %v, want ErrJudgmentCacheBusy", err)
+	}
+
+	// Existing entry must NOT be served even though cleanup was skipped and no
+	// new inode could be allocated.
+	if _, ok := Lookup(existingKey, false, false, time.Hour); ok {
+		t.Fatal("existing entry under old generation was served despite Invalidate")
+	}
+	if _, ok := CurrentGeneration(); ok {
+		t.Fatal("expected CurrentGeneration to report ok=false while fenced")
+	}
+	stats, err := Stats(time.Hour)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.ActiveEntries != 0 {
+		t.Fatalf("expected 0 active entries while fenced, got %+v", stats)
+	}
+
+	// Late in-flight Store under old generation must not publish or become servable.
+	inFlightKey := testKey("in-flight-during-locks-and-enospc")
+	if err := Store(inFlightKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(inFlightKey, false, false, time.Hour); ok {
+		t.Fatal("in-flight entry from old generation must not be served while fenced")
+	}
+
+	// Once locks are released and inode creation is available again, Clear
+	// advances .invalidated and resets .invalidated.fence in place.
+	releaseInvLock()
+	releaseSweepLock()
+	stampCreateTemp = origStampCreate
+	fenceCreateFile = origFenceCreate
+
+	if _, err := Clear(); err != nil {
+		t.Fatalf("Clear after recovery: %v", err)
+	}
+	if hasInvalidationFence(CacheDir()) {
+		t.Fatal("expected fence to be reset after Clear")
+	}
+	genAfter, ok := CurrentGeneration()
+	if !ok || genAfter != genBefore+1 {
+		t.Fatalf("generation after recovery = %d ok=%t, want %d", genAfter, ok, genBefore+1)
+	}
+	if err := Store(inFlightKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(inFlightKey, false, false, time.Hour); ok {
+		t.Fatal("old generation must remain rejected after recovery")
+	}
+	freshKey := testKey("fresh-after-enospc-recovery")
 	if err := Store(freshKey, sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), genAfter); err != nil {
 		t.Fatal(err)
 	}

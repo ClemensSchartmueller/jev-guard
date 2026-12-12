@@ -19,6 +19,15 @@ const maxInvalidationStampBytes = 256
 // maxInvalidationFenceBytes bounds the invalidation fence token read from disk.
 const maxInvalidationFenceBytes = 64
 
+// invalidationFenceClear is the fixed-size inactive content of
+// .invalidated.fence. Pre-allocating the file with this exact size in Store
+// ensures arming the fence in place requires neither a free inode nor a new
+// data block.
+const (
+	invalidationFenceClear = "00000000000000000000000000000000\n"
+	invalidationFenceSize  = int64(len(invalidationFenceClear))
+)
+
 // invalidationState is stored as JSON in .invalidated.
 // Generation increments strictly monotonically under .invalidated.lock so
 // in-flight requests are fenced even if the wall clock steps backward.
@@ -36,6 +45,12 @@ var (
 	// stampCreateTemp creates the temporary file for an atomic stamp
 	// replacement. Tests replace it to simulate a full filesystem.
 	stampCreateTemp = func(path string) (*os.File, error) {
+		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
+	}
+
+	// fenceCreateFile creates .invalidated.fence when it does not already
+	// exist. Tests replace it to simulate a filesystem with no free inodes.
+	fenceCreateFile = func(path string) (*os.File, error) {
 		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
 	}
 )
@@ -84,10 +99,10 @@ func CurrentGeneration() (uint64, bool) {
 // sweep lock yields an error for the caller to report, never a hang. If the
 // stamp cannot advance before the cleanup (for example because the filesystem
 // is out of inodes or another process holds .invalidated.lock), a lock-free
-// fail-closed fence (.invalidated.fence) is written immediately so lookups miss
-// and in-flight stores are skipped across all processes, and the stamp advance
-// is retried after the cleanup. Once a later invalidation or Clear advances
-// .invalidated, it removes the fence.
+// fail-closed fence (.invalidated.fence) is armed in place immediately so
+// lookups miss and in-flight stores are skipped across all processes, and the
+// stamp advance is retried after the cleanup. Once a later invalidation or
+// Clear advances .invalidated, it resets the fence in place.
 func Invalidate() error {
 	if CacheDir() == "" {
 		return ErrCacheUnavailable
@@ -135,8 +150,9 @@ func ensureJudgmentCacheDir() (string, error) {
 // writeInvalidationStamp serializes reading, advancing, and atomically
 // replacing .invalidated across processes using .invalidated.lock. The
 // generation always increases by 1 and invalidated_at never moves backward.
-// When a fail-closed fence (.invalidated.fence) existed before the stamp was
-// replaced and was not updated concurrently, it is removed after the advance.
+// When a fail-closed fence (.invalidated.fence) was armed before the stamp was
+// replaced and was not updated concurrently, it is reset in place after the
+// advance.
 func writeInvalidationStamp(at time.Time) error {
 	judgmentsDir, err := ensureJudgmentCacheDir()
 	if err != nil {
@@ -198,21 +214,85 @@ func writeInvalidationStamp(at time.Time) error {
 	}
 	if hadFence {
 		if fenceAfter, ok := readInvalidationFenceToken(judgmentsDir); ok && bytes.Equal(fenceBefore, fenceAfter) {
-			_ = os.Remove(filepath.Join(judgmentsDir, session.JudgmentInvalidationFenceName))
+			_ = resetInvalidationFence(judgmentsDir)
 		}
 	}
 	return nil
 }
 
-// hasInvalidationFence reports whether the fail-closed invalidation fence file
-// exists (or cannot be inspected safely).
+// ensureInvalidationFence pre-allocates .invalidated.fence with the fixed-size
+// inactive marker if it does not yet exist. Existing regular files are left
+// untouched (preserving an armed fence); symlinks and non-regular files fail.
+func ensureInvalidationFence(dir string) error {
+	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
+	info, err := os.Lstat(fence)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("judgment cache invalidation fence is not a regular file: %s", fence)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to inspect judgment cache invalidation fence: %w", err)
+	}
+	f, err := fenceCreateFile(fence)
+	if err != nil {
+		if os.IsExist(err) {
+			info, statErr := os.Lstat(fence)
+			if statErr == nil && info.Mode().IsRegular() {
+				return nil
+			}
+		}
+		return fmt.Errorf("failed to pre-allocate judgment cache invalidation fence: %w", err)
+	}
+	_, writeErr := f.WriteString(invalidationFenceClear)
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(fence)
+		return fmt.Errorf("failed to initialize judgment cache invalidation fence: %w", err)
+	}
+	return nil
+}
+
+// openExistingRegularNoFollow opens an already-existing regular file for
+// in-place writing without creating a new inode and without following a final
+// symlink.
+func openExistingRegularNoFollow(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|fsutil.OpenNoFollow, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
+	named, err := os.Lstat(path)
+	if err != nil || !named.Mode().IsRegular() || !os.SameFile(opened, named) {
+		_ = f.Close()
+		return nil, fmt.Errorf("file replaced or not regular: %s", path)
+	}
+	return f, nil
+}
+
+// hasInvalidationFence reports whether the fail-closed invalidation fence is
+// armed (or cannot be inspected safely). A missing fence file or a regular file
+// containing the exact fixed-size inactive marker is not armed; any other
+// content, size, error, or non-regular file fails closed.
 func hasInvalidationFence(dir string) bool {
 	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
-	_, err := os.Lstat(fence)
-	if err == nil {
+	info, err := os.Lstat(fence)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	if !info.Mode().IsRegular() || info.Size() != invalidationFenceSize {
 		return true
 	}
-	return !os.IsNotExist(err)
+	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, fence, maxInvalidationFenceBytes)
+	if err != nil {
+		return true
+	}
+	return string(data) != invalidationFenceClear
 }
 
 func readInvalidationFenceToken(dir string) ([]byte, bool) {
@@ -222,32 +302,72 @@ func readInvalidationFenceToken(dir string) ([]byte, bool) {
 		return nil, false
 	}
 	if info.Size() == 0 {
-		return nil, true
+		return []byte{}, true
 	}
 	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, fence, maxInvalidationFenceBytes)
 	if err != nil {
 		return nil, false
 	}
+	if string(data) == invalidationFenceClear {
+		return nil, false
+	}
 	return data, true
 }
 
-// writeInvalidationFence records a lock-free fail-closed marker so lookups miss
-// and Store skips publication across all processes when .invalidated could not
-// be advanced.
+// writeInvalidationFence arms the lock-free fail-closed fence in place so
+// lookups miss and Store skips publication across all processes when
+// .invalidated cannot advance. Because Store pre-allocates .invalidated.fence
+// with invalidationFenceSize bytes, arming it in place needs neither a free
+// inode nor a new data block.
 func writeInvalidationFence(dir string) error {
 	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
-	f, ok := fsutil.OpenNoFollowRegularFile(fence)
-	if !ok {
-		return fmt.Errorf("failed to create judgment cache invalidation fence: %s", fence)
+	hi := uint64(time.Now().UnixNano())
+	lo := (uint64(os.Getpid()) << 32) | (tempSeq.Add(1) & 0xffffffff) | (1 << 63)
+	payload := fmt.Sprintf("%016x%016x\n", hi, lo)
+
+	f, err := openExistingRegularNoFollow(fence)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("failed to open judgment cache invalidation fence: %w", err)
+		}
+		f, err = fenceCreateFile(fence)
+		if err != nil {
+			if os.IsExist(err) {
+				f, err = openExistingRegularNoFollow(fence)
+			}
+			if err != nil {
+				return fmt.Errorf("failed to create judgment cache invalidation fence: %w", err)
+			}
+		}
 	}
-	payload := fmt.Sprintf("%d.%d.%d\n", os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
 	_, writeErr := f.WriteAt([]byte(payload), 0)
-	truncErr := f.Truncate(int64(len(payload)))
+	var truncErr error
+	if info, statErr := f.Stat(); statErr == nil && info.Size() != int64(len(payload)) {
+		truncErr = f.Truncate(int64(len(payload)))
+	}
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, truncErr, closeErr); err != nil {
 		return fmt.Errorf("failed to write judgment cache invalidation fence: %w", err)
 	}
 	return nil
+}
+
+// resetInvalidationFence overwrites .invalidated.fence in place with the
+// fixed-size inactive marker, preserving its pre-allocated inode for future
+// invalidations.
+func resetInvalidationFence(dir string) error {
+	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
+	f, err := openExistingRegularNoFollow(fence)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.WriteAt([]byte(invalidationFenceClear), 0)
+	var truncErr error
+	if info, statErr := f.Stat(); statErr == nil && info.Size() != invalidationFenceSize {
+		truncErr = f.Truncate(invalidationFenceSize)
+	}
+	closeErr := f.Close()
+	return errors.Join(writeErr, truncErr, closeErr)
 }
 
 func replaceStamp(stamp, tempPath string, payload []byte) error {

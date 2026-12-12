@@ -23,9 +23,10 @@ const (
 	// JudgmentInvalidationLockName serializes updates to JudgmentInvalidationStampName.
 	JudgmentInvalidationLockName = ".invalidated.lock"
 
-	// JudgmentInvalidationFenceName is a lock-free fail-closed marker written
-	// when .invalidated cannot be advanced (e.g. .invalidated.lock is held by
-	// another process). Lookups miss and Store skips publication while it exists.
+	// JudgmentInvalidationFenceName is a pre-allocated, lock-free fail-closed
+	// marker armed in place when .invalidated cannot advance (e.g.
+	// .invalidated.lock is held by another process). Lookups miss and Store
+	// skips publication while it is armed.
 	JudgmentInvalidationFenceName = ".invalidated.fence"
 
 	// JudgmentSweepStampName coordinates rate-limited sweep runs.
