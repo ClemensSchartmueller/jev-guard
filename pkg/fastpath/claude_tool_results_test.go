@@ -105,6 +105,7 @@ func TestClaudeSessionToolResult_NotAllowed(t *testing.T) {
 		{"claude settings file", toolResultCall(ws, "Read", settingsFile, testToolResultSID)},
 		{"traversal out of tool-results", toolResultCall(ws, "Read", traversal, testToolResultSID)},
 		{"glob on tool-results dir", toolResultCall(ws, "Glob", toolResultsDir, testToolResultSID)},
+		{"glob on saved file", toolResultCall(ws, "Glob", allowed, testToolResultSID)},
 		{"grep on tool-results dir", toolResultCall(ws, "Grep", toolResultsDir, testToolResultSID)},
 		{"antigravity harness", &harness.NormalizedToolCall{
 			Harness:        harness.HarnessAntigravity,
