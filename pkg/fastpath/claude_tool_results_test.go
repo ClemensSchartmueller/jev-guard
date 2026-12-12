@@ -154,6 +154,14 @@ func TestClaudeSessionToolResult_NotAllowed(t *testing.T) {
 func TestClaudeSessionToolResult_RejectsMoreCases(t *testing.T) {
 	home, toolResultsDir, ws, allowed := setupToolResultEnv(t)
 
+	t.Run("sibling of tool-results", func(t *testing.T) {
+		other := filepath.Join(filepath.Dir(toolResultsDir), "logs", "out.txt")
+		writeTestFile(t, other)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", other, testToolResultSID)) {
+			t.Fatal("sibling of tool-results received the saved result exemption")
+		}
+	})
+
 	t.Run("directory in tool-results", func(t *testing.T) {
 		dir := filepath.Join(toolResultsDir, "dir")
 		if err := os.Mkdir(dir, 0o755); err != nil {
