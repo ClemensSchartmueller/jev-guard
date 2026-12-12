@@ -3,6 +3,10 @@ reviews:
   # Report each review as a GitHub CheckRun named "CodeRabbit" so
   # .github/workflows/pr-review-status.yml can track in-progress vs completed reviews.
   review_progress: true
+  # Report CodeRabbit review errors as failed checks instead of neutral so
+  # pr-review-status.yml routes errored reviews to pr:needs-agent while
+  # intentionally skipped reviews remain accepted.
+  fail_commit_status: true
   auto_approvals:
     # Request changes while blocking findings or unresolved threads remain, and
     # automatically approve once all threads are resolved and the latest commit is

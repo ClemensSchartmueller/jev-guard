@@ -57,6 +57,17 @@ expect_label "null statusCheckRollup waits in ai-reviewing" \
 expect_label "missing CodeRabbit check waits in ai-reviewing" \
   '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(select(.name != "CodeRabbit"))' '"pr:ai-reviewing"'
 
+expect_label "spoofed CodeRabbit CheckRun from another app is ignored" \
+  '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "CodeRabbit")).checkSuite.app.slug = "other-app"' \
+  '"pr:ai-reviewing"'
+
+expect_label "spoofed CodeRabbit StatusContext from another creator is ignored" \
+  '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(
+    if .name == "CodeRabbit" then
+      {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS", "createdAt": "2026-12-12T19:06:00Z", "creator": {"login": "other-bot"}}
+    else . end
+  )' '"pr:ai-reviewing"'
+
 expect_label "CodeRabbit IN_PROGRESS overrides earlier completed check" \
   '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
     "__typename": "CheckRun",
@@ -64,7 +75,8 @@ expect_label "CodeRabbit IN_PROGRESS overrides earlier completed check" \
     "status": "IN_PROGRESS",
     "conclusion": null,
     "startedAt": "2026-12-12T19:06:00Z",
-    "completedAt": null
+    "completedAt": null,
+    "checkSuite": {"app": {"slug": "coderabbitai"}, "workflowRun": null}
   }]' '"pr:ai-reviewing"'
 
 expect_label "CodeRabbit QUEUED with null startedAt overrides earlier completed check" \
@@ -74,13 +86,14 @@ expect_label "CodeRabbit QUEUED with null startedAt overrides earlier completed 
     "status": "QUEUED",
     "conclusion": null,
     "startedAt": null,
-    "completedAt": null
+    "completedAt": null,
+    "checkSuite": {"app": {"slug": "coderabbitai"}, "workflowRun": null}
   }]' '"pr:ai-reviewing"'
 
 expect_label "CodeRabbit StatusContext PENDING is ai-reviewing" \
   '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(
     if .name == "CodeRabbit" then
-      {"__typename": "StatusContext", "context": "CodeRabbit", "state": "PENDING", "createdAt": "2026-12-12T19:06:00Z"}
+      {"__typename": "StatusContext", "context": "CodeRabbit", "state": "PENDING", "createdAt": "2026-12-12T19:06:00Z", "creator": {"login": "coderabbitai"}}
     else . end
   )' '"pr:ai-reviewing"'
 
@@ -102,6 +115,14 @@ expect_label "CodeRabbit CHANGES_REQUESTED with 0 unresolved threads needs agent
     "state": "CHANGES_REQUESTED",
     "commit": {"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
     "submittedAt": "2026-12-12T19:05:00Z"
+  }]' '"pr:needs-agent"'
+
+expect_label "active CodeRabbit CHANGES_REQUESTED from an earlier commit keeps needs-agent" \
+  '.latestOpinionatedReviews.nodes += [{
+    "author": {"__typename": "Bot", "login": "coderabbitai"},
+    "state": "CHANGES_REQUESTED",
+    "commit": {"oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "submittedAt": "2026-12-12T19:00:00Z"
   }]' '"pr:needs-agent"'
 
 expect_label "CodeRabbit APPROVED does not count as human approval" \
@@ -141,7 +162,21 @@ expect_label "legacy CodeRabbit architecture finding on older commit does not bl
     "submittedAt": "2026-12-12T19:00:00Z"
   }]' '"pr:ready-for-human"'
 
-expect_label "CodeRabbit explicit APPROVED overrides legacy architecture finding marker on HEAD" \
+expect_label "stale CodeRabbit APPROVED on older commit does not suppress architecture finding on HEAD" \
+  '.latestOpinionatedReviews.nodes += [{
+    "author": {"__typename": "Bot", "login": "coderabbitai"},
+    "state": "APPROVED",
+    "commit": {"oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "submittedAt": "2026-12-12T19:00:00Z"
+  }] | .reviews.nodes += [{
+    "author": {"__typename": "Bot", "login": "coderabbitai"},
+    "state": "COMMENTED",
+    "commit": {"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "body": "<!-- actionable-architecture-row:start -->\nFinding",
+    "submittedAt": "2026-12-12T19:05:10Z"
+  }]' '"pr:needs-agent"'
+
+expect_label "CodeRabbit explicit APPROVED on HEAD overrides legacy architecture finding marker on HEAD" \
   '.latestOpinionatedReviews.nodes += [{
     "author": {"__typename": "Bot", "login": "coderabbitai"},
     "state": "APPROVED",
@@ -200,6 +235,10 @@ expect_label "failing CI CheckRun needs agent" \
   '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "Test (windows-latest)")).conclusion = "FAILURE"' \
   '"pr:needs-agent"'
 
+expect_label "cancelled CI CheckRun needs agent" \
+  '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "Test (windows-latest)")).conclusion = "CANCELLED"' \
+  '"pr:needs-agent"'
+
 expect_label "failed CI CheckRun superseded by newer SUCCESS rerun is ready for human" \
   '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "Test (windows-latest)")).conclusion = "FAILURE"
    | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
@@ -208,10 +247,23 @@ expect_label "failed CI CheckRun superseded by newer SUCCESS rerun is ready for 
      "status": "COMPLETED",
      "conclusion": "SUCCESS",
      "startedAt": "2026-12-12T19:10:00Z",
-     "completedAt": "2026-12-12T19:12:00Z"
+     "completedAt": "2026-12-12T19:12:00Z",
+     "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": "CI"}}}
    }]' '"pr:ready-for-human"'
 
-expect_label "failed CI CheckRun superseded by QUEUED rerun with null startedAt is not treated as failed" \
+expect_label "competing publisher CheckRun with same name does not supersede failed CI CheckRun" \
+  '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "Test (windows-latest)")).conclusion = "FAILURE"
+   | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
+     "__typename": "CheckRun",
+     "name": "Test (windows-latest)",
+     "status": "COMPLETED",
+     "conclusion": "SUCCESS",
+     "startedAt": "2026-12-12T19:10:00Z",
+     "completedAt": "2026-12-12T19:12:00Z",
+     "checkSuite": {"app": {"slug": "third-party-ci"}, "workflowRun": null}
+   }]' '"pr:needs-agent"'
+
+expect_label "failed CI CheckRun superseded by QUEUED rerun with null startedAt waits instead of ready" \
   '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name == "Test (windows-latest)")).conclusion = "FAILURE"
    | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
      "__typename": "CheckRun",
@@ -219,8 +271,45 @@ expect_label "failed CI CheckRun superseded by QUEUED rerun with null startedAt 
      "status": "QUEUED",
      "conclusion": null,
      "startedAt": null,
-     "completedAt": null
-   }]' '"pr:ready-for-human"'
+     "completedAt": null,
+     "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": "CI"}}}
+   }]' 'null'
+
+expect_label "IN_PROGRESS CI CheckRun waits instead of human-approved even if human approved HEAD" \
+  '.latestOpinionatedReviews.nodes += [{
+    "author": {"__typename": "User", "login": "ClemensSchartmueller"},
+    "state": "APPROVED",
+    "commit": {"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "submittedAt": "2026-12-12T19:06:00Z"
+  }] | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
+    "__typename": "CheckRun",
+    "name": "Release pack dry-run",
+    "status": "IN_PROGRESS",
+    "conclusion": null,
+    "startedAt": "2026-12-12T19:06:00Z",
+    "completedAt": null,
+    "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": "CI"}}}
+  }]' 'null'
+
+expect_label "missing CI workflow checks on main waits even when unrelated StatusContext passed" \
+  '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= (
+    map(select(.name == "CodeRabbit")) + [{
+      "__typename": "StatusContext",
+      "context": "ci/external",
+      "state": "SUCCESS",
+      "createdAt": "2026-12-12T19:04:00Z",
+      "creator": {"login": "ci-bot"}
+    }]
+  )' 'null'
+
+expect_label "all-SKIPPED CI workflow checks on main needs agent" \
+  '(.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[] | select(.name != "CodeRabbit")).conclusion = "SKIPPED"' \
+  '"pr:needs-agent"'
+
+expect_label "non-main base branch without CI workflow checks is ready when CodeRabbit is clean" \
+  '.baseRefName = "release/v0.7.0"
+   | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(select(.name == "CodeRabbit"))' \
+  '"pr:ready-for-human"'
 
 for ci_state in ERROR FAILURE; do
   expect_label "failing CI StatusContext ($ci_state) needs agent" \
@@ -228,19 +317,23 @@ for ci_state in ERROR FAILURE; do
       \"__typename\": \"StatusContext\",
       \"context\": \"ci/external\",
       \"state\": \"$ci_state\",
-      \"createdAt\": \"2026-12-12T19:04:00Z\"
+      \"createdAt\": \"2026-12-12T19:04:00Z\",
+      \"creator\": {\"login\": \"ci-bot\"}
     }]" '"pr:needs-agent"'
 done
 
-expect_label "own Sync PR review status check failure is ignored" \
-  '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
-    "__typename": "CheckRun",
-    "name": "Sync PR review status",
-    "status": "COMPLETED",
-    "conclusion": "FAILURE",
-    "startedAt": "2026-12-12T19:06:00Z",
-    "completedAt": "2026-12-12T19:06:30Z"
-  }]' '"pr:ready-for-human"'
+for self_wf in "Sync PR review status" "Relay PR review event"; do
+  expect_label "own $self_wf check failure is ignored" \
+    ".commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
+      \"__typename\": \"CheckRun\",
+      \"name\": \"$self_wf\",
+      \"status\": \"COMPLETED\",
+      \"conclusion\": \"FAILURE\",
+      \"startedAt\": \"2026-12-12T19:06:00Z\",
+      \"completedAt\": \"2026-12-12T19:06:30Z\",
+      \"checkSuite\": {\"app\": {\"slug\": \"github-actions\"}, \"workflowRun\": {\"workflow\": {\"name\": \"$self_wf\"}}}
+    }]" '"pr:ready-for-human"'
+done
 
 expect_result "draft PR strips pr:* labels while preserving unrelated labels" \
   '.isDraft = true | .labels.nodes = [{"name": "bug"}, {"name": "pr:ready-for-human"}]' \

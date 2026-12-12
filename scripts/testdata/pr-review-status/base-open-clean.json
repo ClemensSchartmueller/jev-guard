@@ -2,6 +2,7 @@
   "number": 200,
   "state": "OPEN",
   "isDraft": false,
+  "baseRefName": "main",
   "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "labels": {
     "nodes": []
@@ -50,7 +51,13 @@
                   "status": "COMPLETED",
                   "conclusion": "SUCCESS",
                   "startedAt": "2026-12-12T19:01:00Z",
-                  "completedAt": "2026-12-12T19:05:00Z"
+                  "completedAt": "2026-12-12T19:05:00Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "coderabbitai"
+                    },
+                    "workflowRun": null
+                  }
                 },
                 {
                   "__typename": "CheckRun",
@@ -58,7 +65,17 @@
                   "status": "COMPLETED",
                   "conclusion": "SUCCESS",
                   "startedAt": "2026-12-12T19:01:00Z",
-                  "completedAt": "2026-12-12T19:02:30Z"
+                  "completedAt": "2026-12-12T19:02:30Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "github-actions"
+                    },
+                    "workflowRun": {
+                      "workflow": {
+                        "name": "CI"
+                      }
+                    }
+                  }
                 },
                 {
                   "__typename": "CheckRun",
@@ -66,7 +83,17 @@
                   "status": "COMPLETED",
                   "conclusion": "SUCCESS",
                   "startedAt": "2026-12-12T19:01:00Z",
-                  "completedAt": "2026-12-12T19:03:30Z"
+                  "completedAt": "2026-12-12T19:03:30Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "github-actions"
+                    },
+                    "workflowRun": {
+                      "workflow": {
+                        "name": "CI"
+                      }
+                    }
+                  }
                 }
               ]
             }
