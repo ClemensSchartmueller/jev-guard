@@ -71,12 +71,12 @@ func NewDefaultFilter() *Filter {
 // Anti-tampering is not part of the filter: callers run CheckAntiTampering first,
 // regardless of whether the fast path is enabled.
 func (f *Filter) Evaluate(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	return f.EvaluateWith(call, &Evaluation{Paths: new(boundary.PathLookups)})
+	return f.EvaluateWith(call, newScopedEvaluation())
 }
 
 // EvaluateWith reuses the lexical results and path lookups of this invocation.
 func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *harness.EvaluationResult {
-	defer boundary.BeginEvaluation()()
+	defer e.beginScope()()
 	if f.protectTranscript {
 		if result := e.CheckTranscriptTampering(call); result != nil {
 			return result
@@ -122,7 +122,7 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		}
 	}
 
-	reason, err = f.checkBoundaryEscape(call)
+	reason, err = f.checkBoundaryEscape(call, e)
 	if err != nil {
 		return boundaryLimitResult("Target path cannot be verified within workspace: ", err)
 	}
@@ -135,7 +135,7 @@ func (f *Filter) EvaluateWith(call *harness.NormalizedToolCall, e *Evaluation) *
 		}
 	}
 
-	reason, broad, err := f.checkSearchFilters(call)
+	reason, broad, err := f.checkSearchFilters(call, e)
 	if err != nil {
 		return boundaryLimitResult("Search filter cannot be verified within workspace: ", err)
 	}
@@ -192,12 +192,12 @@ func boundaryLimitResult(prefix string, err error) *harness.EvaluationResult {
 // pattern, or "" if it does not. The gate reuses it for tainted sessions. A path that cannot
 // be resolved within the resolver's limits counts as sensitive, since it cannot be ruled out.
 func (f *Filter) SensitiveReason(call *harness.NormalizedToolCall) string {
-	return f.SensitiveReasonWith(call, &Evaluation{Paths: new(boundary.PathLookups)})
+	return f.SensitiveReasonWith(call, newScopedEvaluation())
 }
 
 // SensitiveReasonWith shares lexical results with the other checks for the call.
 func (f *Filter) SensitiveReasonWith(call *harness.NormalizedToolCall, e *Evaluation) string {
-	defer boundary.BeginEvaluation()()
+	defer e.beginScope()()
 	reason, err := f.checkSensitive(call, e)
 	if err != nil {
 		return "Sensitive file access could not be verified: " + err.Error()
@@ -784,8 +784,8 @@ func normalizePathSeparators(value string) string {
 
 // checkBoundaryEscape returns why the target escapes the workspace, or an error wrapping
 // boundary.ErrResolutionLimit when it could not be resolved within the limits.
-func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, error) {
-	if reason, err := f.checkWorkingDirectory(call); reason != "" || err != nil {
+func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
+	if reason, err := f.checkWorkingDirectory(call, e); reason != "" || err != nil {
 		return reason, err
 	}
 	for _, raw := range call.Targets() {
@@ -800,7 +800,7 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 		}
 		for _, target := range targets {
 			for _, cwd := range targetDirs(call) {
-				if reason, err := f.checkBoundaryEscapeTarget(call, target, cwd); reason != "" || err != nil {
+				if reason, err := f.checkBoundaryEscapeTarget(call, target, cwd, e); reason != "" || err != nil {
 					return reason, err
 				}
 			}
@@ -809,8 +809,8 @@ func (f *Filter) checkBoundaryEscape(call *harness.NormalizedToolCall) (string, 
 	return "", nil
 }
 
-func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, target, cwd string) (string, error) {
-	checker := f.resolveBoundaryChecker(call)
+func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, target, cwd string, e *Evaluation) (string, error) {
+	checker := f.resolveBoundaryChecker(call, e)
 	if checker == nil {
 		return fmt.Sprintf("Workspace boundaries cannot be resolved for target: %s", target), nil
 	}
@@ -824,7 +824,7 @@ func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, tar
 	}
 
 	if !contained {
-		if isClaudeSessionToolResult(call) {
+		if isClaudeSessionToolResultWithLookups(call, e.pathLookups()) {
 			return "", nil
 		}
 		return fmt.Sprintf("Target path escapes workspace boundaries: %s", target), nil
@@ -833,11 +833,11 @@ func (f *Filter) checkBoundaryEscapeTarget(call *harness.NormalizedToolCall, tar
 	return "", nil
 }
 
-func (f *Filter) resolveBoundaryChecker(call *harness.NormalizedToolCall) BoundaryChecker {
+func (f *Filter) resolveBoundaryChecker(call *harness.NormalizedToolCall, e *Evaluation) BoundaryChecker {
 	if f.boundaryChecker != nil {
 		return f.boundaryChecker
 	}
-	if resolver := NewCallResolver(call); resolver != nil {
+	if resolver := e.NewCallResolver(call); resolver != nil {
 		return resolver
 	}
 	return nil
@@ -855,7 +855,7 @@ func (e *Evaluation) NewCallResolver(call *harness.NormalizedToolCall) *boundary
 	if call == nil || call.NoWorkspaceRoot {
 		return nil
 	}
-	resolver, err := e.Paths.NewResolver(call.WorkspaceRoots, call.RootBase())
+	resolver, err := e.pathLookups().NewResolver(call.WorkspaceRoots, call.RootBase())
 	if err != nil {
 		return nil
 	}
@@ -886,11 +886,11 @@ func WorkingDirectoryContained(call *harness.NormalizedToolCall, checker Boundar
 
 // checkWorkingDirectory returns why the call's working directory is not inside the
 // workspace, or "" when it is. CheckUnverifiedArguments handles calls without a root.
-func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall) (string, error) {
+func (f *Filter) checkWorkingDirectory(call *harness.NormalizedToolCall, e *Evaluation) (string, error) {
 	if call.NoWorkspaceRoot {
 		return "", nil
 	}
-	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call))
+	contained, err := WorkingDirectoryContained(call, f.resolveBoundaryChecker(call, e))
 	if err != nil {
 		return "", err
 	}
@@ -963,13 +963,13 @@ func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedT
 			return false, err
 		}
 		if operands, ok := e.trustedOperands(prefix, args); ok {
-			if trustedInspectionCommands[prefix].versionManaged && versionManagerFileInScope(call.Cwd) {
+			if trustedInspectionCommands[prefix].versionManaged && e.versionManagerFileInScope(call.Cwd) {
 				return false, nil
 			}
 			if !trustedInspectionCommands[prefix].pathOperands {
 				return true, nil
 			}
-			return f.areOperandsContained(operands, call)
+			return f.areOperandsContained(operands, call, e)
 		}
 		// A longer user-owned prefix can explicitly opt in after a built-in
 		// option check fails. Shell and boundary checks still apply.
@@ -981,8 +981,8 @@ func (f *Filter) isTrustedSimpleCommand(rawCmd string, call *harness.NormalizedT
 // bare names included: a name in the working directory can be a symlink out of the
 // workspace. An empty operand is never contained. A non-nil error wraps
 // boundary.ErrResolutionLimit.
-func (f *Filter) areOperandsContained(operands []string, call *harness.NormalizedToolCall) (bool, error) {
-	checker := f.resolveBoundaryChecker(call)
+func (f *Filter) areOperandsContained(operands []string, call *harness.NormalizedToolCall, e *Evaluation) (bool, error) {
+	checker := f.resolveBoundaryChecker(call, e)
 	if checker == nil {
 		return false, nil
 	}
@@ -1012,7 +1012,7 @@ func (f *Filter) areCommandArgsContained(argsStr, trustedPrefix string, call *ha
 		return false, nil
 	}
 
-	checker := f.resolveBoundaryChecker(call)
+	checker := f.resolveBoundaryChecker(call, e)
 	if checker == nil {
 		return false, nil
 	}

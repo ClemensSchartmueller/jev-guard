@@ -8,6 +8,7 @@ import (
 )
 
 func TestOpenRegularConfigFileReadsRegularFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".jevguard.json")
 	const content = `{"mode":"enforcing"}`
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
@@ -29,6 +30,7 @@ func TestOpenRegularConfigFileReadsRegularFile(t *testing.T) {
 }
 
 func TestOpenRegularConfigFileRejectsSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")
 	link := filepath.Join(dir, ".jevguard.json")

@@ -31,6 +31,7 @@ func parseClaudeMCPFixture(t *testing.T, name string) *NormalizedToolCall {
 // A Code Mode MCP call reaches the hook as its own mcp__ tool call, with the same
 // shape as a direct one, so one adapter path handles both.
 func TestClaudeMCPFixtures_MCPCalls(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ file, event string }{
 		{"direct_pre_tool_use.json", "PreToolUse"},
 		{"direct_post_tool_use.json", "PostToolUse"},
@@ -59,6 +60,7 @@ func TestClaudeMCPFixtures_MCPCalls(t *testing.T) {
 // server's error text in "error" and no tool_response. A PostToolUse-only matcher
 // or handler never sees it.
 func TestClaudeMCPFixtures_PostToolUseFailure(t *testing.T) {
+	t.Parallel()
 	call := parseClaudeMCPFixture(t, "code_mode_post_tool_use_failure.json")
 	if call.ToolName != "mcp__probe__fail" || !IsMCPTool(call.ToolName) {
 		t.Errorf("tool name = %q, want mcp__probe__fail", call.ToolName)
@@ -85,6 +87,7 @@ func TestClaudeMCPFixtures_PostToolUseFailure(t *testing.T) {
 // The Code Mode script itself (REPL) reaches hooks only at PostToolUse; its tool
 // calls were gated one by one before that.
 func TestClaudeMCPFixtures_CodeModeREPLPostToolUse(t *testing.T) {
+	t.Parallel()
 	call := parseClaudeMCPFixture(t, "code_mode_repl_post_tool_use.json")
 	if call.ToolName != "REPL" || IsMCPTool(call.ToolName) {
 		t.Errorf("tool name = %q, want REPL", call.ToolName)
@@ -100,6 +103,7 @@ func TestClaudeMCPFixtures_CodeModeREPLPostToolUse(t *testing.T) {
 // A built-in tool called from a Code Mode script arrives under its own name, so the
 // existing built-in matcher and policy apply unchanged.
 func TestClaudeMCPFixtures_CodeModeBuiltInCall(t *testing.T) {
+	t.Parallel()
 	call := parseClaudeMCPFixture(t, "code_mode_bash_pre_tool_use.json")
 	if call.ToolName != "Bash" || call.Command != "echo hello-from-bash" {
 		t.Errorf("got tool %q command %q, want Bash / echo hello-from-bash", call.ToolName, call.Command)

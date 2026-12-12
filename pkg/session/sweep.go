@@ -303,8 +303,9 @@ func sweepFrom(start int) (visited, next int) {
 		// Nothing inspected at the cursor: restart from the beginning.
 		return 0, 0
 	}
-	staleAge := maxDuration(sweepStaleAge, 2*sessionTTL)
-	lockIdle := maxDuration(sweepLockIdle, 4*sessionTTL)
+	ttl := SessionTTL()
+	staleAge := maxDuration(sweepStaleAge, 2*ttl)
+	lockIdle := maxDuration(sweepLockIdle, 4*ttl)
 
 	// Visit in listing order, so a run that stops early can resume at the
 	// first session it did not finish: every entry before that session's

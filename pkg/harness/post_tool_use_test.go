@@ -12,6 +12,7 @@ import (
 // on the bare gate and on --antigravity-hook. A Claude Code gate accepts the
 // Claude Code envelopes.
 func TestParseGatePayload_RecordedPostToolEvents(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		dir, file string
 		expected  HarnessType
@@ -54,6 +55,7 @@ func TestParseGatePayload_RecordedPostToolEvents(t *testing.T) {
 // post event is normalized as a pending call (and rejected by the gate as an
 // unexpected format).
 func TestParseGatePayload_PostToolEventsFollowTheGateProtocol(t *testing.T) {
+	t.Parallel()
 	read := func(dir, file string) []byte {
 		raw, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {

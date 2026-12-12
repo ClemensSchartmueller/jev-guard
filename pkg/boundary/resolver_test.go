@@ -7,6 +7,7 @@ import (
 )
 
 func TestIsPathContained_InsideWorkspace(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-boundary-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -29,6 +30,7 @@ func TestIsPathContained_InsideWorkspace(t *testing.T) {
 }
 
 func TestIsPathContained_OutsideWorkspace(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-boundary-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -51,6 +53,7 @@ func TestIsPathContained_OutsideWorkspace(t *testing.T) {
 }
 
 func TestIsPathContained_RelativeEscapes(t *testing.T) {
+	t.Parallel()
 	tempDir, err := os.MkdirTemp("", "jev-boundary-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -73,6 +76,7 @@ func TestIsPathContained_RelativeEscapes(t *testing.T) {
 }
 
 func TestIsPathContained_SymlinkOutsideWorkspace(t *testing.T) {
+	t.Parallel()
 	tempWorkspace, err := os.MkdirTemp("", "jev-ws-*")
 	if err != nil {
 		t.Fatalf("failed to create temp ws: %v", err)
@@ -106,6 +110,7 @@ func TestIsPathContained_SymlinkOutsideWorkspace(t *testing.T) {
 }
 
 func TestIsSubPathForOS(t *testing.T) {
+	t.Parallel()
 	// Linux: case sensitivity preserved
 	if isSubPathForOS("/workspace/Project", "/workspace/project/main.go", "linux") {
 		t.Errorf("expected Linux path comparison to be case-sensitive")
@@ -128,6 +133,7 @@ func TestIsSubPathForOS(t *testing.T) {
 // A backslash is a separator only on Windows. Elsewhere "/ws\x" is an entry beside /ws, not
 // inside it.
 func TestIsSubPathBackslashIsNameCharacterOffWindows(t *testing.T) {
+	t.Parallel()
 	if isSubPathForOS("/home/u/ws", `/home/u/ws\secret`, "linux") {
 		t.Fatal(`"/home/u/ws\secret" counted as inside "/home/u/ws" on linux`)
 	}
@@ -139,6 +145,7 @@ func TestIsSubPathBackslashIsNameCharacterOffWindows(t *testing.T) {
 // A drive-relative Windows path resolves against the current directory of its drive, not
 // against cwd, so it is never contained. The rule holds on every OS so it stays tested.
 func TestIsPathContained_DriveRelativePathIsNotContained(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	resolver, err := NewResolver([]string{ws}, ws)
 	if err != nil {
@@ -159,6 +166,7 @@ func TestIsPathContained_DriveRelativePathIsNotContained(t *testing.T) {
 // On Windows a path with one leading separator and no drive (\x or /x) names the root of the
 // working directory's drive, not of the drive the checking process runs on.
 func TestDriveRootedTargetUsesTheWorkingDirectoryDrive(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		target, base, goos string
 		want               string

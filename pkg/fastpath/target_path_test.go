@@ -6,6 +6,7 @@ import (
 )
 
 func TestLocalTargetPaths(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		target string
 		want   []string

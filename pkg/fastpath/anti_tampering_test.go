@@ -116,6 +116,7 @@ func TestCheckAntiTampering_Limits(t *testing.T) {
 }
 
 func TestPatternTargetsJevguard(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pattern string
 		want    bool
@@ -238,6 +239,7 @@ func TestCheckAntiTampering_ShellPatterns(t *testing.T) {
 }
 
 func TestExpandBraceSequences(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"a{g..g}b":   "agb",
 		"{f..h}":     "{f,g,h}",
@@ -355,6 +357,7 @@ func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
 		"wide bash -c":            strings.Repeat(`bash -c "eval eval x"; `, 5000),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: t.TempDir()}
 			if res := CheckAntiTampering(call); res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit {
 				t.Errorf("anti-tampering = %+v; want ASK from %s", res, SourceAntiTamperingLimit)
@@ -567,6 +570,12 @@ func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
 	// A budget that covers the walk down the working directory and a few hundred words runs
 	// out partway: the floor, not a clean result or a denial. (Walking the tree costs about
 	// half its length times its depth; each word below it about its length.)
+	//
+	// What follows asserts on the resolution work budget alone, so the wall-clock shell-read
+	// deadline is switched off here: reading 2,048 words takes most of its 250 ms under -race,
+	// and on a loaded machine it would expire before the protected first word is checked,
+	// turning the expected DENY into the limit ASK. The cases above keep the real deadline.
+	defer SetAntiTamperingDeadlineForTesting(time.Time{})()
 	restore := boundary.SetWorkBudgetForTesting(int64(len(deep)*depth/2 + 256*len(deep) + 64<<10))
 	defer restore()
 	var b strings.Builder
@@ -668,6 +677,7 @@ func TestCheckAntiTampering_BareWords(t *testing.T) {
 // mount NTFS or exFAT (255 UTF-16 units) and macOS counts characters or UTF-16 units, so a
 // 100-character CJK name (300 bytes) can be valid there.
 func TestComponentTooLongFor(t *testing.T) {
+	t.Parallel()
 	cjk := strings.Repeat("界", 100)
 	for _, tc := range []struct {
 		goos, name string
