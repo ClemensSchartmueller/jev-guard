@@ -473,9 +473,10 @@ func TestJudgmentCache_AuthFailureClearErrorWarnsAndAsks(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
-	origLoad := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = origLoad })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 
 	const warning = "could not clear judgment cache after authentication failure"
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go vet ./...", Cwd: ws, UserIntent: "vet code"}
@@ -490,7 +491,7 @@ func TestJudgmentCache_AuthFailureClearErrorWarnsAndAsks(t *testing.T) {
 	// The hook prints the warning on its own stderr.
 	payload := fmt.Sprintf(`{"session_id":"auth-clear","tool_name":"Bash","tool_input":{"command":"go vet ./..."},"cwd":%q}`, ws)
 	var stdout, stderr bytes.Buffer
-	code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil },
+	code := runGate(context.Background(), harness.HarnessClaudeCode, opts,
 		hookStreams{strings.NewReader(payload), &stdout, &stderr})
 	if code == 0 && !strings.Contains(stdout.String(), `"permissionDecision":"ask"`) {
 		t.Fatalf("hook must not allow, got code=%d stdout=%q", code, stdout.String())
