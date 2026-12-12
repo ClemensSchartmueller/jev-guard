@@ -566,26 +566,37 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files, including legacy files, markers,
-// and cached semantic judgments under ~/.jevguard/cache/judgments/.
+// ClearAllSessions deletes all cached session files, including legacy files and markers.
 func ClearAllSessions() error {
+	if err := clearSessionFiles(); err != nil {
+		return err
+	}
+	// Judgments live separately and can outlast the sessions directory.
+	if _, err := ClearJudgmentCache(); err != nil {
+		return fmt.Errorf("sessions cleared, but failed to clear judgment cache: %w", err)
+	}
+	return nil
+}
+
+func clearSessionFiles() error {
 	sessionsDir := GetSessionsDir()
 	if sessionsDir == "" {
 		return errSessionStateUnavailable
 	}
-	if entries, err := os.ReadDir(sessionsDir); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			_, _, isMarker := parseMarkerName(name)
-			if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
-				_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
-			}
+	entries, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
 		}
-	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
-	if _, err := ClearJudgmentCache(); err != nil {
-		return fmt.Errorf("sessions cleared, but failed to clear judgment cache: %w", err)
+
+	for _, entry := range entries {
+		name := entry.Name()
+		_, _, isMarker := parseMarkerName(name)
+		if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
+			_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
+		}
 	}
 	return nil
 }
