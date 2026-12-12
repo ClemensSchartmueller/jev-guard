@@ -1,9 +1,9 @@
 package policy
 
 import (
-	"path"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/harness"
 )
 
@@ -68,19 +68,37 @@ func IsEgressCall(call *harness.NormalizedToolCall) bool {
 	return isEgressCommand(call.Command)
 }
 
-func isEgressCommand(command string) bool {
-	cmd := strings.ToLower(command)
+func hasEgressMarker(text string) bool {
+	lower := strings.ToLower(text)
 	for _, marker := range egressMarkers {
-		if strings.Contains(cmd, marker) {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	words := strings.FieldsFunc(cmd, func(r rune) bool {
-		return strings.ContainsRune(" \t\r\n;|&(){}<>=`$\"'", r)
-	})
+	return false
+}
+
+func isEgressCommand(command string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	if hasEgressMarker(command) {
+		return true
+	}
+	if len(command) > shell.MaxCommandBytes {
+		return true
+	}
+	reader := shell.NewReader()
+	words, _ := reader.Read(command, false)
+	if reader.Incomplete() != "" {
+		return true
+	}
 	seen := map[string]bool{}
-	for _, w := range words {
-		w = strings.TrimSuffix(path.Base(strings.ReplaceAll(w, "\\", "/")), ".exe")
+	for _, raw := range words {
+		if hasEgressMarker(raw) {
+			return true
+		}
+		w := shell.ProgramName(raw)
 		if egressCommands[w] {
 			return true
 		}
