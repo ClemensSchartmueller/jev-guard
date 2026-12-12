@@ -16,6 +16,7 @@ import (
 
 	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
+	"jev-guard/pkg/fastpath"
 	"jev-guard/pkg/harness"
 	"jev-guard/pkg/session"
 )
@@ -26,8 +27,14 @@ import (
 // config paths come from the OS account (user.Current), not from $HOME. testprofile.Run also
 // makes config's account-backed loaders panic, runs the whole binary in a temp HOME and
 // session state directory, and fails if the real user config or trust registry changed.
+//
+// It also disables the 250ms anti-tampering wall-clock deadline by default so parallel tests
+// do not flake under CI CPU contention while deterministic work-budget limits remain active.
+// Tests that exercise deadline expiry inject an expired deadline explicitly.
 func TestMain(m *testing.M) {
-	os.Exit(testprofile.Run(m, nil))
+	os.Exit(testprofile.Run(m, func(string) {
+		fastpath.SetAntiTamperingDeadlineForTesting(time.Time{})
+	}))
 }
 
 // evalEnv is an isolated configuration, trust registry, session and audit environment.
