@@ -804,3 +804,15 @@ func TestDoctorAuditLogRotatedSymlinkFails(t *testing.T) {
 		t.Fatalf("symlink target changed: %q, %v", data, err)
 	}
 }
+
+func TestDoctorDanglingConfigDiagnosticFails(t *testing.T) {
+	cfg := doctorConfig(t)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), cfg.UserConfigPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg.Diagnostics = []string{"user config symlink rejected"}
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "[FAIL] User config:") || !strings.Contains(out, cfg.Diagnostics[0]) {
+		t.Fatalf("lost user config error, exit %d:\n%s", code, out)
+	}
+}

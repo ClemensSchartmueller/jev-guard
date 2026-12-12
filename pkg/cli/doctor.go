@@ -79,11 +79,11 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	switch {
 	case path == "":
 		report(doctorFail, "User config: %v", config.ErrAccountHomeUnavailable)
+	case len(userDiags) > 0:
+		report(doctorFail, "User config: %s problem: %s", path, strings.Join(userDiags, "; "))
 	default:
 		if _, err := os.Stat(path); err != nil {
 			report(doctorWarn, "User config: %s not found; using built-in defaults until another jev-guard command creates it", path)
-		} else if len(userDiags) > 0 {
-			report(doctorFail, "User config: %s problem: %s", path, strings.Join(userDiags, "; "))
 		} else {
 			report(doctorOK, "User config: %s loaded", path)
 		}
