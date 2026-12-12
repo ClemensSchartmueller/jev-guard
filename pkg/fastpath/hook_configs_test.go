@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
 
@@ -215,7 +214,9 @@ func TestHookGlobCanonicalLiteralPrefix(t *testing.T) {
 func TestHookGlobOverlongOverride(t *testing.T) {
 	isolateHookGlobHome(t)
 	ws := t.TempDir()
-	t.Setenv("CODEX_HOME", filepath.Join(ws, strings.Repeat("x", boundary.MaxResolvePathLength())))
+	// Exercise the Windows path limit on every OS. Shorter overrides can
+	// hide the cost of comparing unrelated full paths.
+	t.Setenv("CODEX_HOME", filepath.Join(ws, strings.Repeat("x", 1<<15)))
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm *.tmp", Cwd: ws}
 	if got := CheckAntiTampering(call); got != nil {
 		t.Fatalf("unrelated cleanup: %+v", got)

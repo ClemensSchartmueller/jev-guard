@@ -655,6 +655,18 @@ func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatt
 			if !hasGlobstar && strings.Count(alternative, "/") != strings.Count(name, "/") {
 				continue
 			}
+			// A basename match elsewhere in the set says nothing about this
+			// path. Reject unrelated overrides before charging for a full
+			// comparison against a potentially very long directory prefix.
+			if !hasGlobstar {
+				base := path.Base(name)
+				if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(base) + 1)); err != nil {
+					return false, err
+				}
+				if !hookGlobSegment(last, base, windows) {
+					continue
+				}
+			}
 			if err := e.pathLookups().ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
 				return false, err
 			}
