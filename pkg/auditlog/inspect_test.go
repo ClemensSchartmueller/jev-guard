@@ -71,7 +71,11 @@ func TestInspectIsReadOnly(t *testing.T) {
 
 func TestCheckDir(t *testing.T) {
 	dir := t.TempDir()
-	if err := auditlog.CheckDir(dir); err != nil {
+	var want error
+	if runtime.GOOS == "windows" {
+		want = auditlog.ErrCreateUnverified
+	}
+	if err := auditlog.CheckDir(dir); err != want {
 		t.Fatalf("writable directory: %v", err)
 	}
 	file := filepath.Join(dir, "file")

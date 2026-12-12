@@ -10,4 +10,4 @@ const looseModeApplies = false
 // already refused anything but a regular file.
 func inspectFile(string, os.FileInfo) error { return nil }
 
-func dirWritable(string) error { return nil }
+func dirWritable(string) error { return ErrCreateUnverified }

@@ -38,7 +38,7 @@ const (
 // when create is set.
 const rotationSupported = true
 
-func openLockFile(path string, create bool) (*os.File, error) {
+func (dir rotationDir) openLockFile(path string, create bool) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -89,7 +89,7 @@ func unlockFile(f *os.File) error {
 // are unsupported (FAT, older Windows, some network filesystems) it falls back
 // to os.Rename, and a failure there is retried by a later append. The same
 // approach is used for session files (#172).
-func renameLog(src, dst string) error {
+func (dir rotationDir) renameLog(src, dst string) error {
 	err := posixRename(src, dst)
 	if err == nil {
 		return nil

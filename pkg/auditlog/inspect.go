@@ -20,13 +20,9 @@ type FileState struct {
 	LooseMode fs.FileMode
 }
 
-// Inspect checks the file at path the way Append checks the log, the rotated
-// file and the rotation lock when it opens them, and returns the error that
-// open would return: a link, anything but a regular file, a file with more
-// than one hard link, or one the current user cannot write. It never opens
-// the file for writing or changes anything: it uses lstat and access checks,
-// and on Windows a handle that can only read attributes. A missing file is
-// not an error.
+// Inspect checks file type, link count and write restrictions where supported.
+// It never writes or creates files. Windows checks attributes without evaluating
+// ACLs. A missing file is not an error.
 func Inspect(path string) (FileState, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -47,6 +43,9 @@ func Inspect(path string) (FileState, error) {
 	}
 	return state, nil
 }
+
+// ErrCreateUnverified means read-only inspection cannot establish creation rights.
+var ErrCreateUnverified = errors.New("creation permission unverified")
 
 // CheckDir reports whether dir is a directory in which the current user can
 // create the log, without creating anything there.

@@ -218,11 +218,15 @@ func TestDoctorUserConfigDiagnosticFails(t *testing.T) {
 	}
 }
 
-func TestDoctorAuditLogMissingDirIsOK(t *testing.T) {
+func TestDoctorAuditLogMissingDir(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = filepath.Join(t.TempDir(), "logs", "jev", "audit.jsonl")
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log: directory for "+cfg.AuditLogPath+" will be created on first write") {
+	want := "[OK]   Audit log: directory for " + cfg.AuditLogPath + " will be created on first write"
+	if runtime.GOOS == "windows" {
+		want = "[WARN] Audit log: creation permission unverified"
+	}
+	if code != 0 || !strings.Contains(out, want) {
 		t.Fatalf("missing audit dir should be OK, exit %d:\n%s", code, out)
 	}
 }
@@ -645,7 +649,11 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 25 MiB limit (built-in default)") {
+	prefix := "[OK]   "
+	if runtime.GOOS == "windows" {
+		prefix = "[WARN] "
+	}
+	if code != 0 || !strings.Contains(out, prefix+"Audit log size: 1.5 KiB of a 25 MiB limit (built-in default)") {
 		t.Fatalf("expected the default limit and size, exit %d:\n%s", code, out)
 	}
 
@@ -655,7 +663,7 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 	cfg.AuditLogMaxBytes = 2048
 	cfg.Sources["audit_log_max_bytes"] = "user config"
 	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log size: 1.5 KiB of a 2 KiB limit (user config), plus 2 KiB in "+path+".1") {
+	if code != 0 || !strings.Contains(out, prefix+"Audit log size: 1.5 KiB of a 2 KiB limit (user config), plus 2 KiB in "+path+".1") {
 		t.Fatalf("expected the user limit and the rotated size, exit %d:\n%s", code, out)
 	}
 }
@@ -814,5 +822,21 @@ func TestDoctorDanglingConfigDiagnosticFails(t *testing.T) {
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	if code != 1 || !strings.Contains(out, "[FAIL] User config:") || !strings.Contains(out, cfg.Diagnostics[0]) {
 		t.Fatalf("lost user config error, exit %d:\n%s", code, out)
+	}
+}
+
+func TestDoctorWindowsAuditPermissionsUnverified(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows ACLs")
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	lock := cfg.AuditLogPath + ".lock"
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "[WARN] Audit log: creation permission unverified") || !strings.Contains(out, "write access to rotation lock "+lock+" unverified") || strings.Contains(out, "the log moves to") || strings.Contains(out, "[OK]   Audit log: directory for") {
+		t.Fatalf("exit %d: %s", code, out)
 	}
 }
