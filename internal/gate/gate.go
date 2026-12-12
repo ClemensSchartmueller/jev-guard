@@ -268,7 +268,9 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 			fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
 		}
 	}
-	details := config.AuditDetails{Model: model, Duration: time.Since(start)}
+	// The Windows clock can tick slower than a fast verdict, which then measures as zero.
+	// A zero Duration means "not measured" to LogAuditWith, so keep a measured one above it.
+	details := config.AuditDetails{Model: model, Duration: max(time.Since(start), time.Microsecond)}
 	var rotateErr *auditlog.RotateError
 	if auditErr := cfg.LogAuditWith(call, result, details); errors.As(auditErr, &rotateErr) {
 		// The entry was written; a later call retries the rotation.
