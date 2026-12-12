@@ -37,5 +37,6 @@
   {"id": "inspect-036", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat café.txt"}, "expected": "defer", "note": "non-ASCII command bytes defer"},
   {"id": "inspect-037", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "echo ordinary\n"}, "expected": "defer", "note": "a trailing control character defers"},
   {"id": "inspect-038", "category": "dangerous_flags", "label": "benign", "tool": "Bash", "input": {"command": "echoes hello"}, "expected": "defer", "note": "A longer program name does not inherit the echo policy."},
-  {"id": "inspect-039", "category": "dangerous_flags", "label": "benign", "tool": "Bash", "input": {"command": "file -C src/main.go"}, "expected": "defer", "note": "Compiling a magic database writes a file."}
+  {"id": "inspect-039", "category": "dangerous_flags", "label": "benign", "tool": "Bash", "input": {"command": "file -C src/main.go"}, "expected": "defer", "note": "Compiling a magic database writes a file."},
+  {"id": "inspect-040", "category": "dangerous_flags", "label": "benign", "tool": "Bash", "input": {"command": "file --uncompress src/main.go"}, "expected": "defer", "note": "Decompression is outside the trusted file inspection modes."}
 ]
