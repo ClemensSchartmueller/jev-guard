@@ -12,6 +12,9 @@ import (
 // OpenNoFollow prevents os.OpenFile from following a symlink at the final path component.
 const OpenNoFollow = syscall.O_NOFOLLOW
 
+// OpenNonBlock prevents os.OpenFile from blocking when opening non-regular files such as FIFOs.
+const OpenNonBlock = syscall.O_NONBLOCK
+
 // LockFile takes a blocking exclusive flock on f, retrying on EINTR.
 func LockFile(f *os.File) error {
 	for {

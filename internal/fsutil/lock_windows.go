@@ -14,6 +14,9 @@ import (
 // callers verify file identity with os.Lstat and os.SameFile.
 const OpenNoFollow = 0
 
+// OpenNonBlock is 0 on Windows where Unix O_NONBLOCK does not apply.
+const OpenNonBlock = 0
+
 var (
 	kernel32         = syscall.NewLazyDLL("kernel32.dll")
 	procLockFileEx   = kernel32.NewProc("LockFileEx")

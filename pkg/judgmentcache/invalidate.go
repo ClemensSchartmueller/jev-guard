@@ -273,10 +273,10 @@ func ensureInvalidationFence(dir string) error {
 }
 
 // openExistingRegularNoFollow opens an already-existing regular file for
-// in-place writing without creating a new inode and without following a final
-// symlink.
+// in-place writing without creating a new inode, without following a final
+// symlink, and without blocking on non-regular files such as FIFOs.
 func openExistingRegularNoFollow(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|fsutil.OpenNoFollow, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY|fsutil.OpenNoFollow|fsutil.OpenNonBlock, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,13 @@
 package judgmentcache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -539,5 +542,115 @@ func TestSweepCycleStateBuckets(t *testing.T) {
 	}
 	if n < 500-int(got.Width) {
 		t.Fatalf("counted %d entries, undercount beyond one bucket of width %d", n, got.Width)
+	}
+}
+
+// If TouchLockFile fails after WriteAt in markSweepStamp, the marker must be
+// invalidated so the next MaybeSweep does not treat the skipped pass as recent.
+func TestMaybeSweepInvalidatesStampWhenTouchFails(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	origTouch := sweepTouchLockFile
+	t.Cleanup(func() {
+		cacheNow, sweepNow = origCacheNow, origSweepNow
+		sweepTouchLockFile = origTouch
+	})
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	key := testKey("touch-fail-expired")
+	if err := Store(key, sampleJudgments(false, false), 10*time.Second, now.Add(-time.Second), 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+
+	sweepTouchLockFile = func(*os.File) error { return errors.New("injected touch failure") }
+	MaybeSweep(512, 4<<20)
+
+	// Sweep was skipped, so the expired entry is still on disk and the stamp was truncated.
+	path, _ := entryPath(key)
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("expected sweep to be skipped when TouchLockFile fails, lstat err=%v", err)
+	}
+	stampInfo, err := os.Lstat(filepath.Join(CacheDir(), session.JudgmentSweepStampName))
+	if err != nil {
+		t.Fatalf("lstat .sweep: %v", err)
+	}
+	if stampInfo.Size() != 0 {
+		t.Fatalf("expected .sweep to be invalidated (size 0) on TouchLockFile failure, got size %d", stampInfo.Size())
+	}
+
+	// Restoring TouchLockFile allows the very next MaybeSweep to run immediately.
+	sweepTouchLockFile = origTouch
+	MaybeSweep(512, 4<<20)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected subsequent MaybeSweep to prune expired entry, lstat err=%v", err)
+	}
+}
+
+// Sweep must verify entry identity under .commit.lock before removing a
+// non-regular entry so a fresh replacement published by Store is preserved,
+// while an unchanged symlink is removed without touching its target.
+func TestSweepPreservesReplacementOfSymlinkEntry(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	origHook := sweepBeforeRemoveHook
+	t.Cleanup(func() {
+		cacheNow, sweepNow = origCacheNow, origSweepNow
+		sweepBeforeRemoveHook = origHook
+	})
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	replacedKey := testKey("symlink-replaced-by-store")
+	unchangedKey := testKey("symlink-unchanged")
+	if err := Store(replacedKey, sampleJudgments(false, false), time.Hour, now.Add(-time.Second), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := Store(unchangedKey, sampleJudgments(false, false), time.Hour, now.Add(-time.Second), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replacedPath, _ := entryPath(replacedKey)
+	unchangedPath, _ := entryPath(unchangedKey)
+	for _, p := range []string{replacedPath, unchangedPath} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Fatalf("create symlink %s: %v", p, err)
+		}
+	}
+
+	// Simulate Store replacing replacedPath between Sweep's Lstat and removal.
+	sweepBeforeRemoveHook = func(p string) {
+		if p != replacedPath {
+			return
+		}
+		if err := Store(replacedKey, sampleJudgments(false, false), time.Hour, now.Add(-time.Second), 0); err != nil {
+			t.Errorf("concurrent Store failed: %v", err)
+		}
+	}
+
+	Sweep(512, 4<<20)
+
+	if _, ok := Lookup(replacedKey, false, false, time.Hour); !ok {
+		t.Fatal("Sweep unlinked a fresh judgment that replaced a symlink")
+	}
+	if _, err := os.Lstat(unchangedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected unchanged symlink to be removed, lstat err=%v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "keep" {
+		t.Fatalf("symlink target was modified or removed: data=%q err=%v", string(data), err)
 	}
 }

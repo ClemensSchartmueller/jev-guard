@@ -25,11 +25,12 @@ var (
 	sweepMaxOps           = 1024
 	sweepStaleTempAge     = 5 * time.Minute
 
-	sweepNow      = time.Now
-	sweepLstat    = os.Lstat
-	sweepReadDir  = os.ReadDir
-	sweepOpenFile = fsutil.OpenSharedFile
-	sweepRemove   = os.Remove
+	sweepNow           = time.Now
+	sweepLstat         = os.Lstat
+	sweepReadDir       = os.ReadDir
+	sweepOpenFile      = fsutil.OpenSharedFile
+	sweepRemove        = os.Remove
+	sweepTouchLockFile = fsutil.TouchLockFile
 
 	// sweepLockedHook runs after MaybeSweep takes the coordination lock.
 	// Tests use it to hold the lock while another MaybeSweep runs.
@@ -126,7 +127,8 @@ func markSweepStamp(f *os.File) bool {
 		_ = f.Truncate(0)
 		return false
 	}
-	if err := fsutil.TouchLockFile(f); err != nil {
+	if err := sweepTouchLockFile(f); err != nil {
+		_ = f.Truncate(0)
 		return false
 	}
 	return true
@@ -498,7 +500,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				if budget.scanStep() && sweepRemove(fullPath) == nil {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
 					removed++
 				} else {
 					remainingInShard++

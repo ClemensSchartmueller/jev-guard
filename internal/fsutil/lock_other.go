@@ -10,6 +10,9 @@ import (
 // OpenNoFollow is 0 on platforms without O_NOFOLLOW.
 const OpenNoFollow = 0
 
+// OpenNonBlock is 0 on platforms without O_NONBLOCK.
+const OpenNonBlock = 0
+
 // LockFile fails on platforms without a supported advisory lock.
 func LockFile(*os.File) error {
 	return errors.New("file locking is not supported on this platform")
