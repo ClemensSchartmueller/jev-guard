@@ -362,3 +362,31 @@ func TestHookConfigGlobstarPatterns(t *testing.T) {
 		})
 	}
 }
+
+// A relocated hook configuration root can sit inside a harness directory that is not
+// otherwise a candidate (not under the working directory or home). A directory glob that
+// removes or moves that harness directory removes the relocated configuration too.
+func TestHookGlobRelocatedRootHarnessAncestor(t *testing.T) {
+	for _, tc := range []struct{ variable, harnessDir, glob string }{
+		{"CODEX_HOME", ".codex", ".code?"},
+		{"CLAUDE_CONFIG_DIR", ".claude", ".cla*"},
+	} {
+		t.Run(tc.variable, func(t *testing.T) {
+			isolateHookGlobHome(t)
+			outside := t.TempDir()
+			root := filepath.Join(outside, tc.harnessDir, "profile")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(tc.variable, root)
+			pattern := filepath.ToSlash(filepath.Join(outside, tc.glob))
+			for _, command := range []string{"rm -rf " + pattern, "mv " + pattern + " /tmp/elsewhere"} {
+				assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: t.TempDir()})
+			}
+			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "rm -rf " + filepath.ToSlash(filepath.Join(outside, "notes*")), Cwd: t.TempDir()}
+			if got := CheckAntiTampering(call); got != nil {
+				t.Fatalf("unrelated glob next to the harness directory: %+v", got)
+			}
+		})
+	}
+}
