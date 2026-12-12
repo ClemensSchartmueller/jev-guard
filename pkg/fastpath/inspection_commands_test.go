@@ -236,6 +236,15 @@ func TestVersionQueriesDeferUnderVersionManagerFiles(t *testing.T) {
 		}
 		requireTrustedCommands(t, ws, nil, []string{"node -v"})
 	})
+	t.Run("selector above symlink to working directory", func(t *testing.T) {
+		ws, _ := inspectionWorkspace(t)
+		alias := filepath.Join(ws, "linked")
+		linkOrSkip(t, t.TempDir(), alias)
+		if err := os.WriteFile(filepath.Join(ws, ".tool-versions"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireTrustedCommands(t, alias, nil, []string{"node -v"})
+	})
 	t.Run("dangling symlink", func(t *testing.T) {
 		ws, _ := inspectionWorkspace(t)
 		linkOrSkip(t, filepath.Join(ws, "missing"), filepath.Join(ws, ".python-version"))
