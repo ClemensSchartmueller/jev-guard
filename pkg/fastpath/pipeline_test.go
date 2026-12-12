@@ -43,6 +43,7 @@ func TestReadOnlyPipelinesFastPath(t *testing.T) {
 }
 
 func TestPipelineSortOptions(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	commands := []string{
 		"head -n 20 notes.txt | sort -r | uniq -c | sort -n",
@@ -57,6 +58,7 @@ func TestPipelineSortOptions(t *testing.T) {
 }
 
 func TestPipelinesDeferUnlessEveryShellSplitsTheSameStages(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, nil, []string{
 		// More than four stages, or an empty one.
@@ -80,6 +82,7 @@ func TestPipelinesDeferUnlessEveryShellSplitsTheSameStages(t *testing.T) {
 }
 
 func TestPipelineProducerMustBeBuiltInTrustedCommand(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "make lint", "cat notes.txt")
@@ -108,6 +111,7 @@ func TestPipelineProducerMustBeBuiltInTrustedCommand(t *testing.T) {
 }
 
 func TestPipelineFiltersReadOnlyStdin(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(ws, "..", "outside", "notes.txt"), filepath.Join(ws, "linked"))
 	var deferred []string

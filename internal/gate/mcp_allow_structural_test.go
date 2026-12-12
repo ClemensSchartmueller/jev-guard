@@ -13,6 +13,7 @@ import (
 // local network, encode a path separator, or spell their host or port in a way other names
 // could hide in are not plain.
 func TestMCPAllowEligibility_WebURLShapes(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	// An entry name with a character plain words cannot spell, which a host and port can.
 	if err := os.WriteFile(filepath.Join(g.workspace, "docs.example.com:8443"), []byte("x"), 0o600); err != nil {
@@ -64,6 +65,7 @@ func TestMCPAllowEligibility_WebURLShapes(t *testing.T) {
 
 // Server and tool names must not read as a relative path, on any harness.
 func TestMCPAllowEligibility_EnvelopeDotNames(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	filter := fastpath.NewDefaultFilter()
 	for _, names := range [][2]string{{"..", "lookup"}, {"probe", ".."}, {".probe", "lookup"}, {"probe.", "lookup"}, {"probe", ".lookup"}, {"probe", "lookup."}, {"pro..be", "lookup"}} {
@@ -95,6 +97,7 @@ func TestMCPAllowEligibility_EnvelopeDotNames(t *testing.T) {
 // A call whose harness reported no workspace root and no directory has no base to check its
 // arguments against: it is not eligible, whatever the hook process directory holds.
 func TestMCPAllowEligibility_NoWorkspaceRoot(t *testing.T) {
+	t.Parallel()
 	g := newMCPGate(t)
 	filter := fastpath.NewDefaultFilter()
 	args := map[string]interface{}{"owner": "octo-org", "repo": "hello-world", "issue_number": 164}

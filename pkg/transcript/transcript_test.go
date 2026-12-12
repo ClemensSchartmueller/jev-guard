@@ -34,6 +34,7 @@ func user(text string) string {
 }
 
 func TestLatestUserInput_FoundAmongModelRecords(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("fix the bug")+model+model)
 	got, err := LatestUserInput(p, convID, h)
 	if err != nil || got != "fix the bug" {
@@ -42,6 +43,7 @@ func TestLatestUserInput_FoundAmongModelRecords(t *testing.T) {
 }
 
 func TestLatestUserInput_LastWins(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("first")+model+user("second")+model)
 	got, err := LatestUserInput(p, convID, h)
 	if err != nil || got != "second" {
@@ -50,6 +52,7 @@ func TestLatestUserInput_LastWins(t *testing.T) {
 }
 
 func TestLatestUserInput_PathOutsideExpected(t *testing.T) {
+	t.Parallel()
 	_, h := setup(t, user("x"))
 	other := filepath.Join(t.TempDir(), "transcript.jsonl")
 	if err := os.WriteFile(other, []byte(user("x")), 0o600); err != nil {
@@ -61,6 +64,7 @@ func TestLatestUserInput_PathOutsideExpected(t *testing.T) {
 }
 
 func TestLatestUserInput_MismatchedConversationID(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("x"))
 	if _, err := LatestUserInput(p, "other-id", h); err == nil {
 		t.Fatal("expected error")
@@ -68,6 +72,7 @@ func TestLatestUserInput_MismatchedConversationID(t *testing.T) {
 }
 
 func TestLatestUserInput_TraversalID(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("x"))
 	for _, id := range []string{"../x", "a/b", "", strings.Repeat("a", 129)} {
 		if _, err := LatestUserInput(p, id, h); err == nil {
@@ -77,6 +82,7 @@ func TestLatestUserInput_TraversalID(t *testing.T) {
 }
 
 func TestLatestUserInput_TruncatedContent(t *testing.T) {
+	t.Parallel()
 	rec := `{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"half","truncated_fields":["content"]}` + "\n"
 	p, h := setup(t, user("older")+rec)
 	got, err := LatestUserInput(p, convID, h)
@@ -86,6 +92,7 @@ func TestLatestUserInput_TruncatedContent(t *testing.T) {
 }
 
 func TestLatestUserInput_NoUserInput(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, model+model)
 	if _, err := LatestUserInput(p, convID, h); !errors.Is(err, ErrNoUserInput) {
 		t.Fatalf("got %v", err)
@@ -93,6 +100,7 @@ func TestLatestUserInput_NoUserInput(t *testing.T) {
 }
 
 func TestLatestUserInput_BoundedScan(t *testing.T) {
+	t.Parallel()
 	line := `{"type":"GENERIC","source":"MODEL","content":"` + strings.Repeat("x", 900) + `"}` + "\n"
 	filler := strings.Repeat(line, 10000)
 	if len(filler) < 9<<20 {
@@ -105,6 +113,7 @@ func TestLatestUserInput_BoundedScan(t *testing.T) {
 }
 
 func TestLatestUserInput_TrailingPartialUserLineFailsClosed(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("hello")+model+`{"type":"USER_INPUT","source":"USER_EXP`)
 	got, err := LatestUserInput(p, convID, h)
 	if !errors.Is(err, ErrUnusableUserInput) || got != "" {
@@ -113,6 +122,7 @@ func TestLatestUserInput_TrailingPartialUserLineFailsClosed(t *testing.T) {
 }
 
 func TestLatestUserInput_TrailingPartialModelLine(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("hello")+model+`{"type":"PLANNER_RESPONSE","source":"MOD`)
 	got, err := LatestUserInput(p, convID, h)
 	if err != nil || got != "hello" {
@@ -121,6 +131,7 @@ func TestLatestUserInput_TrailingPartialModelLine(t *testing.T) {
 }
 
 func TestLatestUserInput_OverCapRejected(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user(strings.Repeat("a", 20000)))
 	got, err := LatestUserInput(p, convID, h)
 	if !errors.Is(err, ErrUnusableUserInput) || got != "" {
@@ -129,6 +140,7 @@ func TestLatestUserInput_OverCapRejected(t *testing.T) {
 }
 
 func TestLatestUserInput_ExactCapAccepted(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("a", 8<<10)
 	p, h := setup(t, user(text))
 	got, err := LatestUserInput(p, convID, h)
@@ -138,6 +150,7 @@ func TestLatestUserInput_ExactCapAccepted(t *testing.T) {
 }
 
 func TestLatestUserInput_UnusableLatestDoesNotFallBack(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"empty content":      `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":""}` + "\n",
 		"whitespace content": `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"   "}` + "\n",
@@ -160,6 +173,7 @@ func TestLatestUserInput_UnusableLatestDoesNotFallBack(t *testing.T) {
 }
 
 func TestLatestUserInput_AcrossChunks(t *testing.T) {
+	t.Parallel()
 	line := `{"type":"GENERIC","source":"MODEL","content":"` + strings.Repeat("y", 500) + `"}` + "\n"
 	p, h := setup(t, user("early")+strings.Repeat(line, 600))
 	got, err := LatestUserInput(p, convID, h)
@@ -178,6 +192,7 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 // A symlink at or above the canonical location means an agent or tool may have
 // redirected it, so the file it leads to is not trusted as the user's words.
 func TestLatestUserInput_RedirectedLocationIsNotTrusted(t *testing.T) {
+	t.Parallel()
 	for _, relative := range []string{
 		filepath.Join(".gemini", "antigravity", "brain", convID, ".system_generated", "logs", "transcript.jsonl"),
 		filepath.Join(".gemini", "antigravity", "brain", convID, ".system_generated", "logs"),
@@ -204,6 +219,7 @@ func TestLatestUserInput_RedirectedLocationIsNotTrusted(t *testing.T) {
 
 // A symlinked home directory is an ordinary setup (macOS /var, a relocated /home).
 func TestLatestUserInput_SymlinkedHomeIsAccepted(t *testing.T) {
+	t.Parallel()
 	p, h := setup(t, user("fix the bug"))
 	alias := filepath.Join(t.TempDir(), "home")
 	symlinkOrSkip(t, h, alias)

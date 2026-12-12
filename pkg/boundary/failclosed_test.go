@@ -12,6 +12,7 @@ import (
 // Windows does not collapse "." and ".." in extended-length and device namespace paths, so
 // those are refused instead of cleaned. The classification is lexical and tested on every OS.
 func TestHasNamespaceDotComponent(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in   string
 		want bool

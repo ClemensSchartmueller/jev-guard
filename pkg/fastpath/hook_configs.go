@@ -20,7 +20,7 @@ import (
 const SourceHookConfig = "fastpath_hook_config"
 
 func checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	return (&Evaluation{Paths: new(boundary.PathLookups)}).checkHookConfigChanges(call)
+	return newScopedEvaluation().checkHookConfigChanges(call)
 }
 
 func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *harness.EvaluationResult {
@@ -111,7 +111,7 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	for _, target := range targets {
 		if strings.Contains(target, "\x00u") {
 			raw, directories, windows := hookTargetMode(target)
-			match, err := hookUnknownTarget(raw, directories, windows)
+			match, err := e.hookUnknownTarget(raw, directories, windows)
 			if err != nil {
 				return hookConfigLimit()
 			}
@@ -375,7 +375,7 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, e
 		if name == "." || name == "/" || seenFiles[name] {
 			return nil
 		}
-		if err := boundary.ChargeWork(len(name) + 1); err != nil {
+		if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
 			return err
 		}
 		seenFiles[name] = true
@@ -392,7 +392,7 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, e
 		if name == "." || name == "/" || seenDirs[name] {
 			return nil
 		}
-		if err := boundary.ChargeWork(len(name) + 1); err != nil {
+		if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
 			return err
 		}
 		seenDirs[name] = true
@@ -609,7 +609,7 @@ func cleanHookPattern(raw, dir string) string {
 	return path.Clean(boundary.TrimComponentSuffixes(strings.ToLower(normalizePathSeparators(hookExpandPath(raw, dir)))))
 }
 
-func matchHookAlternative(alternative string, patterns *hookPatternSet, directories, windows bool) (bool, error) {
+func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatternSet, directories, windows bool) (bool, error) {
 	last := path.Base(alternative)
 	possible := false
 	for _, base := range patterns.fileBasenames {
@@ -635,7 +635,7 @@ func matchHookAlternative(alternative string, patterns *hookPatternSet, director
 			if !hasGlobstar && strings.Count(alternative, "/") != strings.Count(name, "/") {
 				continue
 			}
-			if err := boundary.ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
+			if err := e.pathLookups().ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
 				return false, err
 			}
 			if hookGlob(alternative, name, windows) {
@@ -660,7 +660,7 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patter
 	}
 	for _, alternative := range alternatives {
 		lexical := cleanHookPattern(alternative, "")
-		match, err := matchHookAlternative(lexical, patterns, directories, windows)
+		match, err := e.matchHookAlternative(lexical, patterns, directories, windows)
 		if err != nil || match {
 			return match, err
 		}
@@ -697,7 +697,7 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patter
 			combined := joinGlobSuffix(normalizePathSeparators(resolved), suffix)
 			cleaned := path.Clean(boundary.TrimComponentSuffixes(strings.ToLower(combined)))
 			if cleaned != lexical {
-				match, err := matchHookAlternative(cleaned, patterns, directories, windows)
+				match, err := e.matchHookAlternative(cleaned, patterns, directories, windows)
 				if err != nil || match {
 					return match, err
 				}
@@ -738,7 +738,7 @@ func sameHookConfigPath(a, b string) bool {
 
 // With an unknown cwd only relative targets use basename fallback. Absolute
 // targets continue through the exact path policy above.
-func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
+func (e *Evaluation) hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 	patterns, ok := expandBraces(strings.ToLower(expandBraceSequences(expandPatternVariables(target))), maxPatternExpansions)
 	if !ok {
 		return false, boundary.ErrWorkBudgetExhausted
@@ -751,7 +751,7 @@ func hookUnknownTarget(target string, directories, windows bool) (bool, error) {
 			}
 			for _, relative := range []string{file.Project, file.User} {
 				for relative != "." {
-					if err := boundary.ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {
+					if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(relative) + 1)); err != nil {
 						return false, err
 					}
 					if hookGlob(last, path.Base(relative), windows) {

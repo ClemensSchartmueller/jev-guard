@@ -264,7 +264,7 @@ func (f *Filter) isTrustedFilterStage(stage string, call *harness.NormalizedTool
 	}
 	// Check actual argument spellings for paths or provider qualifiers that have
 	// different meanings across platforms.
-	return f.areOperandsContained(arguments, call)
+	return f.areOperandsContained(arguments, call, e)
 }
 
 // optionHoldsQuote reports whether a field of the raw text that starts like an option holds

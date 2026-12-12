@@ -58,6 +58,7 @@ func isTrustedAllow(result *harness.EvaluationResult) bool {
 
 // Invariant 1: a file filter that could select a sensitive file never gets a local ALLOW.
 func TestSearchFilterThatCanSelectSensitiveFileIsNotAllowed(t *testing.T) {
+	t.Parallel()
 	root := searchWorkspace(t)
 	cases := map[string]*harness.NormalizedToolCall{
 		"Grep glob .env*":           claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "KEY", "path": root, "glob": ".env*"}),
@@ -116,6 +117,7 @@ func TestSearchFilterThatCanSelectSensitiveFileIsNotAllowed(t *testing.T) {
 // A filter that names a sensitive file is treated like a sensitive target: ASK without intent,
 // and also reported to the taint gate.
 func TestSearchFilterNamingSensitiveFileAsks(t *testing.T) {
+	t.Parallel()
 	root := searchWorkspace(t)
 	for name, call := range map[string]*harness.NormalizedToolCall{
 		"Grep glob .env*":         claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "KEY", "path": root, "glob": ".env*"}),
@@ -137,6 +139,7 @@ func TestSearchFilterNamingSensitiveFileAsks(t *testing.T) {
 
 // Invariant 2: a pattern that leaves the searched directory is boundary-checked.
 func TestSearchPatternOutsideWorkspaceIsNotAllowed(t *testing.T) {
+	t.Parallel()
 	root := searchWorkspace(t)
 	outside := filepath.ToSlash(filepath.Join(t.TempDir(), "*.go"))
 	cases := map[string]*harness.NormalizedToolCall{
@@ -173,6 +176,7 @@ func TestSearchPatternOutsideWorkspaceIsNotAllowed(t *testing.T) {
 // Invariants 3 and 4: narrow filters, contained absolute patterns and Grep's content pattern
 // keep the fast-path ALLOW.
 func TestNarrowSearchFiltersStayAllowed(t *testing.T) {
+	t.Parallel()
 	root := searchWorkspace(t)
 	inside := filepath.ToSlash(filepath.Join(root, "src")) + "/**/*.go"
 	cases := map[string]*harness.NormalizedToolCall{
