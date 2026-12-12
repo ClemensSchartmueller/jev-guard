@@ -15,7 +15,7 @@ name: Sync PR review status
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
   check_run:
     types: [created, completed]
   workflow_run:
@@ -33,7 +33,8 @@ jobs:
     name: Resolve PR targets
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_target' &&
+        (github.event.action != 'edited' || github.event.changes.base != null)) ||
       (github.event_name == 'check_run' &&
         github.event.check_run.name == 'CodeRabbit' &&
         github.event.check_run.app.slug == 'coderabbitai') ||
@@ -359,7 +360,8 @@ jobs:
                       submittedAt
                     }
                   }
-                  reviews(last: 50) {
+                  reviews(first: 100) {
+                    pageInfo { hasNextPage endCursor }
                     nodes {
                       author { __typename login }
                       state
@@ -407,6 +409,22 @@ jobs:
                           }
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }'
+            local reviews_query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  reviews(first: 100, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      author { __typename login }
+                      state
+                      commit { oid }
+                      body
+                      submittedAt
                     }
                   }
                 }
@@ -467,6 +485,13 @@ jobs:
 
             gh api graphql -f query="$pr_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" --jq '.data.repository.pullRequest' > "$out_file"
 
+            while [[ "$(jq -r '.reviews.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.reviews.pageInfo.endCursor' "$out_file")"
+              page="$(gh api graphql -f query="$reviews_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviews')"
+              jq --argjson page "$page" '.reviews.nodes += $page.nodes | .reviews.pageInfo = $page.pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
             while [[ "$(jq -r '.reviewThreads.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
               cursor="$(jq -r '.reviewThreads.pageInfo.endCursor' "$out_file")"
               page="$(gh api graphql -f query="$threads_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviewThreads')"
@@ -485,11 +510,14 @@ jobs:
           apply_and_verify_labels() {
             local pr="$1"
             local pr_file="$RUNNER_TEMP/pr-$pr.json"
+            local verify_file="$RUNNER_TEMP/pr-$pr-verify.json"
             local decision label reason lbl encoded err
-            local actual_managed expected_managed attempt
+            local actual_managed expected_managed verify_decision verify_expected verify_state
+            local attempt write_failed last_failure=""
 
-            for attempt in 1 2; do
-              fetch_pr_json "$pr" "$pr_file"
+            fetch_pr_json "$pr" "$pr_file"
+
+            for attempt in 1 2 3; do
               decision="$(jq -c "$DECISION" "$pr_file")"
               label="$(jq -r '.label // "none"' <<< "$decision")"
               reason="$(jq -r '.reason' <<< "$decision")"
@@ -501,19 +529,35 @@ jobs:
 
               echo "PR #$pr (attempt $attempt) -> $label ($reason)"
 
+              write_failed=0
               while IFS= read -r lbl; do
                 [[ -n "$lbl" ]] || continue
                 encoded="$(jq -rn --arg s "$lbl" '$s | @uri')"
                 if ! err="$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/$encoded" 2>&1)"; then
                   if [[ "$err" != *"HTTP 404"* ]]; then
-                    echo "$err" >&2
-                    exit 1
+                    echo "PR #$pr failed to remove label $lbl on attempt $attempt: $err" >&2
+                    last_failure="failed to remove label $lbl: $err"
+                    write_failed=1
+                    break
                   fi
                 fi
               done < <(jq -r '.remove[]' <<< "$decision")
 
-              if [[ "$(jq '.add | length' <<< "$decision")" -gt 0 ]]; then
-                jq -c '{labels: .add}' <<< "$decision" | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" --input - >/dev/null
+              if (( write_failed == 0 )) && [[ "$(jq '.add | length' <<< "$decision")" -gt 0 ]]; then
+                if ! err="$(jq -c '{labels: .add}' <<< "$decision" | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" --input - 2>&1)"; then
+                  echo "PR #$pr failed to add label $label on attempt $attempt: $err" >&2
+                  last_failure="failed to add label $label: $err"
+                  write_failed=1
+                fi
+              fi
+
+              if (( write_failed != 0 )); then
+                if (( attempt < 3 )); then
+                  sleep 2
+                  fetch_pr_json "$pr" "$pr_file"
+                  continue
+                fi
+                break
               fi
 
               actual_managed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/labels?per_page=100" --jq '.[].name' \
@@ -521,14 +565,33 @@ jobs:
                   'split("\n") | map(select(. as $l | $managed | index($l) != null)) | unique | sort')"
               expected_managed="$(jq -c 'if .label == null then [] else [.label] end' <<< "$decision")"
 
-              if [[ "$actual_managed" == "$expected_managed" ]]; then
+              fetch_pr_json "$pr" "$verify_file"
+              verify_state="$(jq -r '.state // ""' "$verify_file")"
+              verify_decision="$(jq -c "$DECISION" "$verify_file")"
+              verify_expected="$(jq -c 'if .label == null then [] else [.label] end' <<< "$verify_decision")"
+
+              if [[ "$verify_state" != "OPEN" ]]; then
+                echo "PR #$pr became $verify_state during sync; stopping without further writes"
                 return 0
               fi
 
-              echo "PR #$pr managed labels drifted after attempt $attempt: expected $expected_managed, got $actual_managed" >&2
+              if [[ "$actual_managed" == "$expected_managed" && "$verify_expected" == "$expected_managed" ]]; then
+                return 0
+              fi
+
+              last_failure="expected $verify_expected (applied $expected_managed), got $actual_managed"
+              echo "PR #$pr state or labels drifted after attempt $attempt: $last_failure" >&2
+              if (( attempt < 3 )); then
+                if [[ "$actual_managed" != "$expected_managed" ]]; then
+                  sleep 1
+                  fetch_pr_json "$pr" "$pr_file"
+                else
+                  mv "$verify_file" "$pr_file"
+                fi
+              fi
             done
 
-            echo "error: PR #$pr managed labels failed to converge: expected $expected_managed, got $actual_managed" >&2
+            echo "error: PR #$pr managed labels failed to converge: $last_failure" >&2
             exit 1
           }
 
