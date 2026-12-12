@@ -95,6 +95,16 @@ func TestLongerUserTrustedCommandPrefix(t *testing.T) {
 
 	call := &harness.NormalizedToolCall{ToolName: "run_command", Command: "git status --verbose"}
 	assertTrustedAllow(t, filter, call.Command, call)
+	t.Run("home-relative option value", func(t *testing.T) {
+		const arg = "--file=~/notes.txt"
+		// Check the whole option independently of the reader also returning the value as a word.
+		var e Evaluation
+		e.rememberRead(arg, shellRead{words: []string{arg}})
+		if ok, err := filter.areCommandArgsContained(arg, call.Command, call, &e); ok || err != nil {
+			t.Errorf("home-relative option value: got %t, %v, want false and nil", ok, err)
+		}
+	})
+
 	for _, arg := range []string{"@options", "--label:value", "--output=notes.txt", "-o notes.txt"} {
 		call.Command = "git status --verbose " + arg
 		assertDeferred(t, filter, call.Command, call)
