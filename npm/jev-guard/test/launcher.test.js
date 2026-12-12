@@ -137,6 +137,53 @@ test('concurrent installs keep their staging files independent', async (t) => {
   assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
 });
 
+test('retries transient rename errors and reuses a concurrently verified binary', async (t) => {
+  const home = await tempHome(t);
+  const binary = 'test executable';
+  const checksums = { 'jev-guard-linux-amd64': createHash('sha256').update(binary).digest('hex') };
+  const target = path.join(home, '.jevguard', 'bin', 'jev-guard');
+
+  // Transient EPERM followed by success (e.g., Windows AV lock on target).
+  let attempts = 0;
+  const retryingRename = async (src, dst) => {
+    if (++attempts === 1) throw Object.assign(new Error('transient EPERM'), { code: 'EPERM' });
+    return fs.rename(src, dst);
+  };
+  const { fetchImpl } = recordingFetch(binary);
+  assert.equal(
+    await install({ platform: 'linux', arch: 'x64', home, checksums, fetchImpl, renameImpl: retryingRename }),
+    target,
+  );
+  assert.equal(attempts, 2);
+  assert.equal(await fs.readFile(target, 'utf8'), binary);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
+
+  // Concurrent EPERM when another installer has already written the verified binary.
+  await fs.rm(target);
+  const raceRename = async (_src, dst) => {
+    await fs.writeFile(dst, binary);
+    throw Object.assign(new Error('concurrent EPERM'), { code: 'EPERM' });
+  };
+  assert.equal(
+    await install({ platform: 'linux', arch: 'x64', home, checksums, fetchImpl, renameImpl: raceRename }),
+    target,
+  );
+  assert.equal(await fs.readFile(target, 'utf8'), binary);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
+
+  // Persistent EPERM with a stale target must still fail and preserve the previous binary.
+  await fs.writeFile(target, 'previous binary');
+  const alwaysFail = async () => {
+    throw Object.assign(new Error('persistent EPERM'), { code: 'EPERM' });
+  };
+  await assert.rejects(
+    install({ platform: 'linux', arch: 'x64', home, checksums, fetchImpl, renameImpl: alwaysFail }),
+    { code: 'EPERM' },
+  );
+  assert.equal(await fs.readFile(target, 'utf8'), 'previous binary');
+  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
+});
+
 test('rejects a corrupted download and preserves the previous binary', async (t) => {
   const home = await tempHome(t);
   const target = path.join(home, '.jevguard', 'bin', 'jev-guard');

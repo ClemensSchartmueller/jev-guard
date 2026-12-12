@@ -11,6 +11,7 @@ const { version } = require('../package.json');
 
 const RELEASES = 'https://github.com/ClemensSchartmueller/jev-guard/releases/download';
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 function assetName(platform = process.platform, arch = process.arch) {
   const osName = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[platform];
@@ -79,7 +80,33 @@ async function writeExecutable(file, binary, platform) {
   if (platform !== 'win32') await fs.chmod(file, 0o755);
 }
 
-async function prepareInstall({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
+async function hasExpectedDigest(file, expected) {
+  try {
+    const binary = await fs.readFile(file);
+    return createHash('sha256').update(binary).digest('hex') === expected;
+  } catch {
+    return false;
+  }
+}
+
+async function replaceFile(staged, target, expected, { renameImpl = fs.rename, maxRetries = 5, retryDelay = 25 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await renameImpl(staged, target);
+      return;
+    } catch (error) {
+      if (!TRANSIENT_RENAME_ERRORS.has(error.code)) throw error;
+      // On Windows, concurrent renames into the same target or brief antivirus
+      // handles can fail with EPERM/EACCES/EBUSY. If another installer already
+      // placed the verified binary at target, reuse it; otherwise retry briefly.
+      if (await hasExpectedDigest(target, expected)) return;
+      if (attempt >= maxRetries) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryDelay * (attempt + 1)));
+    }
+  }
+}
+
+async function prepareInstall({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, renameImpl = fs.rename, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
   const filename = assetName(platform, arch);
   const expected = expectedDigest(checksums === undefined ? await loadChecksums(checksumsFile) : checksums, filename);
   const installDir = path.join(home, '.jevguard', 'bin');
@@ -103,9 +130,9 @@ async function prepareInstall({ platform = process.platform, arch = process.arch
   try {
     const staged = path.join(stageDir, path.basename(target));
     await writeExecutable(staged, binary, platform);
-    await fs.rename(staged, target);
+    await replaceFile(staged, target, expected, { renameImpl });
   } finally {
-    await fs.rm(stageDir, { recursive: true, force: true });
+    await fs.rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
   return { target, binary };
 }
