@@ -8,7 +8,7 @@ Stitch Loop runs standing **loops** (objective + autonomy level) against this re
 2. `stitch enable loop`.
 3. `stitch agent-skills add --target claude` installs the Stitch skill into `.claude/skills/stitch/` (git-ignored; reinstall to update). Its `references/priorities-and-insights.md` and `references/chat.md` are the source of truth for the commands below.
 4. Auth: `stitch status --json` must show `"authenticated": true`. Interactive: `stitch login` (opens a browser; ask the maintainer first). Headless or scheduled: `STITCH_API_KEY` in the environment, or `stitch login --api-key "$STITCH_API_KEY"` to persist it in `~/.stitch.json` (never in the repo).
-5. Bind the workspace: `stitch config set workspace <workspace-id>`. This writes `./.stitch.json`, which is git-ignored; the workspace id is in the maintainer's private notes.
+5. Bind the workspace from the repository root: `cd "$(git rev-parse --show-toplevel)" && stitch config set workspace <workspace-id>`. This writes `.stitch.json` in the current directory, and only the root copy is git-ignored, so never run it from a subdirectory. The workspace id is in the maintainer's private notes.
 
 ## Triage run
 
@@ -20,7 +20,7 @@ Listings are paged. Without `--page-size`, `stitch find` stops at 50 items and s
 set -o pipefail
 # stitch_all <resource>: every item as one JSON array; non-zero exit on any failure.
 stitch_all() {
-  local tok="" page out
+  local tok="" page out rc
   out=$(mktemp) || return
   while :; do
     page=$(stitch find "$1" --json --page-size 100 ${tok:+--page-token "$tok"}) &&
@@ -28,7 +28,7 @@ stitch_all() {
       tok=$(jq -r '.data.nextPageToken // empty' <<<"$page") || { rm -f "$out"; return 1; }
     [ -n "$tok" ] && continue
     jq -e '.data.isTruncated == false' >/dev/null <<<"$page" || { echo "stitch find $1: truncated, no nextPageToken" >&2; rm -f "$out"; return 1; }
-    jq -s . "$out"; rm -f "$out"; return
+    jq -s . "$out"; rc=$?; rm -f "$out"; return "$rc"
   done
 }
 ```
