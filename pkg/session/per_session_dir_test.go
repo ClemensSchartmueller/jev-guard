@@ -97,7 +97,7 @@ func TestMarkersFor_RejectsSymlinks(t *testing.T) {
 		}
 	})
 
-	t.Run("sweep and clear ignore symlinked session dir", func(t *testing.T) {
+	t.Run("sweep and clear do not follow symlinked session dir", func(t *testing.T) {
 		setupTestJevguardDir(t)
 		outside := t.TempDir()
 		precious := filepath.Join(outside, "state.json")
@@ -112,8 +112,9 @@ func TestMarkersFor_RejectsSymlinks(t *testing.T) {
 		if !exists(precious) {
 			t.Fatal("Sweep followed symlink outside sessions directory")
 		}
-		if err := ClearAllSessions(); err != nil {
-			t.Fatalf("ClearAllSessions: %v", err)
+		// The gate fails closed on the link, so clearing reports it.
+		if err := ClearAllSessions(); err == nil {
+			t.Fatal("ClearAllSessions reported success with a symlinked session directory left in place")
 		}
 		if !exists(precious) {
 			t.Fatal("ClearAllSessions followed symlink outside sessions directory")

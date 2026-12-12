@@ -639,6 +639,12 @@ func ClearAllSessions() error {
 		name := entry.Name()
 		fullPath := filepath.Join(sessionsDir, name)
 		if entry.Type()&os.ModeSymlink != 0 {
+			// Never followed, but a symlink the gate would resolve as a session
+			// still holds it, so report it instead of claiming success.
+			_, _, isFlatMarker := parseMarkerName(name)
+			if !isLegacySessionFile(name) && (safeSessionIDRegex.MatchString(name) || strings.HasSuffix(name, ".json") || isFlatMarker) {
+				errs = append(errs, fmt.Errorf("refusing symlink session entry %s", fullPath))
+			}
 			continue
 		}
 		if entry.IsDir() {
@@ -651,10 +657,16 @@ func ClearAllSessions() error {
 			}
 			for _, sub := range subEntries {
 				subName := sub.Name()
-				if sub.IsDir() || sub.Type()&os.ModeSymlink != 0 {
+				if sub.IsDir() {
 					continue
 				}
 				_, isMarker := parseSessionMarkerName(subName)
+				if sub.Type()&os.ModeSymlink != 0 {
+					if subName == sessionStateFileName || isMarker {
+						errs = append(errs, fmt.Errorf("refusing symlink session entry %s", filepath.Join(fullPath, subName)))
+					}
+					continue
+				}
 				if subName == sessionStateFileName || isMarker || strings.Contains(subName, ".tmp.") {
 					remove(filepath.Join(fullPath, subName))
 				}
@@ -707,6 +719,9 @@ type scanTarget struct {
 	lockPath    string
 	markers     *sessionMarkers
 	listErr     error // error inspecting the session directory or its markers
+	// flat is the same storage key's pre-upgrade <key>.json target, folded
+	// into this directory target so the session gets one effective status.
+	flat *scanTarget
 }
 
 func newDirScanTarget(sessionsDir, name string, m *sessionMarkers, listErr error) *scanTarget {
@@ -847,16 +862,38 @@ func ScanSessions() (*SessionScan, error) {
 		}
 	}
 
+	// Fold a flat <key>.json target into its storage key's directory entry
+	// (or refused symlink entry), as LoadSession merges both layouts.
+	for key, tgt := range targets {
+		if key != tgt.fallbackID+".json" {
+			continue
+		}
+		for _, dirKey := range []string{tgt.fallbackID + "/" + sessionStateFileName, tgt.fallbackID} {
+			if d := targets[dirKey]; d != nil {
+				d.flat = tgt
+				delete(targets, key)
+				break
+			}
+		}
+	}
+
 	// 2. Read all markers before reading any session state file (invariant 5).
 	signals := make(map[string]*markerSignals, len(targets))
 	signalErrs := make(map[string]error)
 	for key, tgt := range targets {
+		if tgt.listErr == nil && tgt.flat != nil {
+			tgt.listErr = tgt.flat.listErr
+		}
 		if tgt.listErr != nil {
 			signalErrs[key] = tgt.listErr
 			continue
 		}
-		if tgt.markers != nil && len(tgt.markers.Paths) > 0 {
-			sig, err := tgt.markers.read()
+		m := tgt.markers
+		if tgt.flat != nil {
+			m = mergeMarkers(m, tgt.flat.markers)
+		}
+		if m != nil && len(m.Paths) > 0 {
+			sig, err := m.read()
 			if err != nil {
 				signalErrs[key] = err
 			} else {
@@ -878,17 +915,22 @@ func ScanSessions() (*SessionScan, error) {
 			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.displayName, Err: err})
 			continue
 		}
-		state, expired, err := readSessionFile(tgt.statePath)
+		// Promotion publishes directory state before removing the flat source,
+		// so read the flat file first.
+		var flatState *SessionState
+		var err error
+		if tgt.flat != nil {
+			if flatState, err = readScanState(tgt.flat); err != nil {
+				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.flat.displayName, Err: err})
+				continue
+			}
+		}
+		state, err := readScanState(tgt)
 		if err != nil {
 			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.displayName, Err: err})
 			continue
 		}
-		if expired {
-			if state, err = reapExpiredSession(tgt.statePath, tgt.lockPath); err != nil {
-				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.displayName, Err: err})
-				continue
-			}
-		}
+		state = mergeFlatState(state, flatState)
 		// A promotion may have created the directory after the root listing.
 		// Follow only valid storage keys, including already-hashed IDs.
 		if state == nil && key == tgt.fallbackID+".json" &&
@@ -907,6 +949,15 @@ func ScanSessions() (*SessionScan, error) {
 		}
 	}
 	return scan, nil
+}
+
+// readScanState reads a scan target's state file, reaping it if expired.
+func readScanState(tgt *scanTarget) (*SessionState, error) {
+	state, expired, err := readSessionFile(tgt.statePath)
+	if err != nil || !expired {
+		return state, err
+	}
+	return reapExpiredSession(tgt.statePath, tgt.lockPath)
 }
 
 // readPromotedSession uses the storage key directly to avoid hashing it twice.
