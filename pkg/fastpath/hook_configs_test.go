@@ -229,6 +229,20 @@ func TestHookGlobOverlongOverride(t *testing.T) {
 	}
 }
 
+// Comparing a long command glob against a long protected basename is charged before it
+// runs, so many brace alternatives stop at the work budget instead of delaying the hook.
+func TestHookGlobBasenameComparisonsAreCharged(t *testing.T) {
+	isolateHookGlobHome(t)
+	ws := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(ws, strings.Repeat("x", 1<<15)))
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Cwd: ws,
+		Command: "rm -rf *" + strings.Repeat("x", 2048) + "{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}"}
+	got := CheckAntiTampering(call)
+	if got == nil || got.Decision != harness.DecisionAsk || got.Source != SourceAntiTamperingLimit {
+		t.Fatalf("long glob against a long protected basename: %+v", got)
+	}
+}
+
 func TestHookConfigSymlinkPrefixAndDestinationGlobs(t *testing.T) {
 	isolateHookGlobHome(t)
 	ws := t.TempDir()

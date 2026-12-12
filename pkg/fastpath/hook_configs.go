@@ -631,19 +631,13 @@ func cleanHookPattern(raw, dir string) string {
 
 func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatternSet, directories, windows bool) (bool, error) {
 	last := path.Base(alternative)
-	possible := false
-	for _, base := range patterns.fileBasenames {
-		if hookGlob(last, base, windows) {
-			possible = true
-			break
-		}
+	possible, err := e.anyHookBasename(last, patterns.fileBasenames, windows)
+	if err != nil {
+		return false, err
 	}
 	if !possible && directories {
-		for _, base := range patterns.dirBasenames {
-			if hookGlob(last, base, windows) {
-				possible = true
-				break
-			}
+		if possible, err = e.anyHookBasename(last, patterns.dirBasenames, windows); err != nil {
+			return false, err
 		}
 	}
 	if !possible {
@@ -685,6 +679,21 @@ func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatt
 	return false, nil
 }
 
+// anyHookBasename reports whether last matches any of the protected basenames, charging
+// each comparison to the shared work budget first: a protected basename can be a very
+// long directory name, and a glob comparison against it is not free.
+func (e *Evaluation) anyHookBasename(last string, bases []string, windows bool) (bool, error) {
+	for _, base := range bases {
+		if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(base) + 1)); err != nil {
+			return false, err
+		}
+		if hookGlob(last, base, windows) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Canonical directory names are filesystem data. Only the suffix is glob syntax.
 var hookPrefixEscaper = strings.NewReplacer("[", `\[`, "*", `\*`, "?", `\?`)
 
@@ -701,7 +710,14 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patter
 			return match, err
 		}
 		for _, unresolved := range patterns.unresolved {
-			if (!unresolved.directory || directories) && hookGlob(path.Base(lexical), unresolved.base, windows) {
+			if unresolved.directory && !directories {
+				continue
+			}
+			match, err := e.anyHookBasename(path.Base(lexical), []string{unresolved.base}, windows)
+			if err != nil {
+				return false, err
+			}
+			if match {
 				unresolvedErr = unresolved.err
 				break
 			}
