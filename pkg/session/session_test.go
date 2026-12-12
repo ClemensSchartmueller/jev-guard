@@ -10,8 +10,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"jev-guard/pkg/boundary"
 )
 
 func setupTestJevguardDir(t *testing.T) string {
@@ -251,6 +254,101 @@ func TestIsJevguardPath(t *testing.T) {
 		if !IsJevguardPath(cfgFile) {
 			t.Errorf("expected config file %s to be recognized as jevguard path", cfgFile)
 		}
+	}
+}
+
+func TestIsJevguardPath_FileURIs(t *testing.T) {
+	stateDir := setupTestJevguardDir(t)
+	parentDir := filepath.Dir(stateDir)
+	wsDir := filepath.Join(parentDir, "workspace")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	toURIPath := func(p string) string {
+		return strings.TrimPrefix(filepath.ToSlash(p), "/")
+	}
+
+	parentURI := toURIPath(parentDir)
+	wsFileURI := toURIPath(filepath.Join(wsDir, "main.go"))
+	encodedDot := "%2e"
+	doubleEncodedDot := "%252e"
+	dirBase := "jevguard"
+	cfgName := "trusted-project-configs.json"
+
+	cases := []struct {
+		name   string
+		target string
+		want   bool
+	}{
+		{"percent-encoded file URI", "file:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"double-encoded file URI", "file:///" + parentURI + "/" + doubleEncodedDot + dirBase + "/" + cfgName, true},
+		{"uppercase scheme file URI", "FILE:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"localhost file URI", "file://localhost/" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"single-slash file URI", "file:/" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"windows drive file URI", "file:///C:/Users/example/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"query and fragment file URI", "file:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName + "?x=1#y", true},
+		{"invalid percent sequence with valid escape", "file:///" + parentURI + "/%ZZ/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"ordinary workspace file URI", "file:///" + wsFileURI, false},
+		{"non-file https URL with encoded segment", "https://example.com/" + encodedDot + dirBase + "/" + cfgName, false},
+		{"non-file https URL ordinary", "https://example.com/workspace/main.go", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsJevguardPath(tc.target); got != tc.want {
+				t.Errorf("IsJevguardPath(%q) = %t, want %t", tc.target, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("workspace symlink accessed via file URI", func(t *testing.T) {
+		aliasPath := filepath.Join(wsDir, "alias")
+		if err := os.Symlink(stateDir, aliasPath); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		aliasURI := toURIPath(filepath.Join(aliasPath, cfgName))
+		wsURI := toURIPath(wsDir)
+		symlinkCases := []struct {
+			name   string
+			target string
+		}{
+			{"file triple-slash symlink", "file:///" + aliasURI},
+			{"file localhost symlink", "file://localhost/" + aliasURI},
+			{"file single-slash symlink", "file:/" + aliasURI},
+			{"percent-encoded symlink name", "file:///" + wsURI + "/%61lias/" + cfgName},
+			{"double-encoded symlink name", "file:///" + wsURI + "/%2561lias/" + cfgName},
+		}
+		for _, tc := range symlinkCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if !IsJevguardPath(tc.target) {
+					t.Errorf("IsJevguardPath(%q) = false, want true", tc.target)
+				}
+			})
+		}
+	})
+}
+
+// The OS rejecting a file: URI's escaped spelling as too long does not make the URI
+// unverifiable when its decoded spelling resolves: only the decoded name can be opened.
+func TestIsJevguardPathInIgnoresOSRejectedURISpelling(t *testing.T) {
+	home := setupTestJevguardDir(t)
+	ws := t.TempDir()
+	escaped := strings.Repeat("%61", 100) // 300 bytes escaped, 100 decoded
+	if err := os.WriteFile(filepath.Join(ws, escaped), nil, 0o600); err == nil {
+		t.Skip("this file system accepts 300-byte names")
+	} else if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Skipf("creating a 300-byte name failed for another reason: %v", err)
+	}
+	uri := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(ws, escaped)), "/")
+	if in, err := IsJevguardPathIn(home, uri); in || err != nil {
+		t.Errorf("IsJevguardPathIn(file URI with long escaped leaf) = %t, %v; want false, nil", in, err)
+	}
+	if IsJevguardPath(uri) {
+		t.Error("file URI with a long escaped leaf reported as a jev-guard path")
+	}
+	// With no other spelling, the OS-rejected path is still reported (fail closed).
+	if _, err := IsJevguardPathIn(home, filepath.Join(ws, escaped)); !errors.Is(err, boundary.ErrOSNameTooLong) {
+		t.Errorf("IsJevguardPathIn(plain path over the name limit) error = %v; want ErrOSNameTooLong", err)
 	}
 }
 

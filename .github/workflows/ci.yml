@@ -195,6 +195,10 @@ jobs:
         if: runner.os == 'Linux'
         run: ./scripts/test-macos-retry.sh
 
+      - name: Test PR review status decision
+        if: runner.os == 'Linux'
+        run: ./scripts/test-pr-review-status.sh
+
       - name: Vet Code
         run: go vet ./...
 
