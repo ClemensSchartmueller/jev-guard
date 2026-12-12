@@ -33,6 +33,7 @@ func TestLocalTargetPaths(t *testing.T) {
 		{"file://localhost:80/x", nil, false},
 		{"file://u@localhost/x", nil, false},
 		{"file:///x?y", nil, false},
+		{"file:///notes.txt?", nil, false},
 		{"file:///x#y", nil, false},
 		{"file:///x%00", nil, false},
 		{"file:///x%zz", nil, false},
