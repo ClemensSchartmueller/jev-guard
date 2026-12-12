@@ -405,6 +405,7 @@ func TestIsLocalPathVerifiedSensitivePaths(t *testing.T) {
 		`C:\repo\.Git\hooks\post-checkout`,
 		"/repo/CLAUDE.md",
 		"/repo/.mcp.json",
+		"/repo/.gemini/settings.json",
 		"/repo/.cursor/rules/review.mdc",
 		"/repo/.devcontainer/devcontainer.json",
 		"/repo/.husky/pre-commit",
