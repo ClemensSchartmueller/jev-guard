@@ -9,6 +9,15 @@ import (
 
 func TestBuiltInTrustedCommandOptions(t *testing.T) {
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
+	// git ls-files accepts -o on its own. The shared output check must still
+	// reject an attached value before the per-command option grammar runs.
+	t.Run("attached output option", func(t *testing.T) {
+		call := shellCall(t.TempDir(), "git ls-files -o=notes.txt")
+		if ok, err := filter.areCommandArgsContained("-o=notes.txt", "git ls-files", call, &Evaluation{}); ok || err != nil {
+			t.Errorf("attached output option: got %t, %v, want false and nil", ok, err)
+		}
+	})
+
 	// Version queries need a working directory to look for version manager files in.
 	cwd := t.TempDir()
 	for _, tt := range []struct {
