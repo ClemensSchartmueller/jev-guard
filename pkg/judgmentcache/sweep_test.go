@@ -405,7 +405,7 @@ func TestReplacementInvalidatesCountedShard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeSweepState(CacheDir(), sweepCycleState{NextShard: "01", SeenEntries: 2, ValidUntil: now.Add(time.Hour)})
+	writeSweepState(CacheDir(), sweepCycleState{NextShard: "01", Buckets: []sweepBucket{{Expiry: now.Add(time.Hour).Unix(), Entries: 2}}})
 	if err := Store(keys[0], sampleJudgments(false, false), time.Second, now, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -415,5 +415,129 @@ func TestReplacementInvalidatesCountedShard(t *testing.T) {
 		if _, ok := Lookup(key, false, false, time.Hour); !ok {
 			t.Fatalf("evicted live entry %s", key)
 		}
+	}
+}
+
+// With default settings, automatic sweeps bring more than one pass's worth of
+// live entries within judgment_cache_max_entries, even when the earliest
+// counted entries expire between passes.
+func TestMaybeSweepEnforcesDefaultEntryQuota(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := base
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	t.Cleanup(func() { cacheNow, sweepNow = origCacheNow, origSweepNow })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	const total, limit, ttl = 600, 512, 300 * time.Second
+	for i := 0; i < total; i++ {
+		now = base.Add(time.Duration(i) * 400 * time.Millisecond)
+		if err := Store(testKey(fmt.Sprintf("default-quota-%d", i)), sampleJudgments(false, false), ttl, now, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first entry expires two seconds after the first pass.
+	now = base.Add(ttl - 2*time.Second)
+
+	stamp := filepath.Join(CacheDir(), session.JudgmentSweepStampName)
+	for pass := 0; pass < 10; pass++ {
+		MaybeSweep(limit, 4<<20)
+		// Simulate the next hook arriving sweepContinueInterval later.
+		now = now.Add(sweepContinueInterval + time.Second)
+		past := time.Now().Add(-sweepContinueInterval - time.Second)
+		if err := os.Chtimes(stamp, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := Stats(ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalEntries > limit {
+		t.Fatalf("cache still over quota: %d entries, limit %d", stats.TotalEntries, limit)
+	}
+	expired := int((now.Sub(base.Add(ttl)) + 400*time.Millisecond - 1) / (400 * time.Millisecond))
+	if stats.TotalEntries < total-expired-limit/2 {
+		t.Fatalf("sweep evicted far below quota: %d entries left, limit %d", stats.TotalEntries, limit)
+	}
+	if _, err := os.Lstat(filepath.Join(CacheDir(), sweepStateName)); !os.IsNotExist(err) {
+		t.Fatalf("expected the scan cycle to finish, state err=%v", err)
+	}
+}
+
+// A shard larger than one pass's budget is resumed at the first uninspected
+// entry, so the cycle reaches later shards.
+func TestSweepResumesWithinOversizedShard(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow, origMaxOps := cacheNow, sweepNow, sweepMaxOps
+	t.Cleanup(func() { cacheNow, sweepNow, sweepMaxOps = origCacheNow, origSweepNow, origMaxOps })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+	sweepMaxOps = 32
+
+	for i := 0; i < 30; i++ {
+		if err := Store(fmt.Sprintf("ab%062x", i), sampleJudgments(false, false), time.Hour, now, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An expired entry in a later shard is only pruned once the cycle gets past "ab".
+	lateKey := fmt.Sprintf("cd%062x", 1)
+	if err := Store(lateKey, sampleJudgments(false, false), time.Minute, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+
+	lastEntry := ""
+	for pass := 0; pass < 10; pass++ {
+		Sweep(100, 512<<20)
+		st := readSweepState(CacheDir(), now)
+		if st.NextShard == "" {
+			break
+		}
+		if st.NextShard == "ab" {
+			if st.NextEntry <= lastEntry {
+				t.Fatalf("pass %d did not advance within shard ab: next entry %q after %q", pass, st.NextEntry, lastEntry)
+			}
+			lastEntry = st.NextEntry
+		}
+	}
+	if path, _ := entryPath(lateKey); func() bool { _, err := os.Lstat(path); return !os.IsNotExist(err) }() {
+		t.Fatal("sweep never reached the shard after the oversized one")
+	}
+	if stats, err := Stats(time.Hour); err != nil || stats.ActiveEntries != 30 {
+		t.Fatalf("expected all 30 live entries kept below quota, got %+v, %v", stats, err)
+	}
+}
+
+// Expiry buckets drop counted entries once they may have expired and merge
+// when there are too many, never counting an entry past its expiry.
+func TestSweepCycleStateBuckets(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var st sweepCycleState
+	st.NextShard = "00"
+	for i := 0; i < 1000; i++ {
+		st.count(base.Add(time.Duration(i)*time.Second), 10)
+	}
+	if len(st.Buckets) > maxSweepBuckets {
+		t.Fatalf("got %d buckets, cap %d", len(st.Buckets), maxSweepBuckets)
+	}
+	if n, b := st.totals(); n != 1000 || b != 10000 {
+		t.Fatalf("totals = %d, %d; want 1000, 10000", n, b)
+	}
+	testprofile.UseStateDir(t, t.TempDir())
+	if err := os.MkdirAll(CacheDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeSweepState(CacheDir(), st)
+	at := base.Add(500 * time.Second)
+	got := readSweepState(CacheDir(), at)
+	n, _ := got.totals()
+	if n > 500 {
+		t.Fatalf("counted %d entries at %v, but only 500 expire after it", n, at)
+	}
+	if n < 500-int(got.Width) {
+		t.Fatalf("counted %d entries, undercount beyond one bucket of width %d", n, got.Width)
 	}
 }

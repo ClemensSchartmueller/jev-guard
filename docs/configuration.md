@@ -31,7 +31,7 @@ The same directory holds the binary, trust registry, and session data:
     │       ├── .invalidated.fence         # Pre-allocated lock-free fail-closed fence armed in place if .invalidated cannot advance
     │       ├── .commit.lock               # Lock coordinating entry commits with sweep deletions
     │       ├── .sweep                     # Judgment cache sweep coordination lock/stamp
-    │       └── .sweep.state               # Multi-pass sweep resume position and running totals
+    │       └── .sweep.state               # Multi-pass sweep resume position and live entries counted by expiry
     ├── sessions/
     │   ├── <session_hash>.json           # Ephemeral, atomic session intent cache
     │   ├── <session_hash>.json.lock      # Per-session write lock

@@ -16,10 +16,14 @@ import (
 
 // Sweep parameters. Variables so tests can shorten or override them.
 var (
-	sweepInterval     = 5 * time.Minute
-	sweepBudget       = 50 * time.Millisecond
-	sweepMaxOps       = 1024
-	sweepStaleTempAge = 5 * time.Minute
+	sweepInterval = 5 * time.Minute
+	// sweepContinueInterval spaces the passes of a scan cycle that one pass
+	// could not finish, so the cycle completes long before counted entries
+	// expire instead of waiting a full sweepInterval per pass.
+	sweepContinueInterval = 2 * time.Second
+	sweepBudget           = 50 * time.Millisecond
+	sweepMaxOps           = 1024
+	sweepStaleTempAge     = 5 * time.Minute
 
 	sweepNow      = time.Now
 	sweepLstat    = os.Lstat
@@ -45,7 +49,12 @@ const (
 	sweepStateName = ".sweep.state"
 
 	// maxSweepStateBytes bounds the sweep progress state read from disk.
-	maxSweepStateBytes = 256
+	maxSweepStateBytes = 8 << 10
+
+	// maxSweepBuckets caps the expiry buckets kept in .sweep.state, and
+	// maxSweepBucketWidth caps their width in seconds (a power of two).
+	maxSweepBuckets     = 96
+	maxSweepBucketWidth = 1 << 17
 )
 
 // MaybeSweep runs a bounded cleanup of expired and over-quota cache entries
@@ -76,14 +85,23 @@ func MaybeSweep(maxEntries int, maxBytes int64) {
 	if sweepLockedHook != nil {
 		sweepLockedHook()
 	}
-	// Recheck under the lock: another hook may have finished a sweep since the first stat.
-	if info, err := f.Stat(); err != nil || recentSweep(f, info) {
+	// Recheck under the lock: another hook may have finished a sweep since the
+	// first stat. An unfinished scan cycle continues after a shorter pause.
+	info, err := f.Stat()
+	if err != nil || recentSweep(f, info) && !continueSweep(dir, info) {
 		return
 	}
 	if !markSweepStamp(f) {
 		return
 	}
 	sweepLocked(dir, maxEntries, maxBytes)
+}
+
+// continueSweep reports whether a scan cycle is unfinished and its last pass
+// started at least sweepContinueInterval ago.
+func continueSweep(dir string, info os.FileInfo) bool {
+	age := time.Since(info.ModTime())
+	return age >= sweepContinueInterval && readSweepState(dir, sweepNow()).NextShard != ""
 }
 
 func recentSweep(f *os.File, info os.FileInfo) bool {
@@ -146,8 +164,6 @@ func (b *sweepBudgetState) scanStep() bool {
 
 type liveEntry struct {
 	path      string
-	shardName string
-	shardDir  string
 	expiresAt time.Time
 	modTime   time.Time
 	size      int64
@@ -155,11 +171,67 @@ type liveEntry struct {
 	evicted   bool
 }
 
+// sweepCycleState is the progress of a scan cycle that spans several passes.
+// NextShard and NextEntry name the first file not yet inspected. Buckets hold
+// the live entries counted so far, grouped by expiry into buckets Width
+// seconds wide.
 type sweepCycleState struct {
-	NextShard   string    `json:"next_shard"`
-	SeenEntries int       `json:"seen_entries"`
-	SeenBytes   int64     `json:"seen_bytes"`
-	ValidUntil  time.Time `json:"valid_until,omitempty"`
+	NextShard string        `json:"next_shard"`
+	NextEntry string        `json:"next_entry,omitempty"`
+	Width     int64         `json:"width,omitempty"`
+	Buckets   []sweepBucket `json:"buckets,omitempty"`
+}
+
+// sweepBucket counts live entries that expire in [Expiry, Expiry+Width) (Unix
+// seconds). A bucket stops counting once Expiry passes, so counted entries that
+// may have expired never inflate the quota totals. This can undercount by up
+// to one bucket, which delays eviction, but it never overcounts, which would
+// evict live entries.
+type sweepBucket struct {
+	Expiry  int64 `json:"e"`
+	Entries int   `json:"n"`
+	Bytes   int64 `json:"b"`
+}
+
+func (st *sweepCycleState) totals() (int, int64) {
+	var entries int
+	var bytes int64
+	for _, b := range st.Buckets {
+		entries += b.Entries
+		bytes += b.Bytes
+	}
+	return entries, bytes
+}
+
+// count adds one live entry to the bucket covering its expiry. When there are
+// more than maxSweepBuckets buckets, it doubles the width and merges them.
+func (st *sweepCycleState) count(expiresAt time.Time, size int64) {
+	if st.Width <= 0 {
+		st.Width = 1
+	}
+	st.add(sweepBucket{Expiry: expiresAt.Unix(), Entries: 1, Bytes: size})
+	for len(st.Buckets) > maxSweepBuckets && st.Width < maxSweepBucketWidth {
+		buckets := st.Buckets
+		st.Buckets = nil
+		st.Width *= 2
+		for _, b := range buckets {
+			st.add(b)
+		}
+	}
+}
+
+// add merges b into the bucket covering b.Expiry, keeping buckets sorted.
+func (st *sweepCycleState) add(b sweepBucket) {
+	b.Expiry -= b.Expiry % st.Width
+	i := sort.Search(len(st.Buckets), func(i int) bool { return st.Buckets[i].Expiry >= b.Expiry })
+	if i < len(st.Buckets) && st.Buckets[i].Expiry == b.Expiry {
+		st.Buckets[i].Entries += b.Entries
+		st.Buckets[i].Bytes += b.Bytes
+		return
+	}
+	st.Buckets = append(st.Buckets, sweepBucket{})
+	copy(st.Buckets[i+1:], st.Buckets[i:])
+	st.Buckets[i] = b
 }
 
 func readSweepState(dir string, now time.Time) sweepCycleState {
@@ -176,15 +248,24 @@ func readSweepState(dir string, now time.Time) sweepCycleState {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return sweepCycleState{}
 	}
-	if st.NextShard == "" || !isHexShard(st.NextShard) || st.SeenEntries < 0 || st.SeenBytes < 0 {
+	if !isHexShard(st.NextShard) || len(st.Buckets) > maxSweepBuckets {
 		return sweepCycleState{}
 	}
-	// If any previously counted entry may have expired, start a fresh cycle
-	// from the first shard so expired entries are pruned instead of inflating
-	// the running live totals.
-	if st.SeenEntries > 0 && (st.ValidUntil.IsZero() || !now.Before(st.ValidUntil)) {
+	if len(st.Buckets) > 0 && (st.Width <= 0 || st.Width > maxSweepBucketWidth || st.Width&(st.Width-1) != 0) {
 		return sweepCycleState{}
 	}
+	if st.NextEntry != "" && (!strings.HasPrefix(st.NextEntry, st.NextShard) || len(st.NextEntry) > 255) {
+		return sweepCycleState{}
+	}
+	// Drop buckets whose entries may have expired so they do not inflate the
+	// running live totals.
+	for i, b := range st.Buckets {
+		if b.Entries < 0 || b.Bytes < 0 || b.Expiry%st.Width != 0 || i > 0 && b.Expiry <= st.Buckets[i-1].Expiry {
+			return sweepCycleState{}
+		}
+	}
+	first := sort.Search(len(st.Buckets), func(i int) bool { return st.Buckets[i].Expiry > now.Unix() })
+	st.Buckets = st.Buckets[first:]
 	return st
 }
 
@@ -271,9 +352,9 @@ func isSweepControlFile(name string) bool {
 // scan cycle actually exceed maxEntries or maxBytes. Returns the count of files
 // removed.
 //
-// When a pass runs out of scan budget before covering every shard, it records
-// its resume position and the confirmed totals from completed shards in
-// .sweep.state so repeated passes establish true quota excess without evicting
+// When a pass runs out of scan budget before covering every entry, it records
+// the first uninspected entry and the live entries counted so far in
+// .sweep.state, so repeated passes establish true quota excess without evicting
 // live entries from partial estimates.
 func Sweep(maxEntries int, maxBytes int64) int {
 	dir, err := session.CheckJudgmentCacheDir()
@@ -347,8 +428,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 	var live []liveEntry
 	var passBytes int64
 	emptyCandidates := make([]string, 0, len(shards))
-	completedShards := make(map[string]bool)
-	nextShard := ""
+	nextShard, nextEntry := "", ""
 
 	for i := startIdx; i < len(shards); i++ {
 		shard := shards[i]
@@ -356,9 +436,14 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 		if isSweepControlFile(name) {
 			continue
 		}
+		// Entries before resumeEntry were counted by earlier passes.
+		resumeEntry := ""
+		if i == startIdx && name == cycle.NextShard {
+			resumeEntry = cycle.NextEntry
+		}
 		if budget.scanOut {
 			if isHexShard(name) {
-				nextShard = name
+				nextShard, nextEntry = name, resumeEntry
 				break
 			}
 			continue
@@ -366,7 +451,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 		shardPath := filepath.Join(dir, name)
 		if !budget.scanStep() {
 			if isHexShard(name) {
-				nextShard = name
+				nextShard, nextEntry = name, resumeEntry
 			}
 			break
 		}
@@ -384,7 +469,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			continue
 		}
 		if !budget.scanStep() {
-			nextShard = name
+			nextShard, nextEntry = name, resumeEntry
 			break
 		}
 		entries, err := sweepReadDir(shardPath)
@@ -392,15 +477,20 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			continue
 		}
 		remainingInShard := 0
+		stoppedAt := ""
 		for _, ent := range entries {
-			if budget.scanOut {
+			entName := ent.Name()
+			if entName < resumeEntry {
 				remainingInShard++
+				continue
+			}
+			if budget.scanOut {
+				stoppedAt = entName
 				break
 			}
-			entName := ent.Name()
 			fullPath := filepath.Join(shardPath, entName)
 			if !budget.scanStep() {
-				remainingInShard++
+				stoppedAt = entName
 				break
 			}
 			info, err := sweepLstat(fullPath)
@@ -440,7 +530,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if !budget.scanStep() {
-				remainingInShard++
+				stoppedAt = entName
 				break
 			}
 			data, err := fsutil.ReadFileLimited(sweepOpenFile, fullPath, maxCacheEntryBytes)
@@ -464,8 +554,6 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			remainingInShard++
 			live = append(live, liveEntry{
 				path:      fullPath,
-				shardName: name,
-				shardDir:  shardPath,
 				expiresAt: parsed.ExpiresAt,
 				modTime:   info.ModTime(),
 				size:      info.Size(),
@@ -473,13 +561,12 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			})
 			passBytes += info.Size()
 		}
-		if budget.scanOut {
-			// This shard was only partially inspected; resume at it next pass
-			// without adding its entries to cycle.SeenEntries.
-			nextShard = name
+		if stoppedAt != "" {
+			// Resume at the first uninspected entry next pass. Live entries
+			// before it are counted below, so none is counted twice.
+			nextShard, nextEntry = name, stoppedAt
 			break
 		}
-		completedShards[name] = true
 		if remainingInShard == 0 {
 			emptyCandidates = append(emptyCandidates, shardPath)
 		}
@@ -487,8 +574,9 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 
 	// Only evict live entries once confirmed totals across the scan cycle
 	// actually exceed maxEntries or maxBytes.
-	confirmedCount := cycle.SeenEntries + len(live)
-	confirmedBytes := cycle.SeenBytes + passBytes
+	seenEntries, seenBytes := cycle.totals()
+	confirmedCount := seenEntries + len(live)
+	confirmedBytes := seenBytes + passBytes
 	needEvict := (maxEntries > 0 && confirmedCount > maxEntries) || (maxBytes > 0 && confirmedBytes > maxBytes)
 	if needEvict && !budget.out {
 		sort.Slice(live, func(i, j int) bool {
@@ -521,24 +609,29 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 	// Persist multi-pass accounting if the cycle did not finish; reset otherwise.
 	if nextShard != "" {
 		nextState := sweepCycleState{
-			NextShard:   nextShard,
-			SeenEntries: cycle.SeenEntries,
-			SeenBytes:   cycle.SeenBytes,
-			ValidUntil:  cycle.ValidUntil,
+			NextShard: nextShard,
+			NextEntry: nextEntry,
+			Width:     cycle.Width,
+			Buckets:   cycle.Buckets,
 		}
 		for _, item := range live {
-			if item.evicted || !completedShards[item.shardName] {
-				continue
-			}
-			nextState.SeenEntries++
-			nextState.SeenBytes += item.size
-			if nextState.ValidUntil.IsZero() || item.expiresAt.Before(nextState.ValidUntil) {
-				nextState.ValidUntil = item.expiresAt
+			if !item.evicted {
+				nextState.count(item.expiresAt, item.size)
 			}
 		}
 		_, _ = withCommitLock(dir, func() error {
 			if sweepStatePresent(dir) {
 				writeSweepState(dir, nextState)
+			}
+			return nil
+		})
+	} else if needEvict {
+		// Counts can lag slightly behind the cache, so a cycle that had to
+		// evict is followed by a fresh one after sweepContinueInterval
+		// until a cycle confirms the cache is within its limits.
+		_, _ = withCommitLock(dir, func() error {
+			if sweepStatePresent(dir) {
+				writeSweepState(dir, sweepCycleState{NextShard: "00"})
 			}
 			return nil
 		})
