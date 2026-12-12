@@ -638,6 +638,10 @@ func TestTraceGateEvaluation_QuotedAndEscapedEgress(t *testing.T) {
 		{"backslash-escaped curl", "c" + bs + "url " + host},
 		{"single-quoted ssh", "s" + sq + "s" + sq + "h user@example.com"},
 		{"single-quoted git push", "g" + sq + "i" + sq + "t p" + sq + "u" + sq + "sh origin main"},
+		{"repeated push", "echo push; git push origin main"},
+		{"repeated publish", "echo publish; npm publish"},
+		{"client default", "${VAR:=curl} example.com"},
+		{"client fallback", "${VAR:-wget} example.com"},
 	}
 
 	ws := t.TempDir()

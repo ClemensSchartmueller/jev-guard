@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"regexp"
 	"strings"
 
 	"jev-guard/internal/shell"
@@ -33,10 +34,14 @@ var egressCommands = map[string]bool{
 }
 
 // egressSubcommands are subcommands that publish data to a remote. They match
-// anywhere after their program, so `git -C repo push` still counts.
+// alongside their program because Reader.Read deduplicates words across readings
+// and cannot preserve the position of a repeated subcommand.
 var egressSubcommands = map[string][]string{
 	"push": {"git"}, "send-email": {"git"}, "publish": {"npm", "pnpm", "yarn", "cargo"},
 }
+
+// Recognize literal default words without evaluating shell variables.
+var parameterDefault = regexp.MustCompile(`\$\{[a-zA-Z_][a-zA-Z_0-9]*:?[=-]([^{}[:space:]]+)\}`)
 
 // egressMarkers are substrings that indicate a network endpoint or an inline
 // network client (interpreter one-liners, PowerShell .NET clients, bash /dev/tcp).
@@ -98,7 +103,12 @@ func isEgressCommand(command string) bool {
 		if hasEgressMarker(raw) {
 			return true
 		}
-		w := shell.ProgramName(raw)
+		seen[shell.ProgramName(raw)] = true
+		for _, match := range parameterDefault.FindAllStringSubmatch(raw, -1) {
+			seen[shell.ProgramName(match[1])] = true
+		}
+	}
+	for w := range seen {
 		if egressCommands[w] {
 			return true
 		}
@@ -107,7 +117,6 @@ func isEgressCommand(command string) bool {
 				return true
 			}
 		}
-		seen[w] = true
 	}
 	return false
 }
