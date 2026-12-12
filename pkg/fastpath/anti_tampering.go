@@ -44,7 +44,7 @@ func SetAntiTamperingDeadlineForTesting(deadline time.Time) (restore func()) {
 // text names no protected file. Changes to harness hook configuration get ASK
 // (source fastpath_hook_config). Returns nil when the call is clean.
 func CheckAntiTampering(call *harness.NormalizedToolCall) *harness.EvaluationResult {
-	return (&Evaluation{Paths: new(boundary.PathLookups)}).CheckAntiTampering(call)
+	return newScopedEvaluation().CheckAntiTampering(call)
 }
 
 // CheckAntiTampering runs the invariant using this invocation's cached lexical
@@ -54,13 +54,14 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 		return nil
 	}
 	// One resolution scope for every path checked below: they share the per-call work budget
-	// and the prefix cache (joins the caller's scope when there is one).
-	defer boundary.BeginEvaluation()()
+	// and the prefix cache (using e.Paths.Scope when set, or joining the process-wide scope).
+	defer e.beginScope()()
 
+	dirs := callWorkingDirs(call)
 	reason := ""
 	overLimit := ""
 	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
+	if e.targetReachesJevguard(call.TargetPath, dirs) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -354,7 +355,7 @@ func componentTooLongFor(goos, name string) bool {
 func (c *commandCheck) readSecurityHome() {
 	if !c.securityHomeRead {
 		c.securityHomeRead = true
-		c.securityHome, c.securityHomeErr = session.CanonicalJevguardDir()
+		c.securityHome, c.securityHomeErr = session.CanonicalJevguardDirWithLookups(c.paths)
 	}
 }
 
@@ -696,19 +697,36 @@ func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool
 		}
 	}
 	for _, target := range targets {
-		if session.IsJevguardPathWithLookups(target, e.Paths) {
+		if e.targetReachesJevguard(target, dirs) {
 			return true
-		}
-		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
-			continue
-		}
-		for _, dir := range dirs {
-			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
-				return true
-			}
 		}
 	}
 	return false
+}
+
+// targetReachesJevguard checks a target string in its raw form and every decoded
+// path variant, both directly and resolved against each working directory when
+// relative. The spellings are checked together, as one target: a spelling the OS
+// rejects as too long is not a reason to deny when another spelling resolved
+// (see session.IsJevguardSpellingsWithLookups).
+func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	var spellings []string
+	for _, variant := range pathVariants(target) {
+		if variant == "" {
+			continue
+		}
+		spellings = append(spellings, variant)
+		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") {
+			continue
+		}
+		for _, dir := range dirs {
+			spellings = append(spellings, boundary.JoinPath(dir, variant))
+		}
+	}
+	return session.IsJevguardSpellingsWithLookups(spellings, e.Paths)
 }
 
 // fileNamePatternArgKeys are arguments that select files by glob rather than by path,
@@ -721,9 +739,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // glob need not name the file exactly; an MCP call's with mcpPatternsTargetJevguard.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	args := toolArguments(call)
+	dirs := callWorkingDirs(call)
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(args[key]) {
-			if session.IsJevguardPathWithLookups(value, e.Paths) {
+			if e.targetReachesJevguard(value, dirs) {
 				return true
 			}
 		}

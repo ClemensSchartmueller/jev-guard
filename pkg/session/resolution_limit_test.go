@@ -32,6 +32,10 @@ func TestIsJevguardPathFailsClosedOnResolutionLimits(t *testing.T) {
 	if !IsJevguardPath(overLimit) {
 		t.Error("over-limit path is not treated as a possible jev-guard path")
 	}
+	overLimitURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(overLimit), "/")
+	if !IsJevguardPath(overLimitURI) {
+		t.Error("over-limit file URI is not treated as a possible jev-guard path")
+	}
 
 	// Spend the evaluation's budget (lowered, so the trees can be shallow) on distinct trees,
 	// then check an ordinary path.

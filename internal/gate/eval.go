@@ -72,9 +72,12 @@ type evalReport struct {
 	AntigravityTranscriptIntent bool `json:"antigravity_transcript_intent"`
 }
 
-// evalLoadConfig is a seam so tests can inject configuration; the user config path is
-// deliberately not overridable through the environment.
-var evalLoadConfig = config.LoadConfigForCall
+// evalRunOptions carries per-invocation dependencies for runEval and runExplain.
+// Production RunEval and RunExplain pass the zero value, which loads configuration
+// from the real OS account profile.
+type evalRunOptions struct {
+	loadConfig func(*harness.NormalizedToolCall) *config.Config
+}
 
 var errEvalUsage = errors.New("usage error")
 
@@ -205,17 +208,25 @@ func synthesizePayload(o *evalOptions, cwd string) ([]byte, error) {
 // RunEval implements `jev-guard eval`. It never writes session state or audit entries.
 // It returns 0 whenever evaluation succeeded (regardless of decision) and 2 on usage errors.
 func RunEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runEval(args, stdin, stdout, stderr, evalRunOptions{})
+}
+
+func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer, runOpts evalRunOptions) int {
 	o, err := parseEvalArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "jev-guard eval: %v\n", err)
 		fmt.Fprintln(stderr, "Usage: jev-guard eval (--cmd CMD | --tool NAME --target PATH | --payload FILE) [--cwd DIR] [--intent TEXT] [--offline] [--explain] [--json]")
 		return 2
 	}
-	return evaluate(o, stdin, stdout, stderr)
+	return evaluate(o, stdin, stdout, stderr, runOpts)
 }
 
 // RunExplain implements `jev-guard explain`, shorthand for `jev-guard eval --explain`.
 func RunExplain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runExplain(args, stdin, stdout, stderr, evalRunOptions{})
+}
+
+func runExplain(args []string, stdin io.Reader, stdout, stderr io.Writer, runOpts evalRunOptions) int {
 	o, err := parseEvalArgs(args)
 	for _, a := range args {
 		if name, _, _ := strings.Cut(a, "="); err == nil && (name == "--json" || name == "--explain") {
@@ -228,10 +239,10 @@ func RunExplain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	o.explain = true
-	return evaluate(o, stdin, stdout, stderr)
+	return evaluate(o, stdin, stdout, stderr, runOpts)
 }
 
-func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer) int {
+func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer, runOpts evalRunOptions) int {
 	var err error
 
 	var raw []byte
@@ -268,10 +279,8 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// One path resolution budget for the whole evaluation, as in the hook (runGate).
-	defer boundary.BeginEvaluation()()
-
-	cfg := evalLoadConfig(call)
-	e := &fastpath.Evaluation{Paths: new(boundary.PathLookups)}
+	cfg := defaultConfigLoader(runOpts.loadConfig)(call)
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
 	tampering := e.CheckAntiTampering(call)
 	intent := applyEvalIntent(call, cfg, o.intent)
 	var trace *gateTrace

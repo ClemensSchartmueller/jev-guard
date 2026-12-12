@@ -282,8 +282,9 @@ func sweepFrom(start int) (visited, next int) {
 		// Nothing inspected at the cursor: restart from the beginning.
 		return 0, 0
 	}
-	staleAge := maxDuration(sweepStaleAge, 2*sessionTTL)
-	lockIdle := maxDuration(sweepLockIdle, 4*sessionTTL)
+	ttl := SessionTTL()
+	staleAge := maxDuration(sweepStaleAge, 2*ttl)
+	lockIdle := maxDuration(sweepLockIdle, 4*ttl)
 
 	// Window positions of each entry's session, and ages of regular files.
 	ages := map[string]time.Duration{}

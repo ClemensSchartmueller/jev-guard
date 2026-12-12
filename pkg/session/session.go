@@ -21,7 +21,11 @@ import (
 // It is the fallback used when no TTL has been configured via SetSessionTTL.
 const DefaultSessionTTL = 30 * time.Minute
 
-var sessionTTL = DefaultSessionTTL
+var sessionTTL atomic.Int64
+
+func init() {
+	sessionTTL.Store(int64(DefaultSessionTTL))
+}
 
 // SetSessionTTL overrides the intent TTL used by LoadSession and ListSessions.
 // Non-positive values restore DefaultSessionTTL.
@@ -29,12 +33,12 @@ func SetSessionTTL(ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
 	}
-	sessionTTL = ttl
+	sessionTTL.Store(int64(ttl))
 }
 
 // SessionTTL returns the intent TTL currently in effect.
 func SessionTTL() time.Duration {
-	return sessionTTL
+	return time.Duration(sessionTTL.Load())
 }
 
 // Named sub-patterns for abort detection; combined into abortPattern.
@@ -388,7 +392,7 @@ func readSessionFile(path string) (*SessionState, bool, error) {
 
 // isStale reports whether a non-zero time is older than the session TTL.
 func isStale(t time.Time) bool {
-	return !t.IsZero() && time.Since(t) > sessionTTL
+	return !t.IsZero() && time.Since(t) > SessionTTL()
 }
 
 // lastActivity is the later of the session's UpdatedAt and its taint time.
@@ -693,11 +697,35 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
-	home, err := CanonicalJevguardDir()
+	home, err := CanonicalJevguardDirWithLookups(lookups)
 	if err != nil {
 		return true
 	}
 	in, err := IsJevguardPathInWithLookups(home, targetPath, lookups)
+	return in || err != nil
+}
+
+// IsJevguardSpellingsWithLookups is IsJevguardPathWithLookups for several spellings of one
+// target (decoded URI forms, forms joined to a working directory): it reports true when any
+// spelling is a jev-guard path, or when the spellings could not be verified (see
+// jevguardSpellingsIn).
+func IsJevguardSpellingsWithLookups(spellings []string, lookups *boundary.PathLookups) bool {
+	home, err := CanonicalJevguardDir()
+	if err != nil {
+		for _, s := range spellings {
+			if strings.TrimSpace(s) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	var candidates []string
+	for _, s := range spellings {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			candidates = append(candidates, jevguardPathCandidates(trimmed)...)
+		}
+	}
+	in, err := jevguardSpellingsIn(home, candidates, lookups)
 	return in || err != nil
 }
 
@@ -707,11 +735,17 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 // reached. Callers checking many paths in one evaluation resolve it once and pass it to
 // IsJevguardPathIn.
 func CanonicalJevguardDir() (string, error) {
+	return CanonicalJevguardDirWithLookups(nil)
+}
+
+// CanonicalJevguardDirWithLookups is CanonicalJevguardDir using lookups's boundary scope
+// when one is set.
+func CanonicalJevguardDirWithLookups(lookups *boundary.PathLookups) (string, error) {
 	cleanHome := GetJevguardDir()
 	if cleanHome == "" {
 		return "", nil
 	}
-	canonHome, err := boundary.CanonicalizePath(cleanHome)
+	canonHome, err := lookups.CanonicalizePath(cleanHome)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return "", err
 	}
@@ -737,15 +771,59 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 		return false, nil
 	}
 
+	return jevguardSpellingsIn(home, jevguardPathCandidates(trimmed), lookups)
+}
+
+// jevguardSpellingsIn checks spellings of one target against home. A match wins over any
+// error. Otherwise the first resolution-limit error is returned, so the caller fails closed,
+// except an OS name-too-long error (boundary.ErrOSNameTooLong) when another spelling resolved
+// without error: the OS rejected a name in that spelling, so no open reaches it, and the
+// target is the spelling that resolved (an escaped file: URI leaf can be over the name limit
+// while its decoded name is not). With no spelling resolved, that error is returned as well.
+func jevguardSpellingsIn(home string, candidates []string, lookups *boundary.PathLookups) (bool, error) {
+	var limitErr, nameErr error
+	resolved := false
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		in, err := isJevguardPathCandidate(home, candidate, lookups)
+		switch {
+		case in:
+			return true, nil
+		case err == nil:
+			resolved = true
+		case errors.Is(err, boundary.ErrOSNameTooLong):
+			if nameErr == nil {
+				nameErr = err
+			}
+		case limitErr == nil:
+			limitErr = err
+		}
+	}
+	if limitErr != nil {
+		return false, limitErr
+	}
+	if !resolved {
+		return false, nameErr
+	}
+	return false, nil
+}
+
+func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLookups) (bool, error) {
+	if candidate == "" {
+		return false, nil
+	}
+
 	// Expand ~ to user home directory
-	if strings.HasPrefix(trimmed, "~") {
+	if strings.HasPrefix(candidate, "~") {
 		if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
-			trimmed = boundary.JoinPath(userHome, strings.TrimLeft(strings.TrimPrefix(trimmed, "~"), `/\`))
+			candidate = boundary.JoinPath(userHome, strings.TrimLeft(strings.TrimPrefix(candidate, "~"), `/\`))
 		}
 	}
 
 	// Check if the path lexically contains .jevguard directory or configuration segment
-	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(trimmed)))
+	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(candidate)))
 	for _, segment := range strings.Split(normalized, "/") {
 		if segment == ".jevguard" || segment == ".jevguard.json" || segment == "jevguard.json" || segment == ".jevguard.log" {
 			return true, nil
@@ -754,7 +832,7 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 
 	// CanonicalizePath makes a relative path absolute itself, keeping its ".." components
 	// for the walk to apply after the symlinks before them, as the OS does.
-	absTarget := trimmed
+	absTarget := candidate
 	canonTarget, err := lookups.CanonicalizePath(absTarget)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return false, err
@@ -766,4 +844,106 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 	}
 
 	return boundary.IsSubPath(home, absTarget), nil
+}
+
+// maxURIDecodeRounds bounds iterative percent-decoding of file: URIs so
+// double- or multi-encoded spellings are caught without unbounded work.
+const maxURIDecodeRounds = 4
+
+// jevguardPathCandidates returns the raw trimmed target followed by any local path
+// spellings extracted from a file: URI (raw and leniently percent-decoded, matching
+// harness.FileURIPath, with bounded iterative decoding for multi-encoded escapes).
+func jevguardPathCandidates(trimmed string) []string {
+	candidates := []string{trimmed}
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == v {
+				return
+			}
+		}
+		candidates = append(candidates, v)
+	}
+	name, ok := fileURILocalName(trimmed)
+	if !ok {
+		return candidates
+	}
+	add(filepath.FromSlash(stripLeadingDriveSlash(name)))
+	cur := name
+	for i := 0; i < maxURIDecodeRounds; i++ {
+		next := percentDecodeLenient(cur)
+		if next == cur {
+			break
+		}
+		add(filepath.FromSlash(stripLeadingDriveSlash(next)))
+		cur = next
+	}
+	return candidates
+}
+
+// fileURILocalName extracts the local path portion of a "file:" URI before percent-decoding,
+// dropping query/fragment suffixes and any "//host" authority (matching harness.FileURIPath).
+func fileURILocalName(value string) (string, bool) {
+	if len(value) < len("file:") || !strings.EqualFold(value[:len("file:")], "file:") {
+		return "", false
+	}
+	rest := value[len("file:"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if strings.HasPrefix(rest, "//") {
+		rest = rest[2:]
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			rest = rest[i:]
+		} else {
+			rest = ""
+		}
+	}
+	return rest, rest != ""
+}
+
+func stripLeadingDriveSlash(name string) string {
+	if len(name) >= 3 && name[0] == '/' && isASCIILetter(name[1]) && name[2] == ':' {
+		return name[1:]
+	}
+	return name
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// percentDecodeLenient decodes every valid "%XX" escape and keeps any other "%" as written.
+func percentDecodeLenient(value string) string {
+	if !strings.Contains(value, "%") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]) {
+			b.WriteByte(unhexDigit(value[i+1])<<4 | unhexDigit(value[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhexDigit(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
 }

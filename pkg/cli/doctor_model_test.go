@@ -15,6 +15,7 @@ import (
 )
 
 func TestDoctorModelAnnotation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		model string
 		want  string
@@ -69,6 +70,7 @@ func modelLine(out string) string {
 }
 
 func TestDoctorModelListedIsOK(t *testing.T) {
+	t.Parallel()
 	var auth, method string
 	srv := modelsServer(t, func(w http.ResponseWriter, req *http.Request) {
 		auth, method = req.Header.Get("Authorization"), req.Method
@@ -88,6 +90,7 @@ func TestDoctorModelListedIsOK(t *testing.T) {
 }
 
 func TestDoctorModelUnlistedAliasFailsAndListsAvailable(t *testing.T) {
+	t.Parallel()
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"jev-1.15.0"},{"name":"line\nbreak"}]}`))
 	})
@@ -104,6 +107,7 @@ func TestDoctorModelUnlistedAliasFailsAndListsAvailable(t *testing.T) {
 // The provider's listing currently names aliases only and accepts versioned
 // IDs whether or not they are listed, so an unlisted pinned version is unverified.
 func TestDoctorModelUnlistedPinnedVersionWarns(t *testing.T) {
+	t.Parallel()
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"jev-preview"}]}`))
 	})
@@ -118,6 +122,7 @@ func TestDoctorModelUnlistedPinnedVersionWarns(t *testing.T) {
 }
 
 func TestDoctorModelEmptyListing(t *testing.T) {
+	t.Parallel()
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"models":[]}`)) })
 	out, code := doctorRun(t, &Runner{}, modelsConfig(t, srv.URL+"/v1/systemone", "jev-latest"), t.TempDir(), t.TempDir(), false)
 	want := "[FAIL] Model: jev-latest (floating alias); not offered by " + srv.URL + "/v1/models; available: none"
@@ -127,6 +132,7 @@ func TestDoctorModelEmptyListing(t *testing.T) {
 }
 
 func TestDoctorModelProbeStatusErrors(t *testing.T) {
+	t.Parallel()
 	const marker = "upstream-detail-text"
 	cases := []struct {
 		name   string
@@ -161,6 +167,7 @@ func TestDoctorModelProbeStatusErrors(t *testing.T) {
 }
 
 func TestDoctorModelProbeUnreadableResponseWarns(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"not json":        "upstream-detail-text",
 		"wrong type":      `{"models":"upstream-detail-text"}`,
@@ -195,6 +202,7 @@ func okResponse(req *http.Request, body io.Reader) *http.Response {
 }
 
 func TestDoctorModelProbeNetworkErrorWarns(t *testing.T) {
+	t.Parallel()
 	const base = "https://api.example.test/v1/systemone"
 	runner := &Runner{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/models" {
@@ -216,6 +224,7 @@ func TestDoctorModelProbeNetworkErrorWarns(t *testing.T) {
 }
 
 func TestDoctorModelProbeMalformedRedirectReportsStatus(t *testing.T) {
+	t.Parallel()
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", "http://[sk-modelprobe")
 		w.WriteHeader(http.StatusFound)
@@ -230,6 +239,7 @@ func TestDoctorModelProbeMalformedRedirectReportsStatus(t *testing.T) {
 }
 
 func TestDoctorModelProbeHidesNamesContainingAPIKey(t *testing.T) {
+	t.Parallel()
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"models":[{"name":"jev-latest"},{"name":"echo-sk-modelprobe"}]}`))
 	})
@@ -256,6 +266,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 func (b *countingBody) Close() error { return nil }
 
 func TestDoctorModelProbeResponseCap(t *testing.T) {
+	t.Parallel()
 	const base = "https://api.example.test/v1/systemone"
 	body := &countingBody{}
 	runner := &Runner{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -277,6 +288,7 @@ func TestDoctorModelProbeResponseCap(t *testing.T) {
 }
 
 func TestDoctorModelProbeDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
 	var followed bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		followed = true
@@ -296,6 +308,7 @@ func TestDoctorModelProbeDoesNotFollowRedirects(t *testing.T) {
 }
 
 func TestDoctorModelProbeGating(t *testing.T) {
+	t.Parallel()
 	var probed bool
 	srv := modelsServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		probed = true
@@ -334,6 +347,7 @@ func TestDoctorModelProbeGating(t *testing.T) {
 }
 
 func TestDoctorModelProbeKeepsEscapedPathPrefix(t *testing.T) {
+	t.Parallel()
 	var probed []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "" {
@@ -354,6 +368,7 @@ func TestDoctorModelProbeKeepsEscapedPathPrefix(t *testing.T) {
 // A user base_url that fails validation is dropped by the loader while its API
 // key is kept; doctor must not then send that key to the default endpoint.
 func TestDoctorModelProbeSkippedWhenUserBaseURLRejected(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	userPath := filepath.Join(dir, ".jevguard.json")
 	if err := os.WriteFile(userPath, []byte(`{"api_key":"sk-modelprobe","base_url":"http://example.invalid/v1/systemone"}`), 0600); err != nil {

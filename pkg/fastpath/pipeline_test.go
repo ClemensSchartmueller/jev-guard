@@ -43,6 +43,7 @@ func TestReadOnlyPipelinesFastPath(t *testing.T) {
 }
 
 func TestPipelineSortOptions(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	commands := []string{
 		"head -n 20 notes.txt | sort -r | uniq -c | sort -n",
@@ -57,6 +58,7 @@ func TestPipelineSortOptions(t *testing.T) {
 }
 
 func TestPipelinesDeferUnlessEveryShellSplitsTheSameStages(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, nil, []string{
 		// More than four stages, or an empty one.
@@ -80,6 +82,7 @@ func TestPipelinesDeferUnlessEveryShellSplitsTheSameStages(t *testing.T) {
 }
 
 func TestPipelineProducerMustBeBuiltInTrustedCommand(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "make lint", "cat notes.txt")
@@ -108,6 +111,7 @@ func TestPipelineProducerMustBeBuiltInTrustedCommand(t *testing.T) {
 }
 
 func TestPipelineFiltersReadOnlyStdin(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(ws, "..", "outside", "notes.txt"), filepath.Join(ws, "linked"))
 	var deferred []string
@@ -148,6 +152,9 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	}
 	linkOrSkip(t, filepath.Join(ws, ".env"), filepath.Join(ws, "settings"))
 	gitDir := filepath.Join(ws, ".git")
+	worktreeConfig := filepath.Join(gitDir, "worktrees", "feature", "config.worktree")
+	writeTestFile(t, worktreeConfig)
+	linkOrSkip(t, worktreeConfig, filepath.Join(ws, "worktree-settings"))
 	if err := os.MkdirAll(gitDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +164,7 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	filter := NewDefaultFilter()
 	for _, command := range []string{
 		"cat settings|wc -l", "cat settings | wc -l", "cat notes.txt settings|wc -l", "cat notes.txt|grep x|cat settings",
-		"cat .env|wc -l", "cat notes.txt|grep .env",
+		"cat .env|wc -l", "cat notes.txt|grep .env", "cat worktree-settings | wc -l",
 	} {
 		assertSensitiveAsk(t, filter, command, shellCall(ws, command))
 	}

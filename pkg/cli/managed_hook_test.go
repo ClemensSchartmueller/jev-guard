@@ -55,6 +55,7 @@ func TestInstallClaudeHooksWritesExecForm(t *testing.T) {
 // spelling an earlier init (or a manual workaround) wrote becomes exec form in
 // place, without a duplicate, and that a second run changes nothing.
 func TestInstallClaudeHooksUpgradesShellFormInPlace(t *testing.T) {
+	t.Parallel()
 	exe := `C:\jg\jev-guard.exe`
 	legacy := map[string]string{
 		"double-quoted Windows path": `"C:\\old\\jev-guard.exe"`,
@@ -96,6 +97,7 @@ func TestInstallClaudeHooksUpgradesShellFormInPlace(t *testing.T) {
 }
 
 func TestReadManagedHook(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		agent    string
@@ -142,6 +144,7 @@ func TestReadManagedHook(t *testing.T) {
 // TestInstallClaudeHooksUpgradesEveryDuplicate checks that every managed
 // handler for a hook is upgraded, not only the first one found.
 func TestInstallClaudeHooksUpgradesEveryDuplicate(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := `{"hooks":{"Stop":[` +
 		`{"hooks":[{"type":"command","command":"/a/jev-guard end-turn"}]},` +
@@ -167,6 +170,7 @@ func TestInstallClaudeHooksUpgradesEveryDuplicate(t *testing.T) {
 // TestInstallClaudeHooksKeepsLookalikeUserHooks checks that hooks which only
 // mention jev-guard are left alone, and jev-guard's own hook is still added.
 func TestInstallClaudeHooksKeepsLookalikeUserHooks(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[` +
 		`{"type":"command","command":"/usr/bin/wrap /opt/jev-guard"},` +
@@ -189,6 +193,7 @@ func TestInstallClaudeHooksKeepsLookalikeUserHooks(t *testing.T) {
 // TestInstallClaudeHooksRepairsNullArgs checks that an entry with "args": null,
 // which Claude Code reads as a shell command, is upgraded instead of duplicated.
 func TestInstallClaudeHooksRepairsNullArgs(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/old/jev-guard end-turn","args":null}]}]}}`
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
@@ -207,6 +212,7 @@ func TestInstallClaudeHooksRepairsNullArgs(t *testing.T) {
 // jev-guard commandWindows, which Codex would run instead of command on
 // Windows, is removed, while a user's own one is kept.
 func TestInstallCodexHooksDropsManagedCommandWindows(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	original := `{"hooks":{` +
 		`"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/old/jev-guard","commandWindows":"\"C:\\old\\jev-guard.exe\""}]}],` +

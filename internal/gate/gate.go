@@ -27,9 +27,22 @@ const (
 	maxHookInput = 8 << 20
 )
 
-// gateLoadConfig is a seam so tests can inject configuration; the user config path is
-// deliberately not overridable through the environment.
-var gateLoadConfig = config.LoadConfigForCall
+// defaultConfigLoader returns fn when set, or config.LoadConfigForCall.
+func defaultConfigLoader(fn func(*harness.NormalizedToolCall) *config.Config) func(*harness.NormalizedToolCall) *config.Config {
+	if fn != nil {
+		return fn
+	}
+	return config.LoadConfigForCall
+}
+
+// gateRunOptions carries per-invocation dependencies for runGate.
+// Production ExecuteGate passes the zero value, which loads configuration from
+// the real OS account profile and uses the process working directory.
+type gateRunOptions struct {
+	initialize func() error
+	loadConfig func(*harness.NormalizedToolCall) *config.Config
+	workDir    string
+}
 
 // hookReply is delivered only by the gate supervisor. The worker may
 // still be unwinding when the supervisor returns a deadline hold.
@@ -48,7 +61,7 @@ type hookStreams struct {
 func ExecuteGate(expectedHarness harness.HarnessType) int {
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
-	return runGate(ctx, expectedHarness, nil, hookStreams{os.Stdin, os.Stdout, os.Stderr})
+	return runGate(ctx, expectedHarness, gateRunOptions{}, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
 // Reply protocols of post-tool events. A post event that cannot finish still
@@ -59,7 +72,7 @@ const (
 	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
 )
 
-func runGate(ctx context.Context, expectedHarness harness.HarnessType, initialize func() error, streams hookStreams) (code int) {
+func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gateRunOptions, streams hookStreams) (code int) {
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
@@ -83,12 +96,12 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, initializ
 		}
 	}()
 	reply := awaitHookReply(ctx, failure, func() hookReply {
-		return evaluateHookInput(ctx, streams, initialize, &protocol, failure)
+		return evaluateHookInput(ctx, streams, opts, &protocol, failure)
 	})
 	return deliverHookReply(streams, reply)
 }
 
-func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func() error, protocol *atomic.Value, failure func(string) hookReply) hookReply {
+func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply) hookReply {
 	expected := protocol.Load().(harness.HarnessType)
 	input, err := readStandardInput(streams.input)
 	var call *harness.NormalizedToolCall
@@ -115,6 +128,9 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
+	if opts.workDir != "" && call.BoundaryCwd == "" && call.AgentCwd {
+		call.BoundaryCwd = opts.workDir
+	}
 	switch {
 	case post && call.Harness == harness.HarnessAntigravity:
 		protocol.Store(antigravityPostToolUseProtocol)
@@ -125,7 +141,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	}
 
 	if post || readFailure != "" {
-		reply := evaluateTaintHook(call, post, oversized, initialize, streams.stderr)
+		reply := evaluateTaintHook(call, post, oversized, opts, streams.stderr)
 		if readFailure != "" {
 			return failure(readFailure)
 		}
@@ -134,10 +150,15 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
-	if initialize == nil {
+	if opts.initialize == nil && opts.loadConfig == nil {
 		cfg, err = config.LoadHookConfig(call, lookups, false)
-	} else if err = initialize(); err == nil {
-		cfg = gateLoadConfig(call)
+	} else {
+		if opts.initialize != nil {
+			err = opts.initialize()
+		}
+		if err == nil {
+			cfg = defaultConfigLoader(opts.loadConfig)(call)
+		}
 	}
 	if err != nil {
 		return failure("Cannot initialize user config: " + err.Error())
@@ -146,14 +167,14 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, initialize func
 	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
 }
 
-func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, initialize func() error, stderr io.Writer) hookReply {
+func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, opts gateRunOptions, stderr io.Writer) hookReply {
 	var cfg *config.Config
 	var err error
-	if initialize == nil {
+	if opts.initialize == nil && opts.loadConfig == nil {
 		cfg, err = config.LoadHookConfig(call, nil, true)
 	} else {
 		// In-process tests supply settings independently of startup.
-		cfg = gateLoadConfig(call)
+		cfg = defaultConfigLoader(opts.loadConfig)(call)
 	}
 
 	// Publish taint before sending optional diagnostics or preparing a hold.
@@ -165,8 +186,8 @@ func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, i
 	} else {
 		markToolTaint(call, cfg, stderr)
 	}
-	if initialize != nil {
-		err = initialize()
+	if opts.initialize != nil {
+		err = opts.initialize()
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "jev-guard: cannot load user taint settings: %v\n", err)
@@ -222,7 +243,12 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 }
 
 func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer) hookReply {
-	defer boundary.BeginEvaluation()()
+	if lookups == nil {
+		lookups = new(boundary.PathLookups)
+	}
+	if lookups.Scope == nil {
+		lookups.Scope = boundary.NewScope()
+	}
 	e := &fastpath.Evaluation{Paths: lookups}
 	tampering := e.CheckAntiTampering(call)
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
@@ -436,8 +462,7 @@ func traceGateEvaluation(call *harness.NormalizedToolCall, cfg *config.Config, o
 }
 
 func traceGateEvaluationWithContext(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool) *gateTrace {
-	defer boundary.BeginEvaluation()() // joins the scope of runGate or eval when there is one
-	e := &fastpath.Evaluation{Paths: new(boundary.PathLookups)}
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
 	return traceAfterTampering(ctx, call, cfg, offline, e.CheckAntiTampering(call), e)
 }
 

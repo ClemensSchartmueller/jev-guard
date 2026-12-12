@@ -43,6 +43,7 @@ func requireMCP(t *testing.T, call *NormalizedToolCall, want MCPCall) {
 }
 
 func TestAntigravityMCPFixturesNormalize(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file string
 		want MCPCall
@@ -72,6 +73,7 @@ func TestAntigravityMCPFixturesNormalize(t *testing.T) {
 
 // A custom resource URI is not a local path, so it is not a target.
 func TestAntigravityReadResourceCustomURIIsNotALocalTarget(t *testing.T) {
+	t.Parallel()
 	call := parseFixture(t, antigravityMCPFixtures, "read_resource_pre_tool_use.json", HarnessAntigravity)
 	if got := call.Targets(); len(got) != 0 {
 		t.Fatalf("targets = %q, want none", got)
@@ -79,6 +81,7 @@ func TestAntigravityReadResourceCustomURIIsNotALocalTarget(t *testing.T) {
 }
 
 func TestClaudeMCPFixtureNormalizesVerified(t *testing.T) {
+	t.Parallel()
 	call := parseFixture(t, claudeMCPFixtures, "direct_pre_tool_use.json", HarnessUnknown)
 	requireMCP(t, call, MCPCall{
 		Client: HarnessClaudeCode, Server: "probe", Tool: "delete_record", RawToolName: "mcp__probe__delete_record",
@@ -96,6 +99,7 @@ func mcpPayload(t *testing.T, fields map[string]interface{}) []byte {
 }
 
 func TestMCPIdentityVerification(t *testing.T) {
+	t.Parallel()
 	args := map[string]interface{}{"q": "x"}
 	claude := func(tool string, server interface{}) []byte {
 		fields := map[string]interface{}{"hook_event_name": "PreToolUse", "cwd": "/w", "tool_name": tool, "tool_input": args}
@@ -155,6 +159,7 @@ func TestMCPIdentityVerification(t *testing.T) {
 }
 
 func TestBuiltInToolsHaveNoMCPBlock(t *testing.T) {
+	t.Parallel()
 	for _, raw := range [][]byte{
 		mcpPayload(t, map[string]interface{}{"cwd": "/w", "tool_name": "Bash", "tool_input": map[string]interface{}{"command": "ls"}}),
 		mcpPayload(t, map[string]interface{}{"toolCall": map[string]interface{}{"name": "view_file", "args": map[string]interface{}{"AbsolutePath": "/w/a"}}}),
@@ -173,6 +178,7 @@ func TestBuiltInToolsHaveNoMCPBlock(t *testing.T) {
 // local path-shaped strings and file URIs are targets; API identifiers are not. A
 // home-relative name is kept as written: a server may or may not expand "~".
 func TestMCPArgumentTargets(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir() // an absolute path whose first component exists
 	args := map[string]interface{}{
 		"repo":     "owner/repo",
@@ -216,6 +222,7 @@ func TestMCPArgumentTargets(t *testing.T) {
 
 // Arguments deeper or larger than the walk reads are marked unverified.
 func TestMCPArgumentWalkLimits(t *testing.T) {
+	t.Parallel()
 	deep := interface{}("leaf")
 	for i := 0; i < maxMCPArgumentDepth+2; i++ {
 		deep = map[string]interface{}{"k": deep}
@@ -241,6 +248,7 @@ func TestMCPArgumentWalkLimits(t *testing.T) {
 
 // Past the node limit the walk reads nothing more, object keys included.
 func TestMCPArgumentWalkStopsAtNodeLimit(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string]interface{}{
 		"wide object": func() interface{} {
 			wide := map[string]interface{}{}
@@ -272,6 +280,7 @@ func TestMCPArgumentWalkStopsAtNodeLimit(t *testing.T) {
 // Keys are split into words, so a path-like last word marks a path key and a word that only
 // ends in "path" or "file" does not.
 func TestMCPPathLikeKeys(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"path", "output_path", "configFile", "source-dirs", "directories", "folders", "uris", "filenames", "workingDirectory", "repo_path", "rootDir"} {
 		if !isPathLikeKey(key) {
 			t.Errorf("%q is not a path key", key)
@@ -293,6 +302,7 @@ func TestMCPPathLikeKeys(t *testing.T) {
 // one word and byte budget before it allocates. Once that budget is spent the walk builds no
 // more derived commands and marks the arguments unverified, so the call is held.
 func TestMCPDerivedCommandsStayWithinBudget(t *testing.T) {
+	t.Parallel()
 	word := strings.Repeat("w", 300)
 	longText := strings.Repeat("x", 200<<10)
 	for name, object := range map[string]map[string]interface{}{
@@ -348,6 +358,7 @@ func TestMCPDerivedCommandsStayWithinBudget(t *testing.T) {
 // Outside a command-like key a list is not converted into words, and a list longer than the
 // nodes left is not read. Neither charges the derived-command budget, so no conversion ran.
 func TestMCPArgumentListsOutsideCommandsAreNotConverted(t *testing.T) {
+	t.Parallel()
 	untouched := func(t *testing.T, scan mcpArgumentScan) {
 		t.Helper()
 		left, full := *scan.derived, *newMCPCommandBudget()
@@ -375,6 +386,7 @@ func TestMCPArgumentListsOutsideCommandsAreNotConverted(t *testing.T) {
 // Pairing commands with sibling argument lists classifies each key of an object once, so a
 // wide object costs linear work even when no pair can be joined.
 func TestMCPCommandPairingClassifiesEachKeyOnce(t *testing.T) {
+	t.Parallel()
 	wide := func(argsKeys int) map[string]interface{} {
 		object := map[string]interface{}{}
 		for i := 0; i < maxMCPArgumentNodes-argsKeys; i++ {

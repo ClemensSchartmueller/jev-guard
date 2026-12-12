@@ -30,6 +30,7 @@ func TestHookRoundFourWrites(t *testing.T) {
 	}
 }
 func TestHookRoundFourPowerShell(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{`rm .claude\settings.json`, `echo x > .claude\settings.json`, `cp x .claude\settings.json`, `mv .claude\settings.json x`, `ri .claude\settings.json`, `sc .claude\settings.json x`, `ni -Force .claude\settings.json`, `[IO.File]::WriteAllText('.claude\settings.json','{}')`, `[System.IO.File]::Delete('.claude\settings.json')`, `[IO.File]::Move('.claude\settings.json','x')`, `[IO.File]::Copy('x','.claude\settings.json')`, `mkdir -Force .claude\settings.json`, `md -Force .claude\settings.json`, `del .claude\settings.json`, `erase .claude\settings.json`, `rd .claude\settings.json`, `rmdir .claude\settings.json`, `copy x .claude\settings.json`, `cpi x .claude\settings.json`, `move .claude\settings.json x`, `mi .claude\settings.json x`, `ren .claude\settings.json x`, `rni .claude\settings.json x`, `ac .claude\settings.json x`, `Write-Output x > .claude\settings.json`, `echo x | Out-File .claude\settings.json`, `echo x | Tee-Object .claude\settings.json`} {
 		for _, tool := range []string{"PowerShell", "Bash"} {
 			t.Run(tool+command, func(t *testing.T) {
@@ -42,6 +43,7 @@ func TestHookRoundFourPowerShell(t *testing.T) {
 	}
 }
 func TestHookRoundFourNoVerdicts(t *testing.T) {
+	t.Parallel()
 	nav := ""
 	for _, d := range []string{"d1", "d2", "d3", "d4", "d5"} {
 		nav += "cd " + d + " && make && cd .. && "

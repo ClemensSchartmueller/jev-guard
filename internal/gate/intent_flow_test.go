@@ -269,6 +269,7 @@ func TestCodexAbortHoldDeniesWithJSON(t *testing.T) {
 // The transcript is an authorization input, so it stays protected with an active intent,
 // with the fast path disabled, and through spellings the first path argument hides.
 func TestTranscriptProtectedThroughGate(t *testing.T) {
+	t.Parallel()
 	transcript := "/home/u/.gemini/antigravity/brain/c1/.system_generated/logs/transcript.jsonl"
 	calls := map[string]*harness.NormalizedToolCall{
 		"write":        {ToolName: "write_to_file", TargetPath: transcript, RawArgs: map[string]any{"TargetFile": transcript}},

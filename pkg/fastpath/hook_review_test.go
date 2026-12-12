@@ -46,6 +46,7 @@ func TestHookReviewNoVerdicts(t *testing.T) {
 }
 
 func TestHookReviewWrites(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "PowerShell", Command: "Remove-Item *", Cwd: cwd})
 	assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "PowerShell", Command: `Set-Content .claude\settings.json x`, Cwd: cwd})
@@ -94,6 +95,7 @@ func TestHookReviewWrites(t *testing.T) {
 }
 
 func TestHookReviewNavigationLimit(t *testing.T) {
+	t.Parallel()
 	// Distinct binary alternatives switch to unknown cwd without blocking ordinary work.
 	command := ""
 	for i := 0; i < 6; i++ {

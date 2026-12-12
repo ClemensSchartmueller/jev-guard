@@ -375,6 +375,11 @@ func pathVariants(p string) []string {
 			if decoded, err := url.PathUnescape(rest); err == nil {
 				add(decoded)
 			}
+			addLenientPercentDecodings(rest, add)
+		}
+		if decoded, ok := harness.FileURIPath(v); ok {
+			add(decoded)
+			addLenientPercentDecodings(decoded, add)
 		}
 	}
 	for _, v := range append([]string(nil), variants...) {
@@ -409,6 +414,56 @@ func fileURIPath(p string) (string, bool) {
 		return p[len("file:"):], true
 	}
 	return "", false
+}
+
+// maxPercentDecodeRounds bounds iterative lenient percent-decoding for multi-encoded file: URIs.
+const maxPercentDecodeRounds = 4
+
+// addLenientPercentDecodings iteratively decodes valid %XX escapes (keeping invalid % literal)
+// and passes each newly decoded spelling to add.
+func addLenientPercentDecodings(value string, add func(string)) {
+	cur := value
+	for i := 0; i < maxPercentDecodeRounds; i++ {
+		next := percentDecodeLenient(cur)
+		if next == cur {
+			return
+		}
+		add(next)
+		cur = next
+	}
+}
+
+// percentDecodeLenient decodes every valid "%XX" escape and keeps any other "%" as written.
+func percentDecodeLenient(value string) string {
+	if !strings.Contains(value, "%") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]) {
+			b.WriteByte(unhexDigit(value[i+1])<<4 | unhexDigit(value[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhexDigit(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
 }
 
 // pathForms returns p in every spelling, as written and resolved against each working

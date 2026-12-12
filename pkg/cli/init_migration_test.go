@@ -33,6 +33,7 @@ func readHooks(t *testing.T, path string) []byte {
 // init upgrades the hook command but leaves the matcher, whether it selects
 // more tools than this version's matcher or fewer.
 func TestInitKeepsCustomManagedMatchers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, agent, event, matcher string
 	}{
@@ -72,6 +73,7 @@ func TestInitKeepsCustomManagedMatchers(t *testing.T) {
 // Matchers that earlier versions installed (or documented for manual setup)
 // are upgraded in place.
 func TestInitUpgradesEveryShippedMatcher(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ agent, matcher string }{
 		{"claude", "Bash|Edit|Write|View|ReadLocalFile|LS|Grep|Glob"},
 		{"claude", "Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep|WebFetch|WebSearch|View|ReadLocalFile|LS"},
@@ -103,6 +105,7 @@ func TestInitUpgradesEveryShippedMatcher(t *testing.T) {
 // only one becomes this version's matcher, so the gate does not run twice
 // for the same call.
 func TestInitMigratesMultipleManagedEntriesWithoutDuplicating(t *testing.T) {
+	t.Parallel()
 	const custom = "Bash|mcp__github__.*"
 	original := `{"hooks":{"PreToolUse":[` +
 		`{"matcher":"` + custom + `","hooks":[{"type":"command","command":"/bin/jev-guard","args":[]}]},` +
@@ -132,6 +135,7 @@ func TestInitMigratesMultipleManagedEntriesWithoutDuplicating(t *testing.T) {
 // init names a custom matcher it left unchanged, the file, and the tools the
 // matcher this version installs adds; a covering custom matcher draws no notice.
 func TestInitReportsCustomMatcherItLeavesUnchanged(t *testing.T) {
+	t.Parallel()
 	project, runInit := t.TempDir(), jevGuardInit(t)
 	path := initSettingsPath("codex", "project", project, "")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -164,6 +168,7 @@ func TestInitReportsCustomMatcherItLeavesUnchanged(t *testing.T) {
 // and leaves the file byte-identical. That covers rewriting the other
 // program's command and moving it under a new matcher.
 func TestInitRefusesMixedOwnershipCodexHandler(t *testing.T) {
+	t.Parallel()
 	const shipped = "Bash|exec_command|apply_patch|view_file|read_file|list_dir"
 	for _, tc := range []struct{ matcher, handler string }{
 		{"Bash", `{"type":"command","command":"my-check --strict","commandWindows":"jev-guard.exe --codex-hook"}`},
@@ -186,6 +191,7 @@ func TestInitRefusesMixedOwnershipCodexHandler(t *testing.T) {
 // Values init does not edit survive the rewrite unchanged, including integers
 // beyond float64 precision.
 func TestInitPreservesLargeIntegers(t *testing.T) {
+	t.Parallel()
 	original := `{"telemetry":{"budget":9007199254740993,"ratio":0.1,"nested":[12345678901234567890]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-linter","timeout":9007199254740993}]}]}}`
 	path := tempHooks(t, original)
 	if changed, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil || !changed {
@@ -204,6 +210,7 @@ func TestInitPreservesLargeIntegers(t *testing.T) {
 
 // A jev-guard timeout written as an integer in any JSON spelling is kept.
 func TestInitKeepsIntegralTimeoutSpelling(t *testing.T) {
+	t.Parallel()
 	original := `{"hooks":{"PreToolUse":[{"matcher":"` + managedMatchers["claude"]["PreToolUse"] + `","hooks":[{"type":"command","command":"/bin/jev-guard","args":[],"timeout":30.0,"onFailure":"block"}]}],"UserPromptSubmit":[{"matcher":".*","hooks":[{"type":"command","command":"/bin/jev-guard","args":["ingest"]}]}],"Stop":[{"hooks":[{"type":"command","command":"/bin/jev-guard","args":["end-turn"]}]}],"PostToolUse":[{"matcher":"^(WebFetch|WebSearch|mcp__.*)$","hooks":[{"type":"command","command":"/bin/jev-guard","args":[]}]}],"PostToolUseFailure":[{"matcher":"^(WebFetch|WebSearch|mcp__.*)$","hooks":[{"type":"command","command":"/bin/jev-guard","args":[]}]}]}}`
 	path := tempHooks(t, original)
 	if changed, err := installAgentHooks(path, "claude", "/bin/jev-guard"); err != nil || changed {
@@ -215,6 +222,7 @@ func TestInitKeepsIntegralTimeoutSpelling(t *testing.T) {
 // either value, and a rewrite would keep only one. init refuses it and leaves
 // the file byte-identical.
 func TestInitRefusesDuplicateKeys(t *testing.T) {
+	t.Parallel()
 	for _, original := range []string{
 		`{"hooks":{},"hooks":{"PreToolUse":[]}}`,
 		`{"hooks":{"PreToolUse":[{"matcher":"Bash","matcher":"Read","hooks":[]}]}}`,
@@ -264,6 +272,7 @@ func doctorWithScopes(t *testing.T, agent, project, user string) string {
 // A stale taint hook in the user scope warns even when the project scope has
 // a current one, and the remediation names the user scope.
 func TestDoctorChecksTaintHooksInEveryScope(t *testing.T) {
+	t.Parallel()
 	user := `{"hooks":{"PostToolUse":[{"matcher":"WebFetch|WebSearch|mcp__.*","hooks":[{"type":"command","command":"EXE","args":[]}]}]}}`
 	out := doctorWithScopes(t, "claude", "init", user)
 	want := "[WARN] Taint (claude): PostToolUse matcher in user scope"
@@ -278,6 +287,7 @@ func TestDoctorChecksTaintHooksInEveryScope(t *testing.T) {
 // A taint hook present in either scope counts; a missing one is to be
 // installed in the scope whose gate is registered.
 func TestDoctorTaintHooksUseUnionOfScopes(t *testing.T) {
+	t.Parallel()
 	gateOnly := `{"hooks":{"PreToolUse":[{"matcher":"` + strings.ReplaceAll(managedMatchers["claude"]["PreToolUse"], `\`, `\\`) + `","hooks":[{"type":"command","command":"EXE","args":[],"timeout":20,"onFailure":"block"}]}],"PostToolUse":[{"matcher":"^(WebFetch|WebSearch|mcp__.*)$","hooks":[{"type":"command","command":"EXE","args":[]}]}]}}`
 	failureOnly := `{"hooks":{"PostToolUseFailure":[{"matcher":"^(WebFetch|WebSearch|mcp__.*)$","hooks":[{"type":"command","command":"EXE","args":[]}]}]}}`
 	if out := doctorWithScopes(t, "claude", failureOnly, gateOnly); !strings.Contains(out, "[OK]   Taint (claude): PostToolUse and PostToolUseFailure registered") {
@@ -292,6 +302,7 @@ func TestDoctorTaintHooksUseUnionOfScopes(t *testing.T) {
 // doctor reads a hand-set matcher the way the agent's client does, and does
 // not warn when it selects everything this version's matcher selects.
 func TestDoctorReadsCustomMatchersPerClient(t *testing.T) {
+	t.Parallel()
 	claudeGate := func(matcher string) string {
 		return `{"hooks":{"PreToolUse":[{"matcher":"` + matcher + `","hooks":[{"type":"command","command":"EXE","args":[],"timeout":20,"onFailure":"block"}]}]}}`
 	}

@@ -116,6 +116,7 @@ func TestCheckAntiTampering_Limits(t *testing.T) {
 }
 
 func TestPatternTargetsJevguard(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		pattern string
 		want    bool
@@ -238,6 +239,7 @@ func TestCheckAntiTampering_ShellPatterns(t *testing.T) {
 }
 
 func TestExpandBraceSequences(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"a{g..g}b":   "agb",
 		"{f..h}":     "{f,g,h}",
@@ -355,6 +357,7 @@ func TestCheckAntiTampering_WorkIsBounded(t *testing.T) {
 		"wide bash -c":            strings.Repeat(`bash -c "eval eval x"; `, 5000),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: t.TempDir()}
 			if res := CheckAntiTampering(call); res == nil || res.Decision != harness.DecisionAsk || res.Source != SourceAntiTamperingLimit {
 				t.Errorf("anti-tampering = %+v; want ASK from %s", res, SourceAntiTamperingLimit)
@@ -567,6 +570,12 @@ func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
 	// A budget that covers the walk down the working directory and a few hundred words runs
 	// out partway: the floor, not a clean result or a denial. (Walking the tree costs about
 	// half its length times its depth; each word below it about its length.)
+	//
+	// What follows asserts on the resolution work budget alone, so the wall-clock shell-read
+	// deadline is switched off here: reading 2,048 words takes most of its 250 ms under -race,
+	// and on a loaded machine it would expire before the protected first word is checked,
+	// turning the expected DENY into the limit ASK. The cases above keep the real deadline.
+	defer SetAntiTamperingDeadlineForTesting(time.Time{})()
 	restore := boundary.SetWorkBudgetForTesting(int64(len(deep)*depth/2 + 256*len(deep) + 64<<10))
 	defer restore()
 	var b strings.Builder
@@ -668,6 +677,7 @@ func TestCheckAntiTampering_BareWords(t *testing.T) {
 // mount NTFS or exFAT (255 UTF-16 units) and macOS counts characters or UTF-16 units, so a
 // 100-character CJK name (300 bytes) can be valid there.
 func TestComponentTooLongFor(t *testing.T) {
+	t.Parallel()
 	cjk := strings.Repeat("界", 100)
 	for _, tc := range []struct {
 		goos, name string
@@ -704,5 +714,238 @@ func TestCheckAntiTampering_OSRejectedLongNameIsClean(t *testing.T) {
 		if res := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: ws}); res != nil {
 			t.Errorf("CheckAntiTampering(%q...) = %+v; want nil", command[:20], res)
 		}
+	}
+}
+
+func TestCheckAntiTampering_FileURITargets(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "secure-store")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testprofile.UseStateDir(t, stateDir)
+
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	toURIPath := func(p string) string {
+		return strings.TrimPrefix(filepath.ToSlash(p), "/")
+	}
+
+	rootURI := toURIPath(root)
+	wsFileURI := toURIPath(filepath.Join(ws, "main.go"))
+	encodedDot := "%2e"
+	doubleEncodedDot := "%252e"
+	dirBase := "jevguard"
+	cfgName := "trusted-project-configs.json"
+
+	encodedURI := "file:///" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	doubleEncodedURI := "file:///" + rootURI + "/" + doubleEncodedDot + dirBase + "/" + cfgName
+	localhostURI := "file://localhost/" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	singleSlashURI := "file:/" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	queryFragURI := "file:///" + rootURI + "/%ZZ/" + encodedDot + dirBase + "/" + cfgName + "?mode=read#top"
+
+	patchBody := func(target string) string {
+		return "*** Begin Patch\n*** Update File: " + target + "\n@@\n-a\n+b\n*** End Patch\n"
+	}
+
+	cases := []struct {
+		name string
+		call *harness.NormalizedToolCall
+		deny bool
+	}{
+		{
+			name: "Read percent-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: encodedURI,
+				RawArgs:    map[string]interface{}{"file_path": encodedURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Write double-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Write",
+				Cwd:        ws,
+				TargetPath: doubleEncodedURI,
+				RawArgs:    map[string]interface{}{"file_path": doubleEncodedURI, "content": "{}"},
+			},
+			deny: true,
+		},
+		{
+			name: "Edit localhost file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Edit",
+				Cwd:        ws,
+				TargetPath: localhostURI,
+				RawArgs:    map[string]interface{}{"file_path": localhostURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Read single-slash file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: singleSlashURI,
+				RawArgs:    map[string]interface{}{"file_path": singleSlashURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Secondary path argument with malformed percent and query",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Copy",
+				Cwd:        ws,
+				TargetPath: filepath.Join(ws, "main.go"),
+				RawArgs:    map[string]interface{}{"source": filepath.Join(ws, "main.go"), "destination": queryFragURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Patch tool with percent-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName: "apply_patch",
+				Cwd:      ws,
+				RawArgs:  map[string]interface{}{"patch": patchBody(encodedURI)},
+			},
+			deny: true,
+		},
+		{
+			name: "Read ordinary workspace file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: "file:///" + wsFileURI,
+				RawArgs:    map[string]interface{}{"file_path": "file:///" + wsFileURI},
+			},
+			deny: false,
+		},
+		{
+			name: "Fetch non-file https URL",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "WebFetch",
+				Cwd:        ws,
+				TargetPath: "https://example.com/" + encodedDot + dirBase + "/" + cfgName,
+				RawArgs:    map[string]interface{}{"url": "https://example.com/" + encodedDot + dirBase + "/" + cfgName},
+			},
+			deny: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := CheckAntiTampering(tc.call)
+			if tc.deny {
+				if !IsTamperingDenial(res) || res.Source != "fastpath_tampering" {
+					t.Fatalf("CheckAntiTampering = %+v; want DENY fastpath_tampering", res)
+				}
+			} else if res != nil {
+				t.Fatalf("CheckAntiTampering = %+v; want nil", res)
+			}
+		})
+	}
+
+	t.Run("workspace symlink via file URI", func(t *testing.T) {
+		aliasPath := filepath.Join(ws, "alias")
+		if err := os.Symlink(stateDir, aliasPath); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		absSymlinkURI := "file:///" + toURIPath(filepath.Join(aliasPath, cfgName))
+		localhostSymlinkURI := "file://localhost/" + toURIPath(filepath.Join(aliasPath, cfgName))
+		relSymlinkURI := "file:%61lias/" + cfgName
+		relDoubleEncodedURI := "file:%2561lias/" + cfgName
+
+		symlinkCalls := []struct {
+			name string
+			call *harness.NormalizedToolCall
+		}{
+			{
+				name: "Read absolute file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Read",
+					Cwd:        ws,
+					TargetPath: absSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": absSymlinkURI},
+				},
+			},
+			{
+				name: "Write localhost file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Write",
+					Cwd:        ws,
+					TargetPath: localhostSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": localhostSymlinkURI, "content": "{}"},
+				},
+			},
+			{
+				name: "Edit relative percent-encoded file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Edit",
+					Cwd:        ws,
+					TargetPath: relSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": relSymlinkURI},
+				},
+			},
+			{
+				name: "Secondary arg relative double-encoded file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Copy",
+					Cwd:        ws,
+					TargetPath: filepath.Join(ws, "main.go"),
+					RawArgs:    map[string]interface{}{"source": relDoubleEncodedURI},
+				},
+			},
+			{
+				name: "Patch tool relative file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName: "apply_patch",
+					Cwd:      ws,
+					RawArgs:  map[string]interface{}{"patch": patchBody(relSymlinkURI)},
+				},
+			},
+		}
+		for _, tc := range symlinkCalls {
+			t.Run(tc.name, func(t *testing.T) {
+				res := CheckAntiTampering(tc.call)
+				if !IsTamperingDenial(res) || res.Source != "fastpath_tampering" {
+					t.Fatalf("CheckAntiTampering = %+v; want DENY fastpath_tampering", res)
+				}
+			})
+		}
+	})
+}
+
+// A file: URI whose escaped leaf is over the file system's name limit, while its decoded leaf
+// is not, names the decoded file: the OS rejecting the escaped spelling is not a reason to
+// deny. The escaped spelling given as a plain path still fails closed, as it has no other
+// spelling that resolves.
+func TestCheckAntiTampering_FileURIEscapedLeafOverNameLimit(t *testing.T) {
+	testprofile.UseStateDir(t, filepath.Join(t.TempDir(), "secure-store"))
+	ws := t.TempDir()
+	escaped := strings.Repeat("%61", 100) // 300 bytes escaped, 100 decoded
+	if err := os.WriteFile(filepath.Join(ws, escaped), nil, 0o600); err == nil {
+		t.Skip("this file system accepts 300-byte names")
+	} else if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Skipf("creating a 300-byte name failed for another reason: %v", err)
+	}
+	uri := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(ws, escaped)), "/")
+	read := func(target string) *harness.NormalizedToolCall {
+		return &harness.NormalizedToolCall{
+			ToolName:   "Read",
+			Cwd:        ws,
+			TargetPath: target,
+			RawArgs:    map[string]interface{}{"file_path": target},
+		}
+	}
+	if res := CheckAntiTampering(read(uri)); res != nil {
+		t.Errorf("CheckAntiTampering(file URI with long escaped leaf) = %+v; want nil", res)
+	}
+	if res := CheckAntiTampering(read(filepath.Join(ws, escaped))); !IsTamperingDenial(res) {
+		t.Errorf("CheckAntiTampering(plain path over the name limit) = %+v; want DENY", res)
 	}
 }

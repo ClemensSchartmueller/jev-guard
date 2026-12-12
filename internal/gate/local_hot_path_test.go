@@ -19,15 +19,17 @@ import (
 )
 
 func TestHookKeepsToolInputAcrossRepeatedFields(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
-	original := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = original })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 
 	payload := fmt.Sprintf(`{"tool_name":"Read","tool_input":{"file_path":"notes.txt"},"TOOL_INPUT":{},"cwd":%q}`, dir)
 	var stdout, stderr bytes.Buffer
-	code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+	code := runGate(context.Background(), harness.HarnessUnknown, opts,
 		hookStreams{strings.NewReader(payload), &stdout, &stderr})
 	var reply harness.ClaudeHookOutput
 	if err := json.Unmarshal(stdout.Bytes(), &reply); code != 0 || err != nil || reply.HookSpecificOutput.PermissionDecision != "allow" {
@@ -36,16 +38,18 @@ func TestHookKeepsToolInputAcrossRepeatedFields(t *testing.T) {
 }
 
 func TestHookRechecksMissingPathOnNextInvocation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
-	original := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = original })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 
 	payload := fmt.Sprintf(`{"tool_name":"Read","tool_input":{"file_path":"draft/notes.txt"},"cwd":%q}`, dir)
 	run := func() (int, string, string) {
 		var stdout, stderr bytes.Buffer
-		code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+		code := runGate(context.Background(), harness.HarnessUnknown, opts,
 			hookStreams{strings.NewReader(payload), &stdout, &stderr})
 		return code, stdout.String(), stderr.String()
 	}
@@ -88,7 +92,7 @@ func TestHookPostToolUseRecordsTaintAfterConfigStartupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := runGate(context.Background(), harness.HarnessUnknown, nil,
+			code := runGate(context.Background(), harness.HarnessUnknown, gateRunOptions{},
 				hookStreams{strings.NewReader(payload), &stdout, &stderr})
 			if code != 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), "cannot load user taint settings") != tc.wantFailure {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
@@ -123,10 +127,11 @@ func BenchmarkOfflineGateBraceGroups(b *testing.B) {
 }
 
 func BenchmarkGateLocalPaths(b *testing.B) {
-	original := gateLoadConfig
-	b.Cleanup(func() { gateLoadConfig = original })
 	cfg := config.DefaultConfig()
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 	dir := b.TempDir()
 	cases := map[string]string{
 		"TrustedCommand": fmt.Sprintf(`{"tool_name":"Bash","tool_input":{"command":"ls -la missing.txt"},"cwd":%q}`, dir),
@@ -139,7 +144,7 @@ func BenchmarkGateLocalPaths(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+				code := runGate(context.Background(), harness.HarnessUnknown, opts,
 					hookStreams{bytes.NewReader(data), io.Discard, io.Discard})
 				if code != 0 {
 					b.Fatalf("gate returned %d for %s", code, name)
@@ -161,16 +166,17 @@ func BenchmarkGateSessionMarkerLookup(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	original := gateLoadConfig
-	b.Cleanup(func() { gateLoadConfig = original })
 	cfg := config.DefaultConfig()
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 	payload := []byte(fmt.Sprintf(`{"tool_name":"Read","tool_input":{"file_path":"notes.txt"},"session_id":"active","cwd":%q}`, b.TempDir()))
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+		code := runGate(context.Background(), harness.HarnessUnknown, opts,
 			hookStreams{bytes.NewReader(payload), io.Discard, io.Discard})
 		if code != 0 {
 			b.Fatalf("gate returned %d for the active session", code)

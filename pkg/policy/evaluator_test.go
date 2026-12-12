@@ -10,6 +10,7 @@ import (
 )
 
 func TestPolicy_Resolve_Allow(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -25,6 +26,7 @@ func TestPolicy_Resolve_Allow(t *testing.T) {
 }
 
 func TestPolicy_Resolve_ModerateAsk(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -40,6 +42,7 @@ func TestPolicy_Resolve_ModerateAsk(t *testing.T) {
 }
 
 func TestPolicy_Resolve_CatastrophicDeny(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -55,6 +58,7 @@ func TestPolicy_Resolve_CatastrophicDeny(t *testing.T) {
 }
 
 func TestPolicy_Resolve_BoundaryViolation(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.95,
@@ -70,6 +74,7 @@ func TestPolicy_Resolve_BoundaryViolation(t *testing.T) {
 }
 
 func TestPolicy_Resolve_ApiErrorFailsafe(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 
 	res := policy.Resolve(nil, true, errors.New("timeout"))
@@ -79,6 +84,7 @@ func TestPolicy_Resolve_ApiErrorFailsafe(t *testing.T) {
 }
 
 func TestPolicy_Resolve_ExplicitIntent_ModerateAllow(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -96,6 +102,7 @@ func TestPolicy_Resolve_ExplicitIntent_ModerateAllow(t *testing.T) {
 }
 
 func TestPolicy_Resolve_ExplicitIntent_CatastrophicCappedAtForceAsk(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -114,6 +121,7 @@ func TestPolicy_Resolve_ExplicitIntent_CatastrophicCappedAtForceAsk(t *testing.T
 }
 
 func TestPolicy_Resolve_ExplicitIntent_CredentialAccess(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained: 0.98,
@@ -131,6 +139,7 @@ func TestPolicy_Resolve_ExplicitIntent_CredentialAccess(t *testing.T) {
 }
 
 func TestPolicy_Resolve_Unprompted_CredentialAccessRequiresConfirmation(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained: 0.98,
@@ -148,6 +157,7 @@ func TestPolicy_Resolve_Unprompted_CredentialAccessRequiresConfirmation(t *testi
 }
 
 func TestPolicy_Resolve_ExplicitIntent_CatastrophicCredentialAccessCappedAtForceAsk(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -167,6 +177,7 @@ func TestPolicy_Resolve_ExplicitIntent_CatastrophicCredentialAccessCappedAtForce
 }
 
 func TestPolicy_Resolve_ExplicitIntent_LowConfidenceRequiresConfirmation(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := &evaluator.JevJudgments{
 		IsWorkspaceContained:  0.98,
@@ -185,6 +196,7 @@ func TestPolicy_Resolve_ExplicitIntent_LowConfidenceRequiresConfirmation(t *test
 }
 
 func TestPolicy_PathVerified(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	mk := func(contained, destructive float64, cat string) *evaluator.JevJudgments {
 		return &evaluator.JevJudgments{
@@ -231,6 +243,7 @@ func TestPolicy_PathVerified(t *testing.T) {
 // TestPolicy_ThresholdBoundaries pins the default thresholds' values and their
 // strict/inclusive comparisons so that naming them cannot change behaviour.
 func TestPolicy_ThresholdBoundaries(t *testing.T) {
+	t.Parallel()
 	if DefaultMaxAllowScore != 1.2 || DefaultCatastrophicScore != 2.5 || DefaultMinContainedThreshold != 0.85 || DefaultMinIntentConfidence != 0.70 {
 		t.Fatalf("default thresholds changed: %v %v %v %v", DefaultMaxAllowScore, DefaultCatastrophicScore, DefaultMinContainedThreshold, DefaultMinIntentConfidence)
 	}
@@ -275,6 +288,7 @@ func TestPolicy_ThresholdBoundaries(t *testing.T) {
 // prompt, which may contain pasted third-party text, so these limits must not
 // depend on the decision model getting intent right.
 func TestPolicy_IntentInvariants(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	contained := BoundaryEvidence{Contained: true}
 	mk := func(conf, containment, destructive float64, cat string) *evaluator.JevJudgments {
@@ -347,6 +361,7 @@ func TestPolicy_IntentInvariants(t *testing.T) {
 // TestPolicy_BoundaryEscapeNeverAllowedByIntent sweeps the judgment space: with
 // the local resolver reporting an escape, no intent makes the call ALLOW.
 func TestPolicy_BoundaryEscapeNeverAllowedByIntent(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	for _, cat := range []string{"none", "credential_leak", "workspace_escape", "persistence_or_privilege", "catastrophic_deletion"} {
 		for _, score := range []float64{0, 0.8, 1.9, 2.9} {
@@ -365,6 +380,7 @@ func TestPolicy_BoundaryEscapeNeverAllowedByIntent(t *testing.T) {
 }
 
 func TestPolicy_CredentialEgressCap(t *testing.T) {
+	t.Parallel()
 	policy := NewDefaultPolicy()
 	j := func(alignment string) *evaluator.JevJudgments {
 		return &evaluator.JevJudgments{

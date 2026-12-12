@@ -11,6 +11,7 @@ import (
 // A path rooted without a drive resolves on the working directory's drive, whichever drive
 // the checking process runs on.
 func TestIsPathContained_DriveRootedPathUsesWorkingDirectoryDrive(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -38,6 +39,7 @@ func TestIsPathContained_DriveRootedPathUsesWorkingDirectoryDrive(t *testing.T) 
 }
 
 func TestIsPathContained_NamespaceWithDotComponentIsUnverifiable(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	resolver, err := NewResolver([]string{ws}, ws)
 	if err != nil {

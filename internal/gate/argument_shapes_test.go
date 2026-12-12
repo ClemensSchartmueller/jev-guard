@@ -66,6 +66,7 @@ func TestPatchFileTargetsAreChecked(t *testing.T) {
 }
 
 func TestShellPatchFileTargetsAreChecked(t *testing.T) {
+	t.Parallel()
 	ws, _, outside := literalTargetTree(t)
 	body := func(target string) string {
 		return "*** Begin Patch\n*** Add File: " + target + "\n+example\n*** End Patch"
@@ -153,6 +154,7 @@ func TestShellPatchLiteralBodyDependsOnShell(t *testing.T) {
 }
 
 func TestShellPatchCommandPosition(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	for _, tc := range []struct {
 		name, command string
@@ -191,6 +193,7 @@ func TestShellPatchCommandPosition(t *testing.T) {
 }
 
 func TestPatchScanLimitRequiresApproval(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	command := "#" + strings.Repeat("x", shell.MaxCommandBytes) + "\napply_patch"
 	call, trace := gateDecisionForPayload(t, map[string]interface{}{
@@ -203,6 +206,7 @@ func TestPatchScanLimitRequiresApproval(t *testing.T) {
 }
 
 func TestPatchScanCoversCommandsWithoutMarkers(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	call, trace := gateDecisionForPayload(t, map[string]interface{}{
 		"tool_name": "Bash", "tool_input": map[string]interface{}{
@@ -216,6 +220,7 @@ func TestPatchScanCoversCommandsWithoutMarkers(t *testing.T) {
 }
 
 func TestNetworkTargetRequiresOneURL(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	link := "https://example.test/notes%20archive"
 	mixed := link + " /workspace/notes.txt"
@@ -251,6 +256,7 @@ func TestNetworkTargetRequiresOneURL(t *testing.T) {
 // P-G: a tool with several path arguments has every one of them checked, not only the one
 // chosen as its target.
 func TestEveryPathArgumentIsChecked(t *testing.T) {
+	t.Parallel()
 	ws, _, plain := literalTargetTree(t)
 	call := func(args map[string]interface{}) map[string]interface{} {
 		return map[string]interface{}{"session_id": "pg", "tool_name": "move_file", "tool_input": args, "cwd": ws}
@@ -271,6 +277,7 @@ func TestEveryPathArgumentIsChecked(t *testing.T) {
 
 // P-G: a command given as an argument list is read as the command it runs.
 func TestArgumentListCommandIsRead(t *testing.T) {
+	t.Parallel()
 	ws, _, _ := literalTargetTree(t)
 	call := func(argv ...interface{}) map[string]interface{} {
 		return map[string]interface{}{"session_id": "pg", "tool_name": "Bash", "tool_input": map[string]interface{}{"command": argv}, "cwd": ws}
