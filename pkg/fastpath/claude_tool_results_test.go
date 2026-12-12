@@ -163,14 +163,13 @@ func TestClaudeSessionToolResult_RejectsMoreCases(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid session spelling", func(t *testing.T) {
-		sid := strings.Repeat("a", 129)
+	for _, sid := range []string{strings.Repeat("a", 129), "-session"} {
 		saved := filepath.Join(home, ".claude", "projects", "C--dev-proj", sid, "tool-results", "out.txt")
 		writeTestFile(t, saved)
 		if isClaudeSessionToolResult(toolResultCall(ws, "Read", saved, sid)) {
 			t.Errorf("invalid session %q qualified for the saved result exemption", sid)
 		}
-	})
+	}
 
 	t.Run("directory in tool-results", func(t *testing.T) {
 		dir := filepath.Join(toolResultsDir, "dir")
