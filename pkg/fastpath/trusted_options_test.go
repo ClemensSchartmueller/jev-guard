@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"path/filepath"
 	"testing"
 
 	"jev-guard/pkg/config"
@@ -89,6 +90,16 @@ func TestBuiltInTrustedCommandPoliciesMatchDefaults(t *testing.T) {
 }
 
 func TestLongerUserTrustedCommandPrefix(t *testing.T) {
+	t.Run("equals sign in path", func(t *testing.T) {
+		ws, outside := inspectionWorkspace(t)
+		linkOrSkip(t, outside, filepath.Join(ws, "alias=src"))
+		cfg := config.DefaultConfig()
+		cfg.TrustedCommands = append(cfg.TrustedCommands, "inspect")
+		filter := NewFilter(nil, cfg)
+		const command = "inspect --file=alias=src/notes.txt"
+		assertDeferred(t, filter, command, shellCall(ws, command))
+	})
+
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "git status --verbose")
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, cfg)
