@@ -53,6 +53,12 @@ var (
 	fenceCreateFile = func(path string) (*os.File, error) {
 		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
 	}
+
+	// fenceBeforePublishHook runs in ensureInvalidationFence after writing the
+	// inactive marker to a temporary file and before linking it into place.
+	// Tests use it to arm .invalidated.fence concurrently during first-store
+	// initialization.
+	fenceBeforePublishHook func()
 )
 
 // Bounds on the waits in Invalidate, which runs on the gate's path after an
@@ -221,8 +227,11 @@ func writeInvalidationStamp(at time.Time) error {
 }
 
 // ensureInvalidationFence pre-allocates .invalidated.fence with the fixed-size
-// inactive marker if it does not yet exist. Existing regular files are left
-// untouched (preserving an armed fence); symlinks and non-regular files fail.
+// inactive marker if it does not yet exist. It writes the inactive marker to a
+// temporary file first and publishes it with os.Link (which fails with
+// os.ErrExist if the target already exists) so first-store initialization can
+// never expose a zero-byte file or overwrite a concurrently armed fence.
+// Existing regular files are left untouched; symlinks and non-regular files fail.
 func ensureInvalidationFence(dir string) error {
 	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
 	info, err := os.Lstat(fence)
@@ -235,21 +244,30 @@ func ensureInvalidationFence(dir string) error {
 	if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to inspect judgment cache invalidation fence: %w", err)
 	}
-	f, err := fenceCreateFile(fence)
+	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", fence, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
+	f, err := fenceCreateFile(tempPath)
 	if err != nil {
-		if os.IsExist(err) {
-			info, statErr := os.Lstat(fence)
-			if statErr == nil && info.Mode().IsRegular() {
-				return nil
-			}
-		}
 		return fmt.Errorf("failed to pre-allocate judgment cache invalidation fence: %w", err)
 	}
 	_, writeErr := f.WriteString(invalidationFenceClear)
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
-		_ = os.Remove(fence)
+		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to initialize judgment cache invalidation fence: %w", err)
+	}
+	if fenceBeforePublishHook != nil {
+		fenceBeforePublishHook()
+	}
+	linkErr := os.Link(tempPath, fence)
+	_ = os.Remove(tempPath)
+	if linkErr != nil {
+		if os.IsExist(linkErr) {
+			info, statErr := os.Lstat(fence)
+			if statErr == nil && info.Mode().IsRegular() {
+				return nil
+			}
+		}
+		return fmt.Errorf("failed to publish judgment cache invalidation fence: %w", linkErr)
 	}
 	return nil
 }

@@ -261,6 +261,7 @@ func isSweepControlFile(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(name, session.JudgmentInvalidationStampName+".tmp.") ||
+		strings.HasPrefix(name, session.JudgmentInvalidationFenceName+".tmp.") ||
 		strings.HasPrefix(name, sweepStateName+".tmp.")
 }
 

@@ -434,3 +434,108 @@ func TestInvalidateFencesWhenLocksHeldAndNoFreeInodes(t *testing.T) {
 		t.Fatal("fresh entry in new generation should hit after recovery")
 	}
 }
+
+// Regression: when Store is initializing .invalidated.fence for the first time
+// and pauses before publishing it, a concurrent Invalidate that cannot advance
+// .invalidated (both .invalidated.lock and .sweep held) arms .invalidated.fence.
+// Resuming Store must not overwrite the armed fence with the inactive marker or
+// publish a judgment under the unchanged generation.
+func TestStoreFenceInitDoesNotClearConcurrentArming(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	origLockWait := invalidationLockWait
+	origClearWait := invalidationClearWait
+	invalidationLockWait = 25 * time.Millisecond
+	invalidationClearWait = 25 * time.Millisecond
+	t.Cleanup(func() {
+		invalidationLockWait = origLockWait
+		invalidationClearWait = origClearWait
+	})
+
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
+	requestedBefore := time.Now().Add(-time.Second)
+
+	// Hold both .invalidated.lock and .sweep before the first Store so
+	// Invalidate cannot advance .invalidated and cleanup is blocked.
+	if _, err := ensureJudgmentCacheDir(); err != nil {
+		t.Fatal(err)
+	}
+	releaseInvLock := holdInvalidationLock(t)
+	releaseSweepLock := holdSweepLock(t)
+
+	// Confirm .invalidated.fence does not yet exist before the first Store.
+	fencePath := filepath.Join(CacheDir(), session.JudgmentInvalidationFenceName)
+	if _, err := os.Lstat(fencePath); !os.IsNotExist(err) {
+		t.Fatalf("expected fence to not exist yet, lstat err=%v", err)
+	}
+
+	hookRan := false
+	var invErr error
+	origHook := fenceBeforePublishHook
+	fenceBeforePublishHook = func() {
+		if hookRan {
+			return
+		}
+		hookRan = true
+		invErr = Invalidate()
+	}
+	t.Cleanup(func() { fenceBeforePublishHook = origHook })
+
+	key := testKey("first-store-racing-with-invalidate")
+	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatalf("Store returned unexpected error: %v", err)
+	}
+	if !hookRan {
+		t.Fatal("expected fenceBeforePublishHook to run during first Store")
+	}
+	if invErr == nil || !errors.Is(invErr, session.ErrJudgmentCacheBusy) {
+		t.Fatalf("Invalidate error = %v, want ErrJudgmentCacheBusy", invErr)
+	}
+
+	// Store must not have overwritten the armed fence, and must not have
+	// published the judgment under the unchanged generation.
+	if !hasInvalidationFence(CacheDir()) {
+		t.Fatal("first-store fence initialization cleared the concurrently armed fence")
+	}
+	if _, ok := CurrentGeneration(); ok {
+		t.Fatal("expected CurrentGeneration to report ok=false while fenced")
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); ok {
+		t.Fatal("judgment from unchanged generation must not be served after concurrent arming")
+	}
+	if p, ok := entryPath(key); ok {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("Store should have skipped publishing %s while fenced, lstat err=%v", p, err)
+		}
+	}
+
+	// Release locks and recover via Clear; old generation stays rejected and
+	// fresh entries in the new generation succeed.
+	releaseInvLock()
+	releaseSweepLock()
+	if _, err := Clear(); err != nil {
+		t.Fatalf("Clear after recovery: %v", err)
+	}
+	if hasInvalidationFence(CacheDir()) {
+		t.Fatal("expected fence to be reset after Clear")
+	}
+	genAfter, ok := CurrentGeneration()
+	if !ok || genAfter != genBefore+1 {
+		t.Fatalf("generation after recovery = %d ok=%t, want %d", genAfter, ok, genBefore+1)
+	}
+	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); ok {
+		t.Fatal("old generation must remain rejected after recovery")
+	}
+	freshKey := testKey("fresh-after-first-store-race-recovery")
+	if err := Store(freshKey, sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(freshKey, false, false, time.Hour); !ok {
+		t.Fatal("fresh entry in new generation should hit after recovery")
+	}
+}
