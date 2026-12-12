@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 )
 
 // The log is bounded by size with one older generation: an append that finds
@@ -38,8 +39,29 @@ var errLockBusy = errors.New("rotation lock is held by another process")
 // the rotation lock. It refuses to rotate when anything but a regular file
 // with one link sits at the rotated path, so a planted link is never followed
 // or replaced.
-func rotate(path string, maxBytes int64) error {
-	unlock, err := lockRotation(LockPath(path))
+func rotate(path string, maxBytes int64, original os.FileInfo) (*os.File, error) {
+	dir, err := pinRotationDir(path)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.close()
+	if err := dir.rotate(path, maxBytes, original); err != nil {
+		return nil, err
+	}
+	for attempt := 1; ; attempt++ {
+		fresh, _, err := dir.open(path, true)
+		if errors.Is(err, errRemoved) && attempt < openRetries {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("open the fresh log: %w", err)
+		}
+		return fresh, nil
+	}
+}
+
+func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo) error {
+	unlock, err := dir.lockRotation(LockPath(path))
 	if err != nil {
 		return err
 	}
@@ -47,7 +69,7 @@ func rotate(path string, maxBytes int64) error {
 
 	// Check again by path: the log this process opened may already have been
 	// rotated by another process, and a fresh log must not be rotated again.
-	f, info, err := open(path, false)
+	f, info, err := dir.open(path, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -55,15 +77,15 @@ func rotate(path string, maxBytes int64) error {
 		return err
 	}
 	f.Close()
-	if info.Size() < maxBytes {
+	if !os.SameFile(original, info) || info.Size() < maxBytes {
 		return nil
 	}
 
 	rotated := RotatedPath(path)
-	if err := checkRotated(rotated); err != nil {
+	if err := dir.checkRotated(rotated); err != nil {
 		return err
 	}
-	if err := renameLog(path, rotated); err != nil {
+	if err := dir.renameLog(path, rotated); err != nil {
 		return fmt.Errorf("rename to %s: %w", rotated, err)
 	}
 	return nil
@@ -71,8 +93,8 @@ func rotate(path string, maxBytes int64) error {
 
 // checkRotated validates an existing file at the rotated path the way the log
 // itself is validated. A missing file is fine.
-func checkRotated(rotated string) error {
-	f, _, err := open(rotated, false)
+func (dir rotationDir) checkRotated(rotated string) error {
+	f, _, err := dir.open(rotated, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -85,8 +107,8 @@ func checkRotated(rotated string) error {
 // lockRotation takes the rotation lock at lockPath without waiting. The lock
 // file is created and validated like the log. It is left in place afterwards:
 // removing it would let two processes lock different files.
-func lockRotation(lockPath string) (unlock func(), err error) {
-	f, err := openLockFile(lockPath, true)
+func (dir rotationDir) lockRotation(lockPath string) (unlock func(), err error) {
+	f, err := dir.openLockFile(lockPath, true)
 	if err != nil {
 		return nil, fmt.Errorf("open rotation lock: %w", err)
 	}

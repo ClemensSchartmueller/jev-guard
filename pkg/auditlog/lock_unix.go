@@ -12,8 +12,8 @@ import (
 // creating it when create is set.
 const rotationSupported = true
 
-func openLockFile(path string, create bool) (*os.File, error) {
-	f, _, err := open(path, create)
+func (dir rotationDir) openLockFile(path string, create bool) (*os.File, error) {
+	f, _, err := dir.open(path, create)
 	return f, err
 }
 

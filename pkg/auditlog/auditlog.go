@@ -95,18 +95,15 @@ func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err err
 	if maxBytes > 0 && info.Size() >= maxBytes {
 		// f stays open until the fresh log is open, so the entry always has a
 		// file to go to. If rotation renamed it, a write to f lands in .1.
-		switch err := rotate(path, maxBytes); {
+		fresh, err := rotate(path, maxBytes, info)
+		switch {
 		case errors.Is(err, errLockBusy):
 			// Another process is rotating; it re-checks the size itself.
 		case err != nil:
 			rotateErr = &RotateError{Path: path, Err: err}
 		default:
-			if fresh, _, err := openAppend(path); err == nil {
-				f.Close()
-				f = fresh
-			} else {
-				rotateErr = &RotateError{Path: path, Err: fmt.Errorf("open the fresh log: %w", err)}
-			}
+			f.Close()
+			f = fresh
 		}
 	}
 	if beforeWrite != nil {
@@ -157,6 +154,10 @@ func open(path string, create bool) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return validateOpened(path, f)
+}
+
+func validateOpened(path string, f *os.File) (*os.File, os.FileInfo, error) {
 	info, err := f.Stat()
 	if err == nil {
 		err = requireRegular(path, info.Mode())

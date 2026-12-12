@@ -185,17 +185,15 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	} else {
 		reportLooseMode(report, "Audit log", cfg.AuditLogPath, state, "the next audit write")
 		dir := filepath.Dir(cfg.AuditLogPath)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			// Logging creates the directory (MkdirAll), so only the nearest existing ancestor must be writable.
-			ancestor := nearestExistingDir(dir)
-			if err := auditlog.CheckDir(ancestor); err != nil {
-				report(doctorFail, "Audit log: directory for %s does not exist and %s is not writable: %v", cfg.AuditLogPath, ancestor, err)
-			} else {
-				report(doctorOK, "Audit log: directory for %s will be created on first write", cfg.AuditLogPath)
-			}
-		} else if err := auditlog.CheckDir(dir); err != nil {
+		ancestor := nearestExistingDir(dir)
+		switch err := auditlog.CheckDir(ancestor); {
+		case errors.Is(err, auditlog.ErrCreateUnverified):
+			report(doctorWarn, "Audit log: creation permission unverified in %s for %s", ancestor, cfg.AuditLogPath)
+		case err != nil:
 			report(doctorFail, "Audit log: directory for %s not writable: %v", cfg.AuditLogPath, err)
-		} else {
+		case ancestor != dir:
+			report(doctorOK, "Audit log: directory for %s will be created on first write", cfg.AuditLogPath)
+		default:
 			report(doctorOK, "Audit log: directory for %s is writable", cfg.AuditLogPath)
 		}
 	}
@@ -501,15 +499,18 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 		report(doctorWarn, "Audit log size: %s; the %s limit (%s) does not apply: rotation is not supported on this platform, so the log grows without bound", size, formatBytes(cfg.AuditLogMaxBytes), source)
 		return
 	}
+	usable := true
 	// Only a positive limit rotates, so only then does Append touch these.
 	if cfg.AuditLogMaxBytes > 0 {
 		if state, err := auditlog.Inspect(rotated); err != nil {
+			usable = false
 			report(doctorFail, "Audit log: rotated file %s is unusable, so the log is never rotated: %v", rotated, err)
 		} else {
 			reportLooseMode(report, "Audit log", rotated, state, "the next rotation")
 		}
 		lock := auditlog.LockPath(path)
 		if state, err := auditlog.Inspect(lock); err != nil {
+			usable = false
 			report(doctorFail, "Audit log: rotation lock %s is unusable, so the log is never rotated: %v", lock, err)
 		} else {
 			reportLooseMode(report, "Audit log", lock, state, "the next rotation")
@@ -518,6 +519,14 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 	line := fmt.Sprintf("Audit log size: %s of a %s limit (%s)", size, formatBytes(cfg.AuditLogMaxBytes), source)
 	if info, err := os.Lstat(rotated); err == nil && info.Mode().IsRegular() {
 		line += fmt.Sprintf(", plus %s in %s", formatBytes(info.Size()), rotated)
+	}
+	if !usable {
+		report(doctorWarn, "%s; rotation unavailable", line)
+		return
+	}
+	if runtime.GOOS == "windows" {
+		report(doctorWarn, "%s; rotation target %s; write access to rotation lock %s unverified (Windows ACLs)", line, rotated, auditlog.LockPath(path))
+		return
 	}
 	report(doctorOK, "%s; at the limit the log moves to %s, replacing the older entries there", line, rotated)
 }
@@ -542,7 +551,7 @@ func formatBytes(n int64) string {
 func nearestExistingDir(dir string) string {
 	curr := filepath.Clean(dir)
 	for {
-		if _, err := os.Stat(curr); err == nil {
+		if _, err := os.Stat(curr); !os.IsNotExist(err) {
 			return curr
 		}
 		parent := filepath.Dir(curr)

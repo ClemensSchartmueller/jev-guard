@@ -41,4 +41,4 @@ func inspectFile(path string, info os.FileInfo) error {
 // dirWritable cannot tell without creating a file: a directory's read-only
 // attribute does not stop files being created in it, and access control
 // lists are not evaluated.
-func dirWritable(string) error { return nil }
+func dirWritable(string) error { return ErrCreateUnverified }
