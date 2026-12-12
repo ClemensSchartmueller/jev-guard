@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
@@ -218,6 +219,8 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall, e *Evaluat
 	// A group is broad when any of its values is; groups apply together, so the call is broad
 	// only when every group is. Unverifiable filters (non-string, overlong, or too many brace
 	// alternatives to boundary-check) cannot be overruled by another narrow group.
+	// Only relative static prefixes need a base. Share its lookup across filters and alternatives.
+	bases := sync.OnceValues(func() ([]string, error) { return searchFilterBaseDirs(call, e.pathLookups()) })
 	groupBroad := map[string]bool{}
 	unverifiable := false
 	for _, filter := range filters {
@@ -226,7 +229,7 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall, e *Evaluat
 			groupBroad[filter.group] = true
 			continue
 		}
-		reason, expandedOK, err := f.checkFilterBoundary(call, filter, e)
+		reason, expandedOK, err := f.checkFilterBoundary(call, filter, e, bases)
 		if reason != "" || err != nil {
 			return reason, false, err
 		}
@@ -252,7 +255,7 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall, e *Evaluat
 // absolute, starts with "~", has a ".." segment, or begins with a static relative path prefix.
 // expandedOK is false when brace expansion exceeds maxPatternExpansions and the filter cannot
 // be fully verified.
-func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter, e *Evaluation) (reason string, expandedOK bool, err error) {
+func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter, e *Evaluation, bases func() ([]string, error)) (reason string, expandedOK bool, err error) {
 	expansions, ok := expandBraces(filter.value, maxPatternExpansions)
 	candidates := []string{filter.value}
 	if ok {
@@ -263,7 +266,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 		}
 	}
 	for _, value := range candidates {
-		reason, err := f.checkSingleFilterBoundary(call, filter.key, value, e)
+		reason, err := f.checkSingleFilterBoundary(call, filter.key, value, e, bases)
 		if reason != "" || err != nil {
 			return reason, ok, err
 		}
@@ -271,7 +274,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 	return "", ok, nil
 }
 
-func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string, e *Evaluation) (string, error) {
+func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string, e *Evaluation, bases func() ([]string, error)) (string, error) {
 	outside := fmt.Sprintf("Search filter %s escapes workspace boundaries: %s", key, value)
 	if strings.HasPrefix(value, "~") {
 		return outside, nil
@@ -299,9 +302,12 @@ func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key
 	}
 	baseDirs := []string{call.Cwd}
 	if !isAbs {
-		var ok bool
-		baseDirs, ok = searchFilterBaseDirs(call)
-		if !ok {
+		var err error
+		baseDirs, err = bases()
+		if err != nil {
+			return "", err
+		}
+		if len(baseDirs) == 0 {
 			return outside, nil
 		}
 	}
@@ -321,16 +327,16 @@ func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key
 // searchFilterBaseDirs returns the local directories relative search filters resolve from:
 // each local spelling of call.TargetPath resolved against call.Cwd (or its parent directory
 // when the target is an existing regular file), falling back to call.Cwd when no target is set.
-func searchFilterBaseDirs(call *harness.NormalizedToolCall) ([]string, bool) {
+func searchFilterBaseDirs(call *harness.NormalizedToolCall, paths *boundary.PathLookups) ([]string, error) {
 	if call == nil {
-		return []string{""}, true
+		return []string{""}, nil
 	}
 	if call.TargetPath == "" {
-		return []string{call.Cwd}, true
+		return []string{call.Cwd}, nil
 	}
 	targets, ok := LocalTargetPaths(call.TargetPath)
 	if !ok {
-		return nil, false
+		return nil, nil
 	}
 	dirs := make([]string, 0, len(targets))
 	for _, target := range targets {
@@ -339,17 +345,29 @@ func searchFilterBaseDirs(call *harness.NormalizedToolCall) ([]string, bool) {
 		}
 		dir, ok := joinCwd(target, call.Cwd)
 		if !ok {
-			return nil, false
+			return nil, nil
 		}
-		if info, err := os.Stat(dir); err == nil && info.Mode().IsRegular() {
-			dir = filepath.Dir(dir)
+		n := boundary.ResolvePathLength(dir)
+		if n > boundary.MaxResolvePathLength() {
+			return nil, boundary.ErrPathTooLong
+		}
+		if err := paths.ChargeWork(n); err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err == nil && info.Mode().IsRegular() {
+			// Dir cleans link/.. before the filesystem can follow the link.
+			dir, _ = filepath.Split(dir)
 		}
 		dirs = append(dirs, dir)
 	}
 	if len(dirs) == 0 {
 		dirs = append(dirs, call.Cwd)
 	}
-	return dirs, true
+	return dirs, nil
 }
 
 // staticRelativeGlobPrefix returns the leading literal segments of a slash-separated glob before

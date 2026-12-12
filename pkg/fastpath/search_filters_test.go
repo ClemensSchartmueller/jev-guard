@@ -317,7 +317,47 @@ func TestRelativeSearchFilterPropagatesResolutionLimit(t *testing.T) {
 	if result == nil || result.Decision != harness.DecisionAsk || result.Source != sourceBoundaryLimit {
 		t.Fatalf("expected boundary_limit ASK, got %+v", result)
 	}
-	if _, err := filter.checkSingleFilterBoundary(call, "pattern", "extlink/*.go", newScopedEvaluation()); !errors.Is(err, boundary.ErrResolutionLimit) {
+	if _, _, err := filter.checkSearchFilters(call, newScopedEvaluation()); !errors.Is(err, boundary.ErrResolutionLimit) {
 		t.Fatalf("expected boundary.ErrResolutionLimit, got %v", err)
+	}
+}
+
+func TestRelativeFilterFileParentPreservesSymlinkTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX path traversal")
+	}
+	root := t.TempDir()
+	deep := filepath.Join(root, "nested", "deep")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "nested", "main.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deep, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	call := claudeSearchCall(t, root, "Grep", map[string]interface{}{"path": "link/../main.go", "pattern": "func", "glob": "main.go"})
+	if got := NewDefaultFilter().Evaluate(call); got == nil || got.Decision != harness.DecisionAllow {
+		t.Fatalf("expected contained file ALLOW, got %+v", got)
+	}
+}
+
+func TestRelativeFilterBaseLookupBudget(t *testing.T) {
+	root := searchWorkspace(t)
+	call := claudeSearchCall(t, root, "Glob", map[string]interface{}{"path": root, "pattern": "{src,lib}/*.go,docs/*.md"})
+	filter := NewFilter(relativeLimitChecker{}, nil)
+	for _, remaining := range []int{0, boundary.ResolvePathLength(root)} {
+		e := newScopedEvaluation()
+		if err := e.Paths.ChargeWork(boundary.WorkBudget - remaining); err != nil {
+			t.Fatal(err)
+		}
+		reason, _, err := filter.checkSearchFilters(call, e)
+		if remaining == 0 && !errors.Is(err, boundary.ErrResolutionLimit) || remaining > 0 && (err != nil || reason != "") {
+			t.Fatalf("remaining %d: reason %q, err %v", remaining, reason, err)
+		}
 	}
 }
