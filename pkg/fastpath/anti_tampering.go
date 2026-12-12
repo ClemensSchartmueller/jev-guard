@@ -706,28 +706,27 @@ func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool
 
 // targetReachesJevguard checks a target string in its raw form and every decoded
 // path variant, both directly and resolved against each working directory when
-// relative.
+// relative. The spellings are checked together, as one target: a spelling the OS
+// rejects as too long is not a reason to deny when another spelling resolved
+// (see session.IsJevguardSpellingsWithLookups).
 func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
 	if strings.TrimSpace(target) == "" {
 		return false
 	}
+	var spellings []string
 	for _, variant := range pathVariants(target) {
 		if variant == "" {
 			continue
 		}
-		if session.IsJevguardPathWithLookups(variant, e.Paths) {
-			return true
-		}
+		spellings = append(spellings, variant)
 		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") {
 			continue
 		}
 		for _, dir := range dirs {
-			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, variant), e.Paths) {
-				return true
-			}
+			spellings = append(spellings, boundary.JoinPath(dir, variant))
 		}
 	}
-	return false
+	return session.IsJevguardSpellingsWithLookups(spellings, e.Paths)
 }
 
 // fileNamePatternArgKeys are arguments that select files by glob rather than by path,

@@ -701,6 +701,30 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 	return in || err != nil
 }
 
+// IsJevguardSpellingsWithLookups is IsJevguardPathWithLookups for several spellings of one
+// target (decoded URI forms, forms joined to a working directory): it reports true when any
+// spelling is a jev-guard path, or when the spellings could not be verified (see
+// jevguardSpellingsIn).
+func IsJevguardSpellingsWithLookups(spellings []string, lookups *boundary.PathLookups) bool {
+	home, err := CanonicalJevguardDir()
+	if err != nil {
+		for _, s := range spellings {
+			if strings.TrimSpace(s) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	var candidates []string
+	for _, s := range spellings {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			candidates = append(candidates, jevguardPathCandidates(trimmed)...)
+		}
+	}
+	in, err := jevguardSpellingsIn(home, candidates, lookups)
+	return in || err != nil
+}
+
 // CanonicalJevguardDir returns the jev-guard directory (GetJevguardDir) with its symlinks
 // resolved, or as configured when it cannot be resolved for another reason (such as not
 // existing yet). The error matches boundary.ErrResolutionLimit when a resolution limit was
@@ -737,17 +761,43 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 		return false, nil
 	}
 
-	var limitErr error
-	for _, candidate := range jevguardPathCandidates(trimmed) {
-		in, err := isJevguardPathCandidate(home, candidate, lookups)
-		if in {
-			return true, nil
+	return jevguardSpellingsIn(home, jevguardPathCandidates(trimmed), lookups)
+}
+
+// jevguardSpellingsIn checks spellings of one target against home. A match wins over any
+// error. Otherwise the first resolution-limit error is returned, so the caller fails closed,
+// except an OS name-too-long error (boundary.ErrOSNameTooLong) when another spelling resolved
+// without error: the OS rejected a name in that spelling, so no open reaches it, and the
+// target is the spelling that resolved (an escaped file: URI leaf can be over the name limit
+// while its decoded name is not). With no spelling resolved, that error is returned as well.
+func jevguardSpellingsIn(home string, candidates []string, lookups *boundary.PathLookups) (bool, error) {
+	var limitErr, nameErr error
+	resolved := false
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
 		}
-		if err != nil && limitErr == nil {
+		in, err := isJevguardPathCandidate(home, candidate, lookups)
+		switch {
+		case in:
+			return true, nil
+		case err == nil:
+			resolved = true
+		case errors.Is(err, boundary.ErrOSNameTooLong):
+			if nameErr == nil {
+				nameErr = err
+			}
+		case limitErr == nil:
 			limitErr = err
 		}
 	}
-	return false, limitErr
+	if limitErr != nil {
+		return false, limitErr
+	}
+	if !resolved {
+		return false, nameErr
+	}
+	return false, nil
 }
 
 func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLookups) (bool, error) {

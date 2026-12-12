@@ -909,3 +909,33 @@ func TestCheckAntiTampering_FileURITargets(t *testing.T) {
 		}
 	})
 }
+
+// A file: URI whose escaped leaf is over the file system's name limit, while its decoded leaf
+// is not, names the decoded file: the OS rejecting the escaped spelling is not a reason to
+// deny. The escaped spelling given as a plain path still fails closed, as it has no other
+// spelling that resolves.
+func TestCheckAntiTampering_FileURIEscapedLeafOverNameLimit(t *testing.T) {
+	testprofile.UseStateDir(t, filepath.Join(t.TempDir(), "secure-store"))
+	ws := t.TempDir()
+	escaped := strings.Repeat("%61", 100) // 300 bytes escaped, 100 decoded
+	if err := os.WriteFile(filepath.Join(ws, escaped), nil, 0o600); err == nil {
+		t.Skip("this file system accepts 300-byte names")
+	} else if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Skipf("creating a 300-byte name failed for another reason: %v", err)
+	}
+	uri := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(ws, escaped)), "/")
+	read := func(target string) *harness.NormalizedToolCall {
+		return &harness.NormalizedToolCall{
+			ToolName:   "Read",
+			Cwd:        ws,
+			TargetPath: target,
+			RawArgs:    map[string]interface{}{"file_path": target},
+		}
+	}
+	if res := CheckAntiTampering(read(uri)); res != nil {
+		t.Errorf("CheckAntiTampering(file URI with long escaped leaf) = %+v; want nil", res)
+	}
+	if res := CheckAntiTampering(read(filepath.Join(ws, escaped))); !IsTamperingDenial(res) {
+		t.Errorf("CheckAntiTampering(plain path over the name limit) = %+v; want DENY", res)
+	}
+}
