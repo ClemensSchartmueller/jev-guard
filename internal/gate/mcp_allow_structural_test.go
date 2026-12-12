@@ -37,6 +37,7 @@ func TestMCPAllowEligibility_WebURLShapes(t *testing.T) {
 		"https://example.invalid:0443/items",
 		"https://example.invalid:00443/items",
 		"https://docs.example.com:8443/items",
+		"https://docs..example.invalid/items",
 	} {
 		for _, hc := range g.harnessCases() {
 			t.Run(value+"/"+hc.name, func(t *testing.T) {
