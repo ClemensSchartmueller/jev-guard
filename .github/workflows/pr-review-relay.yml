@@ -1,0 +1,26 @@
+name: Relay PR review event
+
+# Read-only relay for pull_request_review events (including fork PRs).
+# pull_request_review runs from the PR merge ref with read-only tokens on
+# forks, so this workflow holds zero permissions, performs no checkout, and
+# completes so .github/workflows/pr-review-status.yml can reconcile labels from
+# the trusted default branch via workflow_run.
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: Relay PR review event
+    if: github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Relay review event
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Relaying pull_request_review for PR #$PR_NUMBER"
