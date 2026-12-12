@@ -23,6 +23,7 @@ func openShared(t *testing.T, path string) *os.File {
 }
 
 func TestReplaceFile_LongPaths(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), strings.Repeat("d", 120), strings.Repeat("e", 120))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestReplaceFile_LongPaths(t *testing.T) {
 }
 
 func TestReadSharedFile_DirectoryFailsWithoutRetry(t *testing.T) {
+	t.Parallel()
 	_, err := readSharedFile(t.TempDir())
 	if err == nil {
 		t.Fatal("readSharedFile(directory) succeeded")
@@ -61,6 +63,7 @@ func TestReadSharedFile_DirectoryFailsWithoutRetry(t *testing.T) {
 }
 
 func TestReplaceFile_SucceedsWhileSharedReaderHoldsTarget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "s.json")
 	src := filepath.Join(dir, "s.json.tmp")
@@ -111,6 +114,7 @@ func TestReplaceFile_RelativeDestination(t *testing.T) {
 }
 
 func TestReplaceFile_MissingSourceIsNotExist(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	err := replaceFile(filepath.Join(dir, "missing"), filepath.Join(dir, "dst"))
 	if !os.IsNotExist(err) {
@@ -119,6 +123,7 @@ func TestReplaceFile_MissingSourceIsNotExist(t *testing.T) {
 }
 
 func TestReadSharedFile_MissingIsNotExist(t *testing.T) {
+	t.Parallel()
 	_, err := readSharedFile(filepath.Join(t.TempDir(), "missing.json"))
 	if !os.IsNotExist(err) {
 		t.Fatalf("readSharedFile(missing) = %v, want a not-exist error", err)

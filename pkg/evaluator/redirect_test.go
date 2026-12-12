@@ -14,6 +14,7 @@ import (
 )
 
 func TestClient_EvaluateDoesNotFollowRedirect(t *testing.T) {
+	t.Parallel()
 	var redirectedRequests atomic.Int32
 	var sourceRequests atomic.Int32
 	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

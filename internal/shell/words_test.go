@@ -22,6 +22,7 @@ const (
 )
 
 func TestVisitInvocationsNormalizesProgramWords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, command string
 		bash          bool
@@ -45,6 +46,7 @@ func TestVisitInvocationsNormalizesProgramWords(t *testing.T) {
 }
 
 func TestShellWordReaders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		read  func(string) []string
@@ -105,6 +107,7 @@ func TestShellWordReaders(t *testing.T) {
 
 // Each shell's reading is kept: applying one shell's rules must not lose another's spelling.
 func TestShellWordsKeepEveryReading(t *testing.T) {
+	t.Parallel()
 	words := Words(`type C:\Users\d^ata x\y`)
 	for _, want := range []string{`C:\Users\d^ata`, `C:\Users\data`, "C:Usersd^ata", "x\\y", "xy"} {
 		if !slices.Contains(words, want) {
@@ -114,6 +117,7 @@ func TestShellWordsKeepEveryReading(t *testing.T) {
 }
 
 func TestShellWordFormsAndNesting(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[string]string{
 		`--file=d\ata`:                 "data",
 		`-od\ata`:                      "data",
@@ -132,6 +136,7 @@ func TestShellWordFormsAndNesting(t *testing.T) {
 
 // Nesting and repetition must not blow up on hostile input.
 func TestShellWordsStayBounded(t *testing.T) {
+	t.Parallel()
 	deep := "x"
 	for range 50 {
 		deep = `sh -c "` + strings.ReplaceAll(deep, `"`, `\"`) + `"`
@@ -146,6 +151,7 @@ func TestShellWordsStayBounded(t *testing.T) {
 
 // A path after an operator survives whole, including a drive letter's colon.
 func TestWordFormsKeepDrivePaths(t *testing.T) {
+	t.Parallel()
 	for input, wants := range map[string][]string{
 		"x>>C:/a/b":     {"C:/a/b"},
 		"--file=C:/a/b": {"C:/a/b"},
@@ -164,6 +170,7 @@ func TestWordFormsKeepDrivePaths(t *testing.T) {
 
 // Bash truncates an ANSI-C quoted segment at the first decoded NUL and reads on.
 func TestANSICNulTruncation(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		`a$'\0'b`:          "ab",
 		`a$'\x00ignored'b`: "ab",
@@ -200,6 +207,7 @@ func TestANSICNulTruncation(t *testing.T) {
 }
 
 func TestShellReaderPatterns(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[string][]string{
 		`cat ~/.jev*/x`:         {"~/.jev*/x"},
 		`cat ~/.{jev,x}guard`:   {"~/.{jev,x}guard"},
@@ -219,6 +227,7 @@ func TestShellReaderPatterns(t *testing.T) {
 }
 
 func TestShellReaderWorkBudget(t *testing.T) {
+	t.Parallel()
 	// The budget is charged before work happens: a reader never goes far past it.
 	r := NewReader()
 	r.Read(strings.Repeat("eval ", 2000), false)
@@ -228,6 +237,7 @@ func TestShellReaderWorkBudget(t *testing.T) {
 }
 
 func TestCommandSubstitutionsInDoubleQuotes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		input string
@@ -253,6 +263,7 @@ func TestCommandSubstitutionsInDoubleQuotes(t *testing.T) {
 }
 
 func TestPowerShellOnlySyntax(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, input, want string }{
 		{"typographic quotes", "a " + psLeftSingleQuote + "b" + psRightSingleQuote + " " + psLeftDoubleQuote + "c" + psRightDoubleQuote, `a 'b' "c"`},
 		{"single-quoted here-string", "x @'\nit's\n'@ y", "x 'its' y"},

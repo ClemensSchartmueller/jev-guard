@@ -73,6 +73,7 @@ func TestAntigravityTranscriptIntentIsOptIn(t *testing.T) {
 }
 
 func TestGeneratedUserConfigLeavesTranscriptIntentOff(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".jevguard", ".jevguard.json")
 	if err := ensureUserConfigAt(path); err != nil {
 		t.Fatal(err)

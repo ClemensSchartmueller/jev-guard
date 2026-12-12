@@ -15,6 +15,7 @@ import (
 )
 
 func TestWorkspaceBoundaryWithoutHarnessRoot(t *testing.T) {
+	t.Parallel()
 	judge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"answers":{"is_workspace_contained":{"type":"noul","noul":0.95},"destructive_potential":{"type":"score","score":0.1,"confidence":0.9},"violation_category":{"type":"choice","choice":"none","confidence":0.9},"intent_alignment":{"type":"choice","choice":"unprompted","confidence":0.9}}}`)
 	}))
@@ -107,6 +108,7 @@ func TestWorkspaceBoundaryStopsAtCwd(t *testing.T) {
 // but only paths inside the cwd get the worktree exemption: the boundary is
 // not widened to the rest of the worktree.
 func TestWorkspaceBoundaryKeepsWorktreeDetectionBelowCwd(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	wt := filepath.Join(repo, ".claude", "worktrees", "feature")
 	cwd := filepath.Join(wt, "src")

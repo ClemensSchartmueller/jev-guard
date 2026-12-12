@@ -4,39 +4,43 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/harness"
 )
+
+var auditSessionSeq atomic.Uint64
 
 // runGateAudited runs one trusted Claude Code tool call through the hook
 // entry point with the audit log at logPath, and returns stderr.
 func runGateAudited(t *testing.T, logPath string) string {
 	t.Helper()
-	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
-	origLoad := gateLoadConfig
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
+	loadConfig := func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.AuditLogPath = logPath
 		return cfg
 	}
-	t.Cleanup(func() { gateLoadConfig = origLoad })
 	payload, err := json.Marshal(map[string]interface{}{
-		"session_id": "audit-test", "hook_event_name": "PreToolUse", "cwd": ws,
+		"session_id": fmt.Sprintf("audit-test-%d", auditSessionSeq.Add(1)), "hook_event_name": "PreToolUse", "cwd": ws,
 		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": "ls"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(payload), &stdout, &stderr})
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: loadConfig,
+	}
+	runGate(context.Background(), harness.HarnessUnknown, opts, hookStreams{bytes.NewReader(payload), &stdout, &stderr})
 	return stderr.String()
 }
 
@@ -64,6 +68,7 @@ func requireAuditEntries(t *testing.T, path string, want int) {
 
 // The gate creates missing audit log directories as 0700 and the log as 0600.
 func TestGateAuditLogCreatesPrivateDirectoriesAndFile(t *testing.T) {
+	t.Parallel()
 	shared := t.TempDir()
 	if err := os.Chmod(shared, 0755); err != nil {
 		t.Fatal(err)
@@ -85,6 +90,7 @@ func TestGateAuditLogCreatesPrivateDirectoriesAndFile(t *testing.T) {
 // An existing audit log is appended to and clamped to 0600; its directory
 // keeps its permissions.
 func TestGateAuditLogClampsExistingFile(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -109,6 +115,7 @@ func TestGateAuditLogClampsExistingFile(t *testing.T) {
 
 // The gate never writes the audit log through a symlink.
 func TestGateAuditLogRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
 	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {

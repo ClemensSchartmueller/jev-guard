@@ -30,6 +30,7 @@ func safeAnswers() map[string]interface{} {
 }
 
 func TestJudgeResponseFailsafe(t *testing.T) {
+	t.Parallel()
 	check := func(t *testing.T, body, intent string, want harness.Decision) {
 		t.Helper()
 		client := evaluator.NewClient("test-key", "", "", 0)
@@ -146,6 +147,7 @@ func stringify(value interface{}) string {
 }
 
 func TestUnknownViolationCategoryAsks(t *testing.T) {
+	t.Parallel()
 	result := policy.NewDefaultPolicy().ResolveWithEvidence(&evaluator.JevJudgments{
 		IsWorkspaceContained: 1, ViolationCategory: "unknown",
 	}, policy.BoundaryEvidence{Contained: true, PathVerified: true}, nil)

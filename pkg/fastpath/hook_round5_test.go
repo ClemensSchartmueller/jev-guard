@@ -6,6 +6,7 @@ import (
 )
 
 func TestHookRoundFiveDirectoryScopes(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{
 		`cd .claude && cd /nonexistent && true; rm settings.json`,
 		"cd .claude && cd /nope && :\nrm settings.json",
@@ -23,6 +24,7 @@ func TestHookRoundFiveDirectoryScopes(t *testing.T) {
 }
 
 func TestHookRoundFiveReadersAndContinuations(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []struct {
 		harness harness.HarnessType
 		name    string
@@ -57,6 +59,7 @@ func TestHookRoundFiveReadersAndContinuations(t *testing.T) {
 }
 
 func TestHookRoundFiveBashUsesPOSIXGlobs(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{`Remove-Item *`, `rm -rf * ordinary\text`, `(cd .claude); rm settings.json`, `((cd .claude)); rm settings.json`, `pushd src; (pushd .claude); popd; rm settings.json`} {
 		if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: command, Cwd: t.TempDir()}); got != nil {
 			t.Fatalf("%s: %+v", command, got)

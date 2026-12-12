@@ -12,6 +12,7 @@ import (
 	"testing"
 )
 
+// Not parallel: testing.AllocsPerRun panics while parallel tests run (Go 1.25+).
 func TestLoadSystemRoots_DuplicateCertificates(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

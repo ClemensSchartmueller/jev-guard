@@ -8,6 +8,7 @@ import (
 // Each transport gets its own root pool, so adding a certificate to one
 // cannot widen trust for other clients in the same process.
 func TestNewTransportRootPoolsAreIndependent(t *testing.T) {
+	t.Parallel()
 	a, b := NewTransport().TLSClientConfig.RootCAs, NewTransport().TLSClientConfig.RootCAs
 	if a == nil || b == nil {
 		if a != b {

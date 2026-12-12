@@ -11,6 +11,7 @@ import (
 )
 
 func TestTrustedReadRequiresUnambiguousCanonicalTarget(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	inside := filepath.Join(root, "README.md")
 	if err := os.WriteFile(inside, []byte("read me"), 0o600); err != nil {
@@ -62,6 +63,7 @@ func TestTrustedReadRequiresUnambiguousCanonicalTarget(t *testing.T) {
 
 // read_resource is an MCP resource read (#164): no argument shape makes it a trusted read.
 func TestAntigravityReadResourceIsNeverTrusted(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	inside := filepath.Join(root, "README.md")
 	if err := os.WriteFile(inside, []byte("read me"), 0o600); err != nil {

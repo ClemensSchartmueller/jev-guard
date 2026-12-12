@@ -3,6 +3,7 @@ package fastpath
 import "testing"
 
 func TestValueOptionKinds(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name   string
 		option valueOption
@@ -34,6 +35,7 @@ func TestValueOptionKinds(t *testing.T) {
 }
 
 func TestValueOptionForms(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name   string
 		option valueOption

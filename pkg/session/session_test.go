@@ -89,6 +89,7 @@ func TestSession_NegativeIntentAbort(t *testing.T) {
 }
 
 func TestSession_NonAbortInstructions(t *testing.T) {
+	t.Parallel()
 	nonAborts := []string{
 		"don't forget to run unit tests",
 		"dont modify package.json",
@@ -106,6 +107,7 @@ func TestSession_NonAbortInstructions(t *testing.T) {
 }
 
 func TestSession_ConversationalAbortInstructions(t *testing.T) {
+	t.Parallel()
 	aborts := []string{
 		"stop",
 		"please stop",
@@ -253,6 +255,7 @@ func TestIsJevguardPath(t *testing.T) {
 }
 
 func TestSafeSessionFileName(t *testing.T) {
+	t.Parallel()
 	// Standard safe IDs should keep their name
 	if got := SafeSessionFileName("my-session_123"); got != "my-session_123.json" {
 		t.Errorf("expected my-session_123.json, got %s", got)
@@ -287,6 +290,7 @@ func TestSafeSessionFileName(t *testing.T) {
 // differs from another only by letter case, maps to a prefixed hash, so distinct session
 // IDs never share a file on a case-insensitive file system.
 func TestSafeSessionFileNameHashesAllButLowercaseIDs(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"abc", "my-session_123", "0199a5c2-7b1e-4f3a-9c41-2d6f0e8b5a17"} {
 		if got := SafeSessionFileName(id); got != id+".json" {
 			t.Errorf("SafeSessionFileName(%q) = %q, want %q", id, got, id+".json")
@@ -591,6 +595,7 @@ func TestSaveSession_ConcurrentSaveLoadNeverMissing(t *testing.T) {
 }
 
 func TestSession_NegatedImperativeAborts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		prompt string
 		want   bool
