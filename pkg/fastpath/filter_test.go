@@ -10,6 +10,7 @@ import (
 )
 
 func TestFastPath_CatastrophicDelegatesToSemantic(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 	cwd := t.TempDir()
 
@@ -36,6 +37,7 @@ func TestFastPath_CatastrophicDelegatesToSemantic(t *testing.T) {
 }
 
 func TestFastPath_SensitiveFiles(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	call1 := &harness.NormalizedToolCall{
@@ -81,6 +83,7 @@ func TestFastPath_SensitiveFiles(t *testing.T) {
 }
 
 func TestFastPath_SensitiveFiles_DockerAndGitconfig(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	flagged := []struct {
@@ -140,6 +143,7 @@ func assertDeferred(t *testing.T, filter *Filter, name string, call *harness.Nor
 }
 
 func TestFastPath_SensitiveFiles_DockerAndGitconfigCommandAccess(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	for _, tc := range []struct {
@@ -165,6 +169,7 @@ func TestFastPath_SensitiveFiles_DockerAndGitconfigCommandAccess(t *testing.T) {
 }
 
 func TestFastPath_SensitiveFiles_GitXDGConfig(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	for _, tc := range []struct {
@@ -254,6 +259,7 @@ func TestFastPath_SensitiveFiles_CustomXDGConfigHome(t *testing.T) {
 }
 
 func TestNormalizePathSeparators(t *testing.T) {
+	t.Parallel()
 	got := normalizePathSeparators(`C:\Users\User\.aws\credentials`)
 	want := "C:/Users/User/.aws/credentials"
 	if got != want {
@@ -262,6 +268,7 @@ func TestNormalizePathSeparators(t *testing.T) {
 }
 
 func TestFastPath_TrustedCommands(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	call1 := &harness.NormalizedToolCall{
@@ -315,6 +322,7 @@ func TestFastPath_TrustedCommands(t *testing.T) {
 }
 
 func TestFastPath_ReadUrlContent_DelegatesToSemantic(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	call := &harness.NormalizedToolCall{
@@ -328,6 +336,7 @@ func TestFastPath_ReadUrlContent_DelegatesToSemantic(t *testing.T) {
 }
 
 func TestFastPath_MutatingPassThrough(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	call := &harness.NormalizedToolCall{
@@ -341,6 +350,7 @@ func TestFastPath_MutatingPassThrough(t *testing.T) {
 }
 
 func TestFastPath_ReadTools_InsideWorkspace(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	cases := []struct {
@@ -371,6 +381,7 @@ func TestFastPath_ReadTools_InsideWorkspace(t *testing.T) {
 }
 
 func TestFastPath_ReadTools_OutsideWorkspace(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	cases := []struct {
@@ -405,6 +416,7 @@ func TestFastPath_ReadTools_OutsideWorkspace(t *testing.T) {
 }
 
 func TestFastPath_ConfigInjection(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{
 		SensitiveFiles:  []string{".secret-token"},
 		TrustedCommands: []string{"cargo check"},
@@ -442,6 +454,7 @@ func (m *mockBoundaryChecker) IsPathContained(targetPath string, cwd string) (bo
 }
 
 func TestFastPath_InjectedBoundaryChecker(t *testing.T) {
+	t.Parallel()
 	checker := &mockBoundaryChecker{contained: false}
 	filter := NewFilter(checker, nil)
 
@@ -521,6 +534,7 @@ func TestFastPath_AntiTampering(t *testing.T) {
 }
 
 func TestFastPath_AntiTampering_AntigravityTranscript(t *testing.T) {
+	t.Parallel()
 	on := true
 	cfg := config.DefaultConfig()
 	cfg.AntigravityTranscriptIntent = &on
@@ -605,6 +619,7 @@ func TestCheckAntiTampering_ScansAllPathAndPatternArgs(t *testing.T) {
 }
 
 func TestFastPath_SensitiveFiles_WithIntentDefers(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	// Without intent -> should ask immediately for write
@@ -675,6 +690,7 @@ func TestFastPath_SensitiveFiles_WithIntentDefers(t *testing.T) {
 }
 
 func TestFastPath_SensitiveFiles_Globs(t *testing.T) {
+	t.Parallel()
 	cfg := config.DefaultConfig()
 	cfg.SensitiveFiles = []string{"*.pem", "*.key"}
 	filter := NewFilter(nil, cfg)
@@ -701,6 +717,7 @@ func TestFastPath_SensitiveFiles_Globs(t *testing.T) {
 }
 
 func TestFastPath_TrustedCommands_ArgumentEscape(t *testing.T) {
+	t.Parallel()
 	checker := &mockBoundaryChecker{contained: false}
 	filter := NewFilter(checker, nil)
 
@@ -763,6 +780,7 @@ func TestFastPath_TrustedCommands_ArgumentEscape(t *testing.T) {
 }
 
 func TestFastPath_ReadResource_FileURIs(t *testing.T) {
+	t.Parallel()
 	checker := &mockBoundaryChecker{contained: true}
 	filter := NewFilter(checker, nil)
 
@@ -800,6 +818,7 @@ func TestFastPath_ReadResource_FileURIs(t *testing.T) {
 }
 
 func TestFastPath_ClaudeToolCoverage(t *testing.T) {
+	t.Parallel()
 	filter := NewDefaultFilter()
 
 	if res := filter.Evaluate(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: "pkg/fastpath/filter.go", WorkspaceRoots: []string{"."}}); res == nil || res.Decision != harness.DecisionAllow {
@@ -821,6 +840,7 @@ func TestFastPath_ClaudeToolCoverage(t *testing.T) {
 // Pre-tool hooks cannot see what a read will return, and writes can set
 // command-executing keys, so credential-free configuration is not exempt.
 func TestFastPath_RepoGitConfig_DirectAccessAsks(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	const wantReason = "Access to sensitive file or credential pattern: .git/config"
 
@@ -871,6 +891,7 @@ func TestFastPath_RepoGitConfig_DirectAccessAsks(t *testing.T) {
 // It is not a trusted command, so it defers to semantic evaluation (nil) rather than
 // being auto-allowed or prompted by the fast path.
 func TestFastPath_RepoGitConfig_CLIWithoutPathDefers(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	for _, cmd := range []string{
@@ -886,6 +907,7 @@ func TestFastPath_RepoGitConfig_CLIWithoutPathDefers(t *testing.T) {
 }
 
 func TestFastPath_RepoGitConfig_LookalikePathsNotSensitive(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	cwd := t.TempDir()
 
@@ -902,6 +924,7 @@ func TestFastPath_RepoGitConfig_LookalikePathsNotSensitive(t *testing.T) {
 }
 
 func TestFastPath_RepoGitConfig_UserIntentDefersToSemantic(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	res := filter.Evaluate(&harness.NormalizedToolCall{
@@ -917,6 +940,7 @@ func TestFastPath_RepoGitConfig_UserIntentDefersToSemantic(t *testing.T) {
 // Git config files inside submodule Git directories (.git/modules/<name...>/) are not
 // covered by the ".git/config" pattern and are reported with the repository Git config reason.
 func TestFastPath_RepoGitConfig_SubmoduleConfigsAsk(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	const wantReason = "Access to repository Git config file"
 
@@ -954,6 +978,7 @@ func TestFastPath_RepoGitConfig_SubmoduleConfigsAsk(t *testing.T) {
 // directly under .git) match the earlier sensitive pattern first and keep its reason; paths
 // under .git/worktrees/<name>/ are reported with the repository Git config reason.
 func TestFastPath_RepoGitConfig_WorktreeConfigsAsk(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	const patternReason = "Access to sensitive file or credential pattern: .git/config"
 	const wantReason = "Access to repository Git config file"
@@ -988,6 +1013,7 @@ func TestFastPath_RepoGitConfig_WorktreeConfigsAsk(t *testing.T) {
 // Relative paths that only resolve into a Git directory once joined with Cwd are reported
 // with the repository Git config reason.
 func TestFastPath_RepoGitConfig_RelativeFromGitDirAsks(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	const wantReason = "Access to repository Git config file"
 
@@ -1022,6 +1048,7 @@ func TestFastPath_RepoGitConfig_RelativeFromGitDirAsks(t *testing.T) {
 // Paths and commands that look structurally similar to repository Git config files but are
 // not one must not be classified as fastpath_sensitive.
 func TestFastPath_RepoGitConfig_StructuralLookalikesNotSensitive(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 
 	cases := []struct {
@@ -1048,6 +1075,7 @@ func TestFastPath_RepoGitConfig_StructuralLookalikesNotSensitive(t *testing.T) {
 }
 
 func TestFastPath_RepoGitConfig_QuotedCommands(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	for _, command := range []string{
 		`ls ".git/modules/my module/config"`,
@@ -1064,6 +1092,7 @@ func TestFastPath_RepoGitConfig_QuotedCommands(t *testing.T) {
 }
 
 func TestFastPath_RepoGitConfig_GitNamedArgument(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, config.DefaultConfig())
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "ls git config", Cwd: "/repo/.git"}
 	res := filter.Evaluate(call)

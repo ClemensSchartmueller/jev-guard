@@ -13,6 +13,7 @@ import (
 )
 
 func TestClient_Evaluate_OrdersStateAndStripsHoistedArgs(t *testing.T) {
+	t.Parallel()
 	const want = `{"workspace_roots":["/workspace"],"cwd":"/workspace","user_intent":"Inspect notes","tool_name":"Bash","target_path":"notes.txt","command":"cat notes.txt","raw_args":{"options":{"cwd":"nested"}}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {

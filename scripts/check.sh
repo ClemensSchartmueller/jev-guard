@@ -30,5 +30,8 @@ GOOS=darwin go vet ./...
 echo "==> Running Go tests ($GOTOOLCHAIN)"
 go test -count=1 ./...
 
+echo "==> Testing macOS retry decision"
+./scripts/test-macos-retry.sh
+
 echo "==> Running npm launcher tests"
 npm --prefix npm/jev-guard test

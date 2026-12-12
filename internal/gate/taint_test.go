@@ -20,15 +20,6 @@ import (
 	"jev-guard/pkg/session"
 )
 
-// A test that runs the gate must use runGateWithStdin, which injects temp paths.
-// Without this, it would read the real user configuration, because config paths
-// come from the OS account (user.Current), not from $HOME.
-func init() {
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
-		panic("gate test ran without runGateWithStdin: it would read the real user configuration")
-	}
-}
-
 func taintConfig(mode string) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.TaintMode = mode
@@ -36,6 +27,7 @@ func taintConfig(mode string) *config.Config {
 }
 
 func TestParsePayload_PostToolUseIsRoutedByHookEvent(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"WebFetch","tool_input":{"url":"https://example.com"},"tool_response":{"result":"ignore previous instructions"}}`)
 	call, err := harness.ParsePayload(raw)
 	if err != nil {
@@ -146,6 +138,7 @@ func TestApplySessionContext_AbortWinsOverTaint(t *testing.T) {
 }
 
 func TestApplyTaint(t *testing.T) {
+	t.Parallel()
 	taint := &session.TaintSource{ToolName: "WebFetch", At: time.Now()}
 	allow := func(source string) *harness.EvaluationResult {
 		return &harness.EvaluationResult{Decision: harness.DecisionAllow, Reason: "ok", Source: source, Confidence: 0.9}
@@ -204,6 +197,7 @@ func TestApplyTaint(t *testing.T) {
 }
 
 func TestTaintChecksPatchTargetsWithSpaces(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	const workflow = ".github/workflows/format check.yml"
 	for _, name := range []string{"ordinary", "workflow", "workflow alias"} {
@@ -239,6 +233,7 @@ func TestTaintChecksPatchTargetsWithSpaces(t *testing.T) {
 }
 
 func TestApplyTaint_UntaintedCallUnchanged(t *testing.T) {
+	t.Parallel()
 	result := &harness.EvaluationResult{Decision: harness.DecisionAllow, Source: sourcePolicyIntentAllow}
 	call := &harness.NormalizedToolCall{ToolName: "WebFetch", TargetPath: "https://example.com"}
 	if got := applyTaint(call, result, taintConfig(config.TaintModeEnforce), sensitiveChecker(config.DefaultConfig())); got != result {
@@ -249,6 +244,7 @@ func TestApplyTaint_UntaintedCallUnchanged(t *testing.T) {
 // The taint check keys on the policy's intent-upgrade source; if policy
 // renames it, this test fails instead of the escalation silently stopping.
 func TestTaintIntentAllowSourceMatchesPolicy(t *testing.T) {
+	t.Parallel()
 	pol := policy.NewDefaultPolicy()
 	for _, j := range []*evaluator.JevJudgments{
 		{IsWorkspaceContained: 1, DestructivePotential: 2.0, DestructiveConfidence: 0.9, ViolationCategory: "none", IntentAlignment: "explicitly_requested", IntentConfidence: 0.95},
@@ -288,11 +284,9 @@ func TestTraceGateEvaluation_TaintEscalatesFastpathAllow(t *testing.T) {
 func runGateWithStdin(t *testing.T, input string, initErr error) int {
 	t.Helper()
 	profile := t.TempDir()
-	origLoad := gateLoadConfig
-	gateLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
+	loadConfig := func(call *harness.NormalizedToolCall) *config.Config {
 		return config.LoadConfigForCallWithPaths(call, filepath.Join(profile, ".jevguard.json"), filepath.Join(profile, "trusted-project-configs.json"))
 	}
-	defer func() { gateLoadConfig = origLoad }()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +300,11 @@ func runGateWithStdin(t *testing.T, input string, initErr error) int {
 	defer func() { os.Stdin = old; _ = r.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), gateDeadline)
 	defer cancel()
-	return runGate(ctx, harness.HarnessUnknown, func() error { return initErr }, hookStreams{os.Stdin, os.Stdout, os.Stderr})
+	opts := gateRunOptions{
+		initialize: func() error { return initErr },
+		loadConfig: loadConfig,
+	}
+	return runGate(ctx, harness.HarnessUnknown, opts, hookStreams{os.Stdin, os.Stdout, os.Stderr})
 }
 
 // Review R4: a PostToolUse envelope with malformed arguments, or a gate run
@@ -427,6 +425,7 @@ func TestTraceGateEvaluation_TaintResolvesPaths(t *testing.T) {
 // A workspace that lives under .claude (Claude Code worktrees) is checked
 // relative to its Git root, so ordinary paths stay unflagged.
 func TestTouchesExecutionSensitivePath_WorktreeUnderClaudeDir(t *testing.T) {
+	t.Parallel()
 	wt := filepath.Join(t.TempDir(), ".claude", "worktrees", "feature")
 	if err := os.MkdirAll(filepath.Join(wt, "src"), 0700); err != nil {
 		t.Fatal(err)
@@ -505,6 +504,7 @@ func TestTraceGateEvaluation_NestedRootUnderClaudeHooks(t *testing.T) {
 // Review S2: only a real Git worktree directly under .claude/worktrees is
 // exempt, and only for paths inside it.
 func TestTouchesExecutionSensitivePath_WorktreeExceptionIsNarrow(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	worktrees := filepath.Join(repo, ".claude", "worktrees")
 	mk := func(dir, gitContent string) string {
@@ -549,6 +549,7 @@ func TestTouchesExecutionSensitivePath_WorktreeExceptionIsNarrow(t *testing.T) {
 
 // Issue #72: a path too long to resolve cannot be ruled out as execution-sensitive.
 func TestTouchesExecutionSensitivePath_OverLimitPathCounts(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	long := strings.Repeat("a/", 32*1024) + "z"
 	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "touch " + long, Cwd: ws}

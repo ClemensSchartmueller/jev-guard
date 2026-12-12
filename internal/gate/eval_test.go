@@ -27,11 +27,7 @@ import (
 // makes config's account-backed loaders panic, runs the whole binary in a temp HOME and
 // session state directory, and fails if the real user config or trust registry changed.
 func TestMain(m *testing.M) {
-	os.Exit(testprofile.Run(m, func(string) {
-		evalLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
-			panic("eval test ran without newEvalEnv: it would read the real user configuration")
-		}
-	}))
+	os.Exit(testprofile.Run(m, nil))
 }
 
 // evalEnv is an isolated configuration, trust registry, session and audit environment.
@@ -59,31 +55,30 @@ func newEvalEnv(t *testing.T, userConfigJSON string) *evalEnv {
 		}
 	}
 	t.Setenv("TYPESAFE_API_KEY", "")
-	orig := evalLoadConfig
-	t.Cleanup(func() { evalLoadConfig = orig })
 	e.activate()
 	return e
 }
 
-// activate points the environment variables and the config seam at this env. It runs before
+// activate points the environment variables at this env. It runs before
 // every eval so several envs can coexist in one test.
 func (e *evalEnv) activate() {
 	e.t.Setenv("HOME", e.root)
 	e.t.Setenv("USERPROFILE", e.root)
 	testprofile.UseStateDir(e.t, e.jevHome)
-	evalLoadConfig = func(call *harness.NormalizedToolCall) *config.Config {
-		cfg := config.LoadConfigForCallWithPaths(call, e.userConfig, e.trust)
-		e.requireIsolated("user config", cfg.UserConfigPath)
-		e.requireIsolated("session directory", session.GetSessionsDir())
-		if cfg.AuditLogPath != "" {
-			audit := cfg.AuditLogPath
-			if !filepath.IsAbs(audit) {
-				audit = filepath.Join(call.Cwd, audit)
-			}
-			e.requireIsolated("audit log", audit)
+}
+
+func (e *evalEnv) loadConfig(call *harness.NormalizedToolCall) *config.Config {
+	cfg := config.LoadConfigForCallWithPaths(call, e.userConfig, e.trust)
+	e.requireIsolated("user config", cfg.UserConfigPath)
+	e.requireIsolated("session directory", session.GetSessionsDir())
+	if cfg.AuditLogPath != "" {
+		audit := cfg.AuditLogPath
+		if !filepath.IsAbs(audit) {
+			audit = filepath.Join(call.Cwd, audit)
 		}
-		return cfg
+		e.requireIsolated("audit log", audit)
 	}
+	return cfg
 }
 
 // requireIsolated fails the test if a resolved path is outside this test's temp root,
@@ -107,13 +102,13 @@ func (e *evalEnv) workspace() string {
 }
 
 func (e *evalEnv) run(args ...string) (int, string, string) {
-	return e.runCmd(RunEval, args...)
+	return e.runCmd(runEval, args...)
 }
 
-func (e *evalEnv) runCmd(cmd func([]string, io.Reader, io.Writer, io.Writer) int, args ...string) (int, string, string) {
+func (e *evalEnv) runCmd(cmd func([]string, io.Reader, io.Writer, io.Writer, evalRunOptions) int, args ...string) (int, string, string) {
 	e.activate()
 	var out, errb bytes.Buffer
-	code := cmd(args, strings.NewReader(""), &out, &errb)
+	code := cmd(args, strings.NewReader(""), &out, &errb, evalRunOptions{loadConfig: e.loadConfig})
 	return code, out.String(), errb.String()
 }
 
@@ -193,6 +188,7 @@ func TestEvalBoundaryEscapeOffline(t *testing.T) {
 }
 
 func TestEvalSynthesizedToolUsesCanonicalPathArgument(t *testing.T) {
+	t.Parallel()
 	for tool, key := range map[string]string{"write_to_file": "TargetFile", "view_file": "AbsolutePath", "NotebookEdit": "notebook_path", "Write": "file_path", "Glob": "path", "custom_tool": "file_path"} {
 		raw, err := synthesizePayload(&evalOptions{tool: tool, target: "/w/a.txt"}, "/w")
 		if err != nil {
@@ -217,7 +213,7 @@ func TestEvalExplainShowsStages(t *testing.T) {
 			t.Errorf("explain output missing stage %q:\n%s", stage, viaFlag)
 		}
 	}
-	code, viaCommand, errOut := e.runCmd(RunExplain, "--cmd", "cat .env", "--offline", "--cwd", ws)
+	code, viaCommand, errOut := e.runCmd(runExplain, "--cmd", "cat .env", "--offline", "--cwd", ws)
 	if code != 0 || errOut != "" || viaCommand != viaFlag {
 		t.Fatalf("explain command differs from eval --explain: code=%d stderr=%q\n%s", code, errOut, viaCommand)
 	}
@@ -262,7 +258,7 @@ func TestEvalPayloadBoundaryDetails(t *testing.T) {
 func TestExplainCommandRejectsOutputFlags(t *testing.T) {
 	e := newEvalEnv(t, "")
 	for _, flag := range []string{"--json", "--explain", "--explain=false"} {
-		code, out, errOut := e.runCmd(RunExplain, "--cmd", "ls", flag)
+		code, out, errOut := e.runCmd(runExplain, "--cmd", "ls", flag)
 		if code != 2 || out != "" || !strings.HasPrefix(errOut, "jev-guard explain: usage error: explain always prints") {
 			t.Errorf("%s: code=%d stdout=%q stderr=%q", flag, code, out, errOut)
 		}
@@ -316,6 +312,7 @@ func TestEvalUsageErrors(t *testing.T) {
 }
 
 func TestEvalFlagValues(t *testing.T) {
+	t.Parallel()
 	for _, flag := range []string{"--offline", "--explain", "--json"} {
 		for _, value := range []string{"true", "false", "1", "0"} {
 			o, err := parseEvalArgs([]string{"--cmd=git status", flag + "=" + value})
@@ -581,6 +578,7 @@ func snapshotTree(t *testing.T, root string) map[string]string {
 }
 
 func TestSnapshotTreeDetectsFileAndDirectoryChanges(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	file := filepath.Join(root, "config.json")
 	if err := os.WriteFile(file, []byte("original"), 0o600); err != nil {

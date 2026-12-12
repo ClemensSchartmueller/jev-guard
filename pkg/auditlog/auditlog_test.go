@@ -13,6 +13,7 @@ import (
 )
 
 func TestOpenRejectsMultipleLinks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.jsonl")
 	if err := os.WriteFile(path, nil, 0600); err != nil {

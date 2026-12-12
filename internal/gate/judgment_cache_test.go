@@ -64,9 +64,10 @@ func TestJudgmentCache_CrossSessionHitIssuesSingleHTTPRequest(t *testing.T) {
 	cfg.BaseURL = server.URL
 	cfg.Model = "jev-latest"
 
-	origLoad := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = origLoad })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 
 	if err := session.SaveSession(&session.SessionState{SessionID: "subagent-a", Prompt: "run project tests"}); err != nil {
 		t.Fatal(err)
@@ -78,7 +79,7 @@ func TestJudgmentCache_CrossSessionHitIssuesSingleHTTPRequest(t *testing.T) {
 	run := func(sessionID string) (int, string, string) {
 		payload := fmt.Sprintf(`{"session_id":%q,"tool_name":"Bash","tool_input":{"command":"go test ./..."},"cwd":%q}`, sessionID, ws)
 		var stdout, stderr bytes.Buffer
-		code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil },
+		code := runGate(context.Background(), harness.HarnessClaudeCode, opts,
 			hookStreams{strings.NewReader(payload), &stdout, &stderr})
 		return code, stdout.String(), stderr.String()
 	}
@@ -299,9 +300,10 @@ func TestJudgmentCache_LocalInvariantsIdenticalOnHitAndMiss(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.APIKey, cfg.BaseURL = "test-key", server.URL
 
-		origLoad := gateLoadConfig
-		t.Cleanup(func() { gateLoadConfig = origLoad })
-		gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+		opts := gateRunOptions{
+			initialize: func() error { return nil },
+			loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+		}
 
 		// Populate cache via a clean session.
 		if err := session.SaveSession(&session.SessionState{SessionID: "clean-sess", Prompt: "run tests"}); err != nil {
@@ -309,7 +311,7 @@ func TestJudgmentCache_LocalInvariantsIdenticalOnHitAndMiss(t *testing.T) {
 		}
 		payloadClean := fmt.Sprintf(`{"session_id":"clean-sess","tool_name":"Bash","tool_input":{"command":"go test ./pkg/policy"},"cwd":%q}`, ws)
 		var out, errBuf bytes.Buffer
-		if code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil }, hookStreams{strings.NewReader(payloadClean), &out, &errBuf}); code != 0 {
+		if code := runGate(context.Background(), harness.HarnessClaudeCode, opts, hookStreams{strings.NewReader(payloadClean), &out, &errBuf}); code != 0 {
 			t.Fatalf("clean run failed: code=%d stderr=%q", code, errBuf.String())
 		}
 
@@ -320,7 +322,7 @@ func TestJudgmentCache_LocalInvariantsIdenticalOnHitAndMiss(t *testing.T) {
 		payloadAborted := fmt.Sprintf(`{"session_id":"aborted-sess","tool_name":"Bash","tool_input":{"command":"go test ./pkg/policy"},"cwd":%q}`, ws)
 		out.Reset()
 		errBuf.Reset()
-		if code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil }, hookStreams{strings.NewReader(payloadAborted), &out, &errBuf}); code != 2 {
+		if code := runGate(context.Background(), harness.HarnessClaudeCode, opts, hookStreams{strings.NewReader(payloadAborted), &out, &errBuf}); code != 2 {
 			t.Fatalf("aborted session must be held (exit 2), got code=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
 		}
 
@@ -391,16 +393,17 @@ func BenchmarkJudgmentCache_CrossSessionHitVs200msRemote(b *testing.B) {
 
 	cfg := config.DefaultConfig()
 	cfg.APIKey, cfg.BaseURL = "bench-key", server.URL
-	origLoad := gateLoadConfig
-	b.Cleanup(func() { gateLoadConfig = origLoad })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+	opts := gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg },
+	}
 
 	if err := session.SaveSession(&session.SessionState{SessionID: "bench-seed", Prompt: "run tests"}); err != nil {
 		b.Fatal(err)
 	}
 	seedPayload := []byte(fmt.Sprintf(`{"session_id":"bench-seed","tool_name":"Bash","tool_input":{"command":"go test ./..."},"cwd":%q}`, ws))
 	var out, errBuf bytes.Buffer
-	if code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil }, hookStreams{bytes.NewReader(seedPayload), &out, &errBuf}); code != 0 {
+	if code := runGate(context.Background(), harness.HarnessClaudeCode, opts, hookStreams{bytes.NewReader(seedPayload), &out, &errBuf}); code != 0 {
 		b.Fatalf("seed call failed: code=%d stderr=%q", code, errBuf.String())
 	}
 	if hits.Load() != 1 {
@@ -416,7 +419,7 @@ func BenchmarkJudgmentCache_CrossSessionHitVs200msRemote(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		var stdout, stderr bytes.Buffer
-		code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil }, hookStreams{bytes.NewReader(subagentPayload), &stdout, &stderr})
+		code := runGate(context.Background(), harness.HarnessClaudeCode, opts, hookStreams{bytes.NewReader(subagentPayload), &stdout, &stderr})
 		if code != 0 {
 			b.Fatalf("cached cross-session call failed: code=%d stderr=%q", code, stderr.String())
 		}

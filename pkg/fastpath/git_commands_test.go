@@ -17,6 +17,7 @@ func prefixed(prefix string, args ...string) []string {
 }
 
 func TestGitLogTakesTypedHistoryOptions(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, prefixed("git log",
 		"-n 5", "-n5", "--max-count=5", "--max-count 5", "--format=oneline", "--pretty=fuller",
@@ -33,6 +34,7 @@ func TestGitLogTakesTypedHistoryOptions(t *testing.T) {
 // Git takes the value of -U, --unified, --word-diff and --color only when attached; a
 // separate word is a revision or path, so it is checked as an operand.
 func TestGitDiffTakesWhitespaceContextAndColorOptions(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "3"))
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "plain"))
@@ -49,6 +51,7 @@ func TestGitDiffTakesWhitespaceContextAndColorOptions(t *testing.T) {
 }
 
 func TestGitStatusTakesUntrackedFileModes(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, prefixed("git status",
 		"-u", "-uno", "-unormal", "-uall", "--untracked-files", "--untracked-files=no", "--untracked-files=normal",
@@ -59,6 +62,7 @@ func TestGitStatusTakesUntrackedFileModes(t *testing.T) {
 }
 
 func TestGitStatusChecksPathsWithTheNewFlags(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	requireTrustedCommands(t, ws, prefixed("git status", "-uno -- notes.txt"), prefixed("git status",
@@ -67,6 +71,7 @@ func TestGitStatusChecksPathsWithTheNewFlags(t *testing.T) {
 }
 
 func TestGitRevParseTakesReadOnlyQueries(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	// --short takes its value only attached, so in "--short 8" the 8 is an operand.
@@ -89,6 +94,7 @@ func TestGitRevParseTakesReadOnlyQueries(t *testing.T) {
 }
 
 func TestGitDescribeAndMergeBaseTakeRefOperands(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	// --abbrev takes its value only attached, so in "--abbrev 4" the 4 is an operand.
@@ -106,6 +112,7 @@ func TestGitDescribeAndMergeBaseTakeRefOperands(t *testing.T) {
 }
 
 func TestGitLsFilesListsContainedPathspecs(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, outside, filepath.Join(ws, "elsewhere"))
 	requireTrustedCommands(t, ws, prefixed("git ls-files",
@@ -121,6 +128,7 @@ func TestGitLsFilesListsContainedPathspecs(t *testing.T) {
 // git tag lists tags only without operands or after an explicit list flag; an operand
 // alone creates a tag.
 func TestGitTagOnlyLists(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	requireTrustedCommands(t, ws, prefixed("git tag",
 		"", "-l", "--list", "-n", "-n5", "--sort=refname", "--sort=-creatordate", "--sort=taggerdate -n3",
@@ -135,6 +143,7 @@ func TestGitTagOnlyLists(t *testing.T) {
 
 // git blame fast-paths one file, with an optional revision before the separator.
 func TestGitBlameReadsOneContainedFile(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	linkOrSkip(t, filepath.Join(outside, "notes.txt"), filepath.Join(ws, "linked"))
 	linkOrSkip(t, outside, filepath.Join(ws, "elsewhere"))
@@ -161,6 +170,7 @@ func TestGitBlameReadsOneContainedFile(t *testing.T) {
 }
 
 func TestGitGlobalFlagsAndWritesStayDeferred(t *testing.T) {
+	t.Parallel()
 	ws, _ := inspectionWorkspace(t)
 	var deferred []string
 	for _, subcommand := range []string{"status", "diff", "log", "show", "rev-parse HEAD", "describe", "ls-files", "merge-base a b", "tag", "blame notes.txt"} {
@@ -177,6 +187,7 @@ func TestGitGlobalFlagsAndWritesStayDeferred(t *testing.T) {
 }
 
 func TestGitCommandsCheckEveryShellReading(t *testing.T) {
+	t.Parallel()
 	ws, outside := inspectionWorkspace(t)
 	const separator = "--"
 	const sampleFile = "notes.txt"

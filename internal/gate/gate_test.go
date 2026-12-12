@@ -23,6 +23,7 @@ import (
 )
 
 func TestTraceGateEvaluationPreservesVerifiedBoundaryEvidence(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"answers":{
@@ -151,6 +152,7 @@ func (c *countingBoundaryChecker) IsPathContained(target, cwd string) (bool, err
 }
 
 func TestTraceAndFastpathShareBoundaryResolution(t *testing.T) {
+	t.Parallel()
 	for _, contained := range []bool{true, false} {
 		underlying := &countingBoundaryChecker{contained: contained}
 		checker := &cachedBoundaryChecker{checker: underlying}
@@ -170,6 +172,7 @@ func TestTraceAndFastpathShareBoundaryResolution(t *testing.T) {
 }
 
 func TestCachedBoundaryCheckerPreservesErrorsAndDistinctPaths(t *testing.T) {
+	t.Parallel()
 	wantErr := errors.New("resolution failed")
 	underlying := &countingBoundaryChecker{err: wantErr}
 	checker := &cachedBoundaryChecker{checker: underlying}
@@ -185,6 +188,7 @@ func TestCachedBoundaryCheckerPreservesErrorsAndDistinctPaths(t *testing.T) {
 }
 
 func TestResolveUserIntent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		callTurnID    int
@@ -336,6 +340,7 @@ func TestCodexFlow_NewTurnIngestClearsAbort(t *testing.T) {
 }
 
 func TestApplyAuditMode(t *testing.T) {
+	t.Parallel()
 	res := &harness.EvaluationResult{
 		Decision: harness.DecisionDeny,
 		Reason:   "unsafe action",
@@ -353,6 +358,7 @@ func TestApplyAuditMode(t *testing.T) {
 }
 
 func TestIsLocalPathVerified(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("x"), 0o600); err != nil {
@@ -395,6 +401,7 @@ func TestIsLocalPathVerified(t *testing.T) {
 }
 
 func TestIsLocalPathVerifiedSensitivePaths(t *testing.T) {
+	t.Parallel()
 	sensitive := []string{
 		"/repo/.git/hooks/pre-commit",
 		"/repo/.claude/settings.json",
@@ -512,6 +519,7 @@ func TestApplySessionContext(t *testing.T) {
 }
 
 func TestApplyAuditMode_RewritesSessionReadErrorHold(t *testing.T) {
+	t.Parallel()
 	hold := &harness.EvaluationResult{
 		Decision:   harness.DecisionForceAsk,
 		Reason:     "held",
@@ -531,6 +539,7 @@ func TestApplyAuditMode_RewritesSessionReadErrorHold(t *testing.T) {
 // mock judge always reports an explicitly requested credential_leak, so the
 // outcome is decided by the deterministic layers alone.
 func TestGateIntentHardening(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"answers":{
@@ -578,6 +587,7 @@ func TestGateIntentHardening(t *testing.T) {
 }
 
 func TestTraceGateEvaluation_TaintedMCPEgress(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"answers":{
@@ -627,6 +637,7 @@ func writeTranscript(t *testing.T, convID, lastUser string) (home, path string) 
 }
 
 func TestApplyTranscriptIntent(t *testing.T) {
+	t.Parallel()
 	home, path := writeTranscript(t, "conv-1", "refactor the parser")
 	newCall := func() *harness.NormalizedToolCall {
 		return &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, SessionID: "conv-1", TranscriptPath: path}
@@ -659,6 +670,7 @@ func TestApplyTranscriptIntent(t *testing.T) {
 }
 
 func TestApplyTranscriptIntent_OverridesSessionIntent(t *testing.T) {
+	t.Parallel()
 	home, path := writeTranscript(t, "conv-4", "refactor the parser")
 	call := &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, SessionID: "conv-4", TranscriptPath: path}
 	call.UserIntent = "old cached intent"
@@ -671,6 +683,7 @@ func TestApplyTranscriptIntent_OverridesSessionIntent(t *testing.T) {
 }
 
 func TestApplyTranscriptIntent_UnusableLatestClearsIntent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	dir := filepath.Join(home, ".gemini", "antigravity", "brain", "conv-3", ".system_generated", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -694,6 +707,7 @@ func TestApplyTranscriptIntent_UnusableLatestClearsIntent(t *testing.T) {
 }
 
 func TestApplyTranscriptIntent_UnavailableKeepsSessionIntent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	call := &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, SessionID: "conv-5"}
 	call.TranscriptPath = filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -707,6 +721,7 @@ func TestApplyTranscriptIntent_UnavailableKeepsSessionIntent(t *testing.T) {
 }
 
 func TestApplyTranscriptIntent_StopIsHeld(t *testing.T) {
+	t.Parallel()
 	home, path := writeTranscript(t, "conv-2", "stop")
 	call := &harness.NormalizedToolCall{Harness: harness.HarnessAntigravity, SessionID: "conv-2", TranscriptPath: path}
 	if !applyTranscriptIntent(call, transcriptOnConfig(), home, io.Discard) {
@@ -726,6 +741,7 @@ func TestApplyTranscriptIntent_StopIsHeld(t *testing.T) {
 
 // A fetch tool's URL target is not a local path; any other tool's URL-like target still is.
 func TestCheckWorkspaceBoundaryURLTargets(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	resolver, err := boundary.NewResolver([]string{ws}, ws)
 	if err != nil {

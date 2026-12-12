@@ -73,50 +73,53 @@ func TestHookLaunch(t *testing.T) {
 		"codex":       {"PreToolUse", "Stop", "UserPromptSubmit"},
 		"antigravity": {"PostToolUse", "PreToolUse"},
 	}
-	for _, agent := range initAgents {
-		path := initSettingsPath(agent, "project", project, home)
-		if _, err := installAgentHooks(path, agent, exe); err != nil {
-			t.Fatalf("%s: %v", agent, err)
-		}
-		handlers := generatedHandlers(t, path, agent)
-		var events []string
-		for event, list := range handlers {
-			events = append(events, event)
-			if len(list) != 1 {
-				t.Fatalf("%s %s: init wrote %d handlers, want 1", agent, event, len(list))
+	t.Run("launch", func(t *testing.T) {
+		for _, agent := range initAgents {
+			path := initSettingsPath(agent, "project", project, home)
+			if _, err := installAgentHooks(path, agent, exe); err != nil {
+				t.Fatalf("%s: %v", agent, err)
+			}
+			handlers := generatedHandlers(t, path, agent)
+			var events []string
+			for event, list := range handlers {
+				events = append(events, event)
+				if len(list) != 1 {
+					t.Fatalf("%s %s: init wrote %d handlers, want 1", agent, event, len(list))
+				}
+			}
+			sort.Strings(events)
+			if !reflect.DeepEqual(events, wantEvents[agent]) {
+				t.Fatalf("%s: init wrote hooks for %v, want %v", agent, events, wantEvents[agent])
+			}
+			for event, list := range handlers {
+				handler := list[0]
+				// A generated handler that init itself can't recognise would be
+				// duplicated by the next init and missed by doctor.
+				args, _, ok := readManagedHook(handler, agent)
+				if !ok {
+					t.Fatalf("%s %s: generated handler %v is not recognised as jev-guard", agent, event, handler)
+				}
+				want := fmt.Sprintf("jev-guard stub args=%q", args)
+				for _, launch := range harnessLaunches(t, agent, handler) {
+					t.Run(agent+"/"+event+"/"+launch.name, func(t *testing.T) {
+						t.Parallel()
+						cmd := launch.cmd
+						cmd.Dir, cmd.Env = project, env
+						var out bytes.Buffer
+						cmd.Stdout, cmd.Stderr = &out, &out
+						if err := cmd.Run(); err != nil {
+							t.Fatalf("%s: %v\n%s", launch.name, err, out.String())
+						}
+						// A shell that prints the path instead of running it, or
+						// mangles the arguments, does not produce this line.
+						if strings.TrimSpace(out.String()) != want {
+							t.Fatalf("%s did not start jev-guard with %v; output:\n%s", launch.name, args, out.String())
+						}
+					})
+				}
 			}
 		}
-		sort.Strings(events)
-		if !reflect.DeepEqual(events, wantEvents[agent]) {
-			t.Fatalf("%s: init wrote hooks for %v, want %v", agent, events, wantEvents[agent])
-		}
-		for event, list := range handlers {
-			handler := list[0]
-			// A generated handler that init itself can't recognise would be
-			// duplicated by the next init and missed by doctor.
-			args, _, ok := readManagedHook(handler, agent)
-			if !ok {
-				t.Fatalf("%s %s: generated handler %v is not recognised as jev-guard", agent, event, handler)
-			}
-			want := fmt.Sprintf("jev-guard stub args=%q", args)
-			for _, launch := range harnessLaunches(t, agent, handler) {
-				t.Run(agent+"/"+event+"/"+launch.name, func(t *testing.T) {
-					cmd := launch.cmd
-					cmd.Dir, cmd.Env = project, env
-					var out bytes.Buffer
-					cmd.Stdout, cmd.Stderr = &out, &out
-					if err := cmd.Run(); err != nil {
-						t.Fatalf("%s: %v\n%s", launch.name, err, out.String())
-					}
-					// A shell that prints the path instead of running it, or
-					// mangles the arguments, does not produce this line.
-					if strings.TrimSpace(out.String()) != want {
-						t.Fatalf("%s did not start jev-guard with %v; output:\n%s", launch.name, args, out.String())
-					}
-				})
-			}
-		}
-	}
+	})
 
 	// doctor must find every hook, with and without Git Bash reachable.
 	pathVariants := map[string]string{"git on PATH": os.Getenv("PATH")}
