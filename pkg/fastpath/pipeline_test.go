@@ -152,6 +152,9 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	}
 	linkOrSkip(t, filepath.Join(ws, ".env"), filepath.Join(ws, "settings"))
 	gitDir := filepath.Join(ws, ".git")
+	worktreeConfig := filepath.Join(gitDir, "worktrees", "feature", "config.worktree")
+	writeTestFile(t, worktreeConfig)
+	linkOrSkip(t, worktreeConfig, filepath.Join(ws, "worktree-settings"))
 	if err := os.MkdirAll(gitDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +164,7 @@ func TestPipelineStagesCannotHideSensitivePaths(t *testing.T) {
 	filter := NewDefaultFilter()
 	for _, command := range []string{
 		"cat settings|wc -l", "cat settings | wc -l", "cat notes.txt settings|wc -l", "cat notes.txt|grep x|cat settings",
-		"cat .env|wc -l", "cat notes.txt|grep .env",
+		"cat .env|wc -l", "cat notes.txt|grep .env", "cat worktree-settings | wc -l",
 	} {
 		assertSensitiveAsk(t, filter, command, shellCall(ws, command))
 	}
