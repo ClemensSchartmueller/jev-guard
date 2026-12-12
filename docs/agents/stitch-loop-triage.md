@@ -14,11 +14,32 @@ Stitch Loop runs standing **loops** (objective + autonomy level) against this re
 
 Always pass `--json`, which keeps the CLI out of its interactive TUI. Field masks (`--fields`) reject unknown fields with `VALIDATION_ERROR`, so fetch whole records and project with `jq`.
 
-1. **Loops**: `stitch find loops --json`. Note each loop's `id`, `title`, `autonomyLevel`, and `isBlocked`.
+Listings are paged. Without `--page-size`, `stitch find` stops at 50 items and sets `data.isTruncated: true`, but gives no `nextPageToken`. Records past the first 50 are dropped silently, and a P0 among them would be missed. Fetch every listing with this helper, which follows `nextPageToken` to the last page. It fails if any page fails, and it fails if the last page is still truncated:
+
+```bash
+set -o pipefail
+# stitch_all <resource>: every item as one JSON array; non-zero exit on any failure.
+stitch_all() {
+  local tok="" page out
+  out=$(mktemp) || return
+  while :; do
+    page=$(stitch find "$1" --json --page-size 100 ${tok:+--page-token "$tok"}) &&
+      jq -c 'if .success == true then .data.items[] else error("stitch find failed") end' <<<"$page" >>"$out" &&
+      tok=$(jq -r '.data.nextPageToken // empty' <<<"$page") || { rm -f "$out"; return 1; }
+    [ -n "$tok" ] && continue
+    jq -e '.data.isTruncated == false' >/dev/null <<<"$page" || { echo "stitch find $1: truncated, no nextPageToken" >&2; rm -f "$out"; return 1; }
+    jq -s . "$out"; rm -f "$out"; return
+  done
+}
+```
+
+If any step below exits non-zero, stop and report the failure. Do not report it as "no findings".
+
+1. **Loops**: `stitch_all loops`. Note each loop's `id`, `title`, `autonomyLevel`, and `isBlocked`.
 2. **Insights**:
-   `stitch find insights --json | jq -r '.data.items[] | [.priority,.altitude,.state,(.read//false),((.goals//[])[0]//""|split("/")|last),.id,.title] | @tsv' | sort`.
-   `goals[0]` is the owning loop id (empty column if the insight has no goal); `read: false` marks insights nobody has opened yet. Fetch one in full with `stitch get insight <id> --json`.
-3. **Solutions**: `stitch find solutions --json`. `insights[]` links each to its insight, `spec.summary` is the proposal, `comparisonData.axes` grades value / scope / risk, `solutionSetInfo.recommendedRank` is Stitch's pick, and `taskCreated: true` means Stitch opened a branch or PR for it. Full spec: `stitch get solution <id> --json`.
+   `stitch_all insights | jq -r 'def v: if type == "object" then .value else . end; .[] | [(.priority|v),(.altitude|v),.state,(.read//false),((.goals//[])[0]//""|split("/")|last),.id,.title] | @tsv' | sort`.
+   `priority` and `altitude` can come back either as a string or as `{"value": ...}`. `v` reads either shape. `goals[0]` is the owning loop id (empty column if the insight has no goal); `read: false` marks insights nobody has opened yet. Fetch one in full with `stitch get insight <id> --json`.
+3. **Solutions**: `stitch_all solutions`. `insights[]` links each to its insight, `spec.summary` is the proposal, `comparisonData.axes` grades value / scope / risk, `solutionSetInfo.recommendedRank` is Stitch's pick, and `taskCreated: true` means Stitch opened a branch or PR for it. Full spec: `stitch get solution <id> --json`.
 4. **Cross-check** every P0/P1 insight and every `taskCreated` solution against the repo before reporting: all open issues and PRs (`gh issue list --limit 1000`, `gh pr list --limit 1000`, including `stitch/*` heads; the default limit is 30), commits on `main` and active branches, and the maintainer's private security notes. Mark each as new, already tracked (name the issue/PR/commit), or already fixed.
 5. **Classify**:
    - **Urgent**: any P0; any P1 from the security loop; any blocked loop.
