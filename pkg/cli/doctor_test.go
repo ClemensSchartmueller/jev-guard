@@ -417,7 +417,11 @@ func TestDoctorAuditTargetPreservesContents(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || !strings.Contains(out, "[OK]   Audit log:") {
+	status := "[OK]   Audit log:"
+	if runtime.GOOS == "windows" {
+		status = "[WARN] Audit log: creation permission unverified" // ACLs are not read on Windows
+	}
+	if code != 0 || !strings.Contains(out, status) || strings.Contains(out, "[FAIL] Audit log") {
 		t.Fatalf("writable audit target should pass, exit %d:\n%s", code, out)
 	}
 	got, err := os.ReadFile(path)
@@ -741,7 +745,13 @@ func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	if code != 0 || strings.Contains(out, "rotation lock") {
+	lockIssue := strings.Contains(out, "rotation lock")
+	if runtime.GOOS == "windows" {
+		// Windows always notes that lock write access (an ACL question) is unverified;
+		// any other mention of the lock is still a problem.
+		lockIssue = strings.Count(out, "rotation lock") != strings.Count(out, "rotation lock "+path+".lock unverified (Windows ACLs)")
+	}
+	if code != 0 || lockIssue {
 		t.Fatalf("a missing lock should pass, exit %d:\n%s", code, out)
 	}
 	if _, err := os.Lstat(path + ".lock"); !os.IsNotExist(err) {
