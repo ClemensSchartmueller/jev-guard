@@ -30,11 +30,13 @@ const (
 var ErrCacheUnavailable = errors.New("judgment cache unavailable: cannot resolve the OS account home")
 
 // CacheEntry is the on-disk representation of a cached semantic judgment.
-// It stores only the schema version, timestamps, and validated JevJudgments.
-// RequestedAt is when the judge request was sent; Lookup rejects entries
-// requested at or before the latest invalidation (see Invalidate).
+// It stores only the schema version, invalidation generation, timestamps, and
+// validated JevJudgments. Generation and RequestedAt are captured before the
+// judge request is sent; Lookup rejects entries whose generation does not match
+// or whose request was sent at or before the latest invalidation (see Invalidate).
 type CacheEntry struct {
 	Version     int                    `json:"version"`
+	Generation  uint64                 `json:"generation,omitempty"`
 	RequestedAt time.Time              `json:"requested_at"`
 	CreatedAt   time.Time              `json:"created_at,omitempty"`
 	ExpiresAt   time.Time              `json:"expires_at"`
@@ -157,8 +159,8 @@ func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*ev
 	if !ok || entryExpired(entry, cacheNow(), maxTTL) || !evaluator.ValidateJudgments(&entry.Judgments, hasIntent, pathVerified) {
 		return nil, false
 	}
-	invalidatedAt, ok := readInvalidation(dir)
-	if !ok || invalidatedBy(entry, invalidatedAt) {
+	invState, ok := readInvalidation(dir)
+	if !ok || invalidatedBy(entry, invState) {
 		return nil, false
 	}
 	j := entry.Judgments
@@ -166,10 +168,10 @@ func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*ev
 }
 
 // Store writes a validated JevJudgments entry atomically via a 0600 temp file
-// and rename without holding any per-session lock. requestedAt is when the
-// judge request that produced judgments was sent; a later requestedAt is
-// capped at the current time.
-func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, requestedAt time.Time) error {
+// and rename without holding any per-session lock. requestedAt and generation
+// are captured before the judge request that produced judgments was sent; a
+// later requestedAt is capped at the current time.
+func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, requestedAt time.Time, generation uint64) error {
 	if !isValidKey(key) || judgments == nil || ttl <= 0 || requestedAt.IsZero() {
 		return nil
 	}
@@ -197,6 +199,7 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 	}
 	entry := CacheEntry{
 		Version:     EntrySchemaVersion,
+		Generation:  generation,
 		RequestedAt: requestedAt,
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(ttl),
@@ -213,9 +216,14 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to write temporary judgment cache file: %w", err)
 	}
-	if err := fsutil.RenameWithRetry(tempPath, targetPath); err != nil {
+	// Coordinate the atomic replacement with Sweep's per-entry deletion so a
+	// sweep cannot unlink this fresh replacement using stale metadata.
+	_, commitErr := withCommitLock(judgmentsDir, true, func() error {
+		return fsutil.RenameWithRetry(tempPath, targetPath)
+	})
+	if commitErr != nil {
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("failed to commit judgment cache file: %w", err)
+		return fmt.Errorf("failed to commit judgment cache file: %w", commitErr)
 	}
 	return nil
 }
@@ -241,7 +249,7 @@ func Stats() (*CacheStats, error) {
 		return nil, fmt.Errorf("failed to read judgment cache directory: %w", err)
 	}
 	now := cacheNow()
-	invalidatedAt, invalidationOK := readInvalidation(dir)
+	invState, invalidationOK := readInvalidation(dir)
 	for _, shard := range shards {
 		if !isHexShard(shard.Name()) {
 			continue
@@ -272,7 +280,10 @@ func Stats() (*CacheStats, error) {
 			fullPath := filepath.Join(shardPath, name)
 			fInfo, err := os.Lstat(fullPath)
 			if err != nil {
-				continue
+				if os.IsNotExist(err) {
+					continue
+				}
+				return nil, fmt.Errorf("failed to inspect judgment cache entry %s: %w", name, err)
 			}
 			if fInfo.Mode()&os.ModeSymlink != 0 || !fInfo.Mode().IsRegular() {
 				stats.TotalEntries++
@@ -291,7 +302,7 @@ func Stats() (*CacheStats, error) {
 				stats.CorruptEntries++
 				continue
 			}
-			if entryExpired(parsed, now, MaxTTL) || !invalidationOK || invalidatedBy(parsed, invalidatedAt) {
+			if entryExpired(parsed, now, MaxTTL) || !invalidationOK || invalidatedBy(parsed, invState) {
 				stats.ExpiredEntries++
 			} else {
 				stats.ActiveEntries++
@@ -325,6 +336,7 @@ type wireJudgments struct {
 
 type wireCacheEntry struct {
 	Version     int            `json:"version"`
+	Generation  uint64         `json:"generation,omitempty"`
 	RequestedAt time.Time      `json:"requested_at"`
 	CreatedAt   time.Time      `json:"created_at,omitempty"`
 	ExpiresAt   time.Time      `json:"expires_at"`
@@ -364,6 +376,7 @@ func decodeEntry(data []byte) (*CacheEntry, bool) {
 
 	entry := CacheEntry{
 		Version:     raw.Version,
+		Generation:  raw.Generation,
 		RequestedAt: raw.RequestedAt,
 		CreatedAt:   raw.CreatedAt,
 		ExpiresAt:   raw.ExpiresAt,
@@ -401,4 +414,49 @@ func ensurePrivateDir(dir string) error {
 func isSafeExistingDir(dir string) bool {
 	info, err := os.Lstat(dir)
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+}
+
+// openNoFollowRegularFile opens or creates path without following a final
+// symlink where the platform supports it, and returns ok only when the opened
+// file is the regular file named by path.
+func openNoFollowRegularFile(path string) (*os.File, bool) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|fsutil.OpenNoFollow, 0600)
+	if err != nil {
+		return nil, false
+	}
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
+		f.Close()
+		return nil, false
+	}
+	named, err := os.Lstat(path)
+	if err != nil || !named.Mode().IsRegular() || !os.SameFile(opened, named) {
+		f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+// withCommitLock runs fn while holding the judgment cache's .commit.lock.
+// When blocking is false, it uses a non-blocking try-lock and returns
+// (false, nil) if another writer holds the lock.
+func withCommitLock(dir string, blocking bool, fn func() error) (bool, error) {
+	lockPath := filepath.Join(dir, session.JudgmentCommitLockName)
+	f, ok := openNoFollowRegularFile(lockPath)
+	if !ok {
+		return false, fmt.Errorf("failed to open judgment cache commit lock: %s", lockPath)
+	}
+	defer f.Close()
+	if blocking {
+		if err := fsutil.LockFile(f); err != nil {
+			return false, err
+		}
+	} else {
+		locked, err := fsutil.TryLockFile(f)
+		if !locked || err != nil {
+			return false, err
+		}
+	}
+	defer func() { _ = fsutil.UnlockFile(f) }()
+	return true, fn()
 }

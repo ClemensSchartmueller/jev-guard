@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jev-guard/internal/testprofile"
+	"jev-guard/pkg/session"
 )
 
 func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
@@ -21,7 +22,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 
 	// Create 2 expired entries and 5 active entries with staggered expirations.
 	for i := 0; i < 2; i++ {
-		if err := Store(testKey(fmt.Sprintf("expired-%d", i)), sampleJudgments(false, false), 10*time.Second, time.Now()); err != nil {
+		if err := Store(testKey(fmt.Sprintf("expired-%d", i)), sampleJudgments(false, false), 10*time.Second, now, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -30,7 +31,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 		k := testKey(fmt.Sprintf("active-%d", i))
 		activeKeys[i] = k
 		ttl := time.Duration(60+i*30) * time.Second
-		if err := Store(k, sampleJudgments(false, false), ttl, time.Now()); err != nil {
+		if err := Store(k, sampleJudgments(false, false), ttl, now, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,7 +58,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 func TestSweepRespectsBoundedOpBudget(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	for i := 0; i < 20; i++ {
-		if err := Store(testKey(fmt.Sprintf("budget-%d", i)), sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
+		if err := Store(testKey(fmt.Sprintf("budget-%d", i)), sampleJudgments(false, false), 5*time.Minute, time.Now(), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +90,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	cacheNow = func() time.Time { return now }
 	sweepNow = func() time.Time { return now }
 
-	if err := Store(testKey("stale"), sampleJudgments(false, false), 5*time.Second, time.Now()); err != nil {
+	if err := Store(testKey("stale"), sampleJudgments(false, false), 5*time.Second, now, 0); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(10 * time.Second)
@@ -105,7 +106,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	}
 
 	// Add another expired entry within sweepInterval: second MaybeSweep should be rate-limited.
-	if err := Store(testKey("stale-2"), sampleJudgments(false, false), 5*time.Second, time.Now()); err != nil {
+	if err := Store(testKey("stale-2"), sampleJudgments(false, false), 5*time.Second, now, 0); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(10 * time.Second)
@@ -119,7 +120,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	}
 
 	// Advance past sweepInterval by backdating the stamp file's modtime.
-	stamp := filepath.Join(CacheDir(), sweepStampName)
+	stamp := filepath.Join(CacheDir(), session.JudgmentSweepStampName)
 	past := time.Now().Add(-sweepInterval - time.Second)
 	if err := os.Chtimes(stamp, past, past); err != nil {
 		t.Fatal(err)
@@ -131,5 +132,178 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	}
 	if stats.TotalEntries != 0 {
 		t.Fatalf("expected MaybeSweep after interval to prune expired entry, got %+v", stats)
+	}
+}
+
+func TestMaybeSweepDoesNotRateLimitAfterPartialStampWrite(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	t.Cleanup(func() { cacheNow, sweepNow = origCacheNow, origSweepNow })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	if err := Store(testKey("partial-stamp"), sampleJudgments(false, false), 5*time.Second, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a 1-byte partial write left in .sweep with a fresh mtime.
+	stamp := filepath.Join(CacheDir(), session.JudgmentSweepStampName)
+	if err := os.WriteFile(stamp, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Second)
+
+	MaybeSweep(512, 4<<20)
+	stats, err := Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalEntries != 0 {
+		t.Fatalf("partial 1-byte .sweep stamp must not rate-limit MaybeSweep, got %+v", stats)
+	}
+}
+
+func TestSweepPrunesInvalidatedEntriesBeforeQuota(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	t.Cleanup(func() { cacheNow, sweepNow = origCacheNow, origSweepNow })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	requestedBefore := now
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
+	now = now.Add(time.Second)
+	if err := Invalidate(); err != nil {
+		t.Fatal(err)
+	}
+	genAfter, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected post-invalidation generation")
+	}
+
+	// Store a late invalidated entry with a longer TTL, and one valid live entry with a shorter TTL.
+	now = now.Add(time.Second)
+	lateKey := testKey("late-invalidated")
+	validKey := testKey("valid-after")
+	if err := Store(lateKey, sampleJudgments(false, false), 2*time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := Store(validKey, sampleJudgments(false, false), 10*time.Minute, now, genAfter); err != nil {
+		t.Fatal(err)
+	}
+
+	// With maxEntries=1, Sweep must remove the invalidated entry and preserve the valid entry.
+	removed := Sweep(1, 4<<20)
+	if removed != 1 {
+		t.Fatalf("Sweep removed %d entries, want 1", removed)
+	}
+	if _, ok := Lookup(validKey, false, false, time.Hour); !ok {
+		t.Fatal("expected valid entry to survive quota sweep")
+	}
+	if path, _ := entryPath(lateKey); func() bool { _, err := os.Lstat(path); return !os.IsNotExist(err) }() {
+		t.Fatal("expected invalidated entry to be removed by Sweep")
+	}
+
+	// An unreadable/corrupt invalidation stamp must NOT cause Sweep to delete live entries.
+	stamp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)
+	if err := os.WriteFile(stamp, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if removed := Sweep(10, 4<<20); removed != 0 {
+		t.Fatalf("Sweep removed %d entries under unreadable invalidation stamp, want 0", removed)
+	}
+	if path, _ := entryPath(validKey); func() bool { _, err := os.Lstat(path); return err != nil }() {
+		t.Fatal("Sweep must not delete entries when invalidation stamp is unreadable")
+	}
+}
+
+func TestSweepDoesNotEvictBelowQuotaOnPartialScan(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow, origMaxOps := cacheNow, sweepNow, sweepMaxOps
+	t.Cleanup(func() { cacheNow, sweepNow, sweepMaxOps = origCacheNow, origSweepNow, origMaxOps })
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	// Shard 00 has 2 live entries and shard 01 has 1 live entry; total is 3 == maxEntries.
+	k1 := fmt.Sprintf("00%062x", 1)
+	k2 := fmt.Sprintf("00%062x", 2)
+	k3 := fmt.Sprintf("01%062x", 3)
+	for _, k := range []string{k1, k2, k3} {
+		if err := Store(k, sampleJudgments(false, false), time.Hour, now, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Budget allows scanning only the first shard (00) per pass.
+	sweepMaxOps = 10
+	for pass := 0; pass < 4; pass++ {
+		if removed := Sweep(3, 4<<20); removed != 0 {
+			t.Fatalf("pass %d: Sweep evicted %d live entries when total (3) <= limit (3)", pass, removed)
+		}
+	}
+	for _, k := range []string{k1, k2, k3} {
+		if _, ok := Lookup(k, false, false, time.Hour); !ok {
+			t.Fatalf("entry %s was evicted despite cache being within quota", k)
+		}
+	}
+}
+
+func TestSweepDoesNotDeleteFreshReplacement(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	origCacheNow, origSweepNow, origHook := cacheNow, sweepNow, sweepBeforeRemoveHook
+	t.Cleanup(func() {
+		cacheNow = origCacheNow
+		sweepNow = origSweepNow
+		sweepBeforeRemoveHook = origHook
+	})
+	cacheNow = func() time.Time { return now }
+	sweepNow = func() time.Time { return now }
+
+	// Case 1: expired entry replaced by Store right before Sweep deletes it.
+	expiredKey := testKey("race-expired")
+	if err := Store(expiredKey, sampleJudgments(false, false), 10*time.Second, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(20 * time.Second)
+	expiredPath, _ := entryPath(expiredKey)
+	replaced := false
+	sweepBeforeRemoveHook = func(p string) {
+		if p == expiredPath && !replaced {
+			replaced = true
+			if err := Store(expiredKey, sampleJudgments(false, false), time.Hour, now, 0); err != nil {
+				t.Errorf("concurrent Store failed: %v", err)
+			}
+		}
+	}
+	if removed := Sweep(512, 4<<20); removed != 0 {
+		t.Fatalf("expected Sweep not to remove freshly replaced entry, removed %d", removed)
+	}
+	if _, ok := Lookup(expiredKey, false, false, time.Hour); !ok {
+		t.Fatal("freshly replaced entry must remain readable after Sweep")
+	}
+
+	// Case 2: quota-selected entry replaced by Store right before Sweep evicts it.
+	otherKey := testKey("race-other")
+	if err := Store(otherKey, sampleJudgments(false, false), 2*time.Hour, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	replacedQuota := false
+	sweepBeforeRemoveHook = func(p string) {
+		if p == expiredPath && !replacedQuota {
+			replacedQuota = true
+			if err := Store(expiredKey, sampleJudgments(false, false), 3*time.Hour, now, 0); err != nil {
+				t.Errorf("concurrent Store during quota eviction failed: %v", err)
+			}
+		}
+	}
+	Sweep(1, 4<<20)
+	if _, ok := Lookup(expiredKey, false, false, 3*time.Hour); !ok {
+		t.Fatal("freshly replaced entry must survive quota eviction")
 	}
 }

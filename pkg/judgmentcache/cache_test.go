@@ -47,7 +47,7 @@ func TestStoreAndLookup(t *testing.T) {
 	if got, ok := Lookup(key, true, false, 5*time.Minute); ok || got != nil {
 		t.Fatalf("expected initial cache miss, got (%+v, %t)", got, ok)
 	}
-	if err := Store(key, want, 5*time.Minute, time.Now()); err != nil {
+	if err := Store(key, want, 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 
@@ -87,7 +87,7 @@ func TestLookupExpiresWithoutDeletingEntry(t *testing.T) {
 	cacheNow = func() time.Time { return now }
 
 	key := testKey("expiry")
-	if err := Store(key, sampleJudgments(false, false), 60*time.Second, time.Now()); err != nil {
+	if err := Store(key, sampleJudgments(false, false), 60*time.Second, time.Now(), 0); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 	if _, ok := Lookup(key, false, false, 60*time.Second); !ok {
@@ -124,7 +124,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 
 	// Lowering maxTTL shortens already-written entries based on CreatedAt.
 	key := testKey("lowered-ttl")
-	if err := Store(key, sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
+	if err := Store(key, sampleJudgments(false, false), 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 	now = now.Add(30 * time.Second)
@@ -250,7 +250,7 @@ func TestConcurrentLockFreeStoreAndLookup(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				if err := Store(key, want, 5*time.Minute, time.Now()); err != nil {
+				if err := Store(key, want, 5*time.Minute, time.Now(), 0); err != nil {
 					errs <- fmt.Errorf("writer %d: %w", id, err)
 					return
 				}
@@ -284,13 +284,13 @@ func TestStatsAndClear(t *testing.T) {
 	t.Cleanup(func() { cacheNow = origNow })
 	cacheNow = func() time.Time { return now }
 
-	if err := Store(testKey("active-1"), sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
+	if err := Store(testKey("active-1"), sampleJudgments(false, false), 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := Store(testKey("active-2"), sampleJudgments(true, false), 5*time.Minute, time.Now()); err != nil {
+	if err := Store(testKey("active-2"), sampleJudgments(true, false), 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := Store(testKey("expired-1"), sampleJudgments(false, false), 10*time.Second, time.Now()); err != nil {
+	if err := Store(testKey("expired-1"), sampleJudgments(false, false), 10*time.Second, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(30 * time.Second)

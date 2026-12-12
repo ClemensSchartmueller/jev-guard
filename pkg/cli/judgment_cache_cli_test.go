@@ -30,7 +30,7 @@ func TestCLI_CacheStatsAndClearJudgments(t *testing.T) {
 		ViolationConfidence:   0.95,
 		Model:                 "jev-2026-01",
 	}
-	if err := judgmentcache.Store(key, j, 5*time.Minute, time.Now()); err != nil {
+	if err := judgmentcache.Store(key, j, 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -63,7 +63,7 @@ func TestCLI_CacheStatsAndClearJudgments(t *testing.T) {
 	}
 
 	// cache clear --all removes both sessions and cached judgments.
-	if err := judgmentcache.Store(key, j, 5*time.Minute, time.Now()); err != nil {
+	if err := judgmentcache.Store(key, j, 5*time.Minute, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	stdout.Reset()

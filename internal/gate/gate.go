@@ -715,6 +715,11 @@ func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedTool
 	evalCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	requestedAt := time.Now()
+	var cacheGen uint64
+	var cacheGenOK bool
+	if cacheKey != "" {
+		cacheGen, cacheGenOK = judgmentcache.CurrentGeneration()
+	}
 	judgments, err = client.EvaluateWithPathVerification(evalCtx, call, pathVerified)
 	if errors.Is(err, evaluator.ErrAuthFailure) {
 		// A rejected key must stop serving judgments cached under it, and
@@ -730,8 +735,8 @@ func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedTool
 	if err != nil || judgments == nil {
 		return judgments, false, cacheWarning, err
 	}
-	if cacheKey != "" {
-		_ = judgmentcache.Store(cacheKey, judgments, cfg.JudgmentCacheTTL(), requestedAt)
+	if cacheKey != "" && cacheGenOK {
+		_ = judgmentcache.Store(cacheKey, judgments, cfg.JudgmentCacheTTL(), requestedAt, cacheGen)
 		judgmentcache.MaybeSweep(cfg.JudgmentCacheMaxEntriesLimit(), cfg.JudgmentCacheMaxBytesLimit())
 	}
 	return judgments, false, "", nil

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,7 +27,7 @@ func TestStoreRemovesTempFileWhenWriteFails(t *testing.T) {
 	}
 
 	key := testKey("partial-write")
-	if err := Store(key, sampleJudgments(false, false), time.Minute, time.Now()); err == nil {
+	if err := Store(key, sampleJudgments(false, false), time.Minute, time.Now(), 0); err == nil {
 		t.Fatal("expected Store to report the write failure")
 	}
 	path, _ := entryPath(key)
@@ -112,7 +111,7 @@ func TestClearReportsRemovalFailure(t *testing.T) {
 	}
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("undeletable")
-	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := entryPath(key)
@@ -132,7 +131,7 @@ func TestClearReportsRemovalFailure(t *testing.T) {
 
 func TestMaybeSweepLeavesSymlinkedStampTargetUntouched(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
-	if err := Store(testKey("stamp"), sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
+	if err := Store(testKey("stamp"), sampleJudgments(false, false), time.Hour, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "target.txt")
@@ -143,7 +142,7 @@ func TestMaybeSweepLeavesSymlinkedStampTargetUntouched(t *testing.T) {
 	if err := os.Chtimes(target, past, past); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(CacheDir(), sweepStampName)); err != nil {
+	if err := os.Symlink(target, filepath.Join(CacheDir(), session.JudgmentSweepStampName)); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
@@ -161,16 +160,14 @@ func TestMaybeSweepLeavesSymlinkedStampTargetUntouched(t *testing.T) {
 func TestSweepMakesQuotaProgressWhenScanExceedsBudget(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	origCacheNow, origSweepNow, origStart := cacheNow, sweepNow, sweepStartShard
-	t.Cleanup(func() { cacheNow, sweepNow, sweepStartShard = origCacheNow, origSweepNow, origStart })
+	origCacheNow, origSweepNow := cacheNow, sweepNow
+	t.Cleanup(func() { cacheNow, sweepNow = origCacheNow, origSweepNow })
 	cacheNow = func() time.Time { return now }
 	sweepNow = func() time.Time { return now }
-	rng := rand.New(rand.NewPCG(1, 2))
-	sweepStartShard = rng.IntN
 
 	const total, limit = 600, 512
 	for i := 0; i < total; i++ {
-		if err := Store(testKey(fmt.Sprintf("quota-%d", i)), sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
+		if err := Store(testKey(fmt.Sprintf("quota-%d", i)), sampleJudgments(false, false), time.Hour, now, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -202,7 +199,7 @@ func TestSweepEvictsFromSingleOversizedShard(t *testing.T) {
 	// Place 30 entries into a single shard so a single pass cannot finish scanning it.
 	for i := 0; i < 30; i++ {
 		key := fmt.Sprintf("ab%062x", i)
-		if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
+		if err := Store(key, sampleJudgments(false, false), time.Hour, now, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -219,7 +216,7 @@ func TestStatsReportsUnreadableShard(t *testing.T) {
 	}
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("unreadable-shard")
-	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := entryPath(key)
@@ -231,6 +228,49 @@ func TestStatsReportsUnreadableShard(t *testing.T) {
 
 	if _, err := Stats(); err == nil {
 		t.Fatal("expected Stats to return an error when a shard directory cannot be read")
+	}
+}
+
+func TestStatsReportsUnsearchableShard(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX directory permissions and a non-root user")
+	}
+	testprofile.UseStateDir(t, t.TempDir())
+	key := testKey("unsearchable-shard")
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now(), 0); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := entryPath(key)
+	shard := filepath.Dir(path)
+	// Mode 0400 allows ReadDir to list entry names while child Lstat fails with EACCES.
+	if err := os.Chmod(shard, 0400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
+
+	if _, err := Stats(); err == nil {
+		t.Fatal("expected Stats to return an error when shard children cannot be inspected")
+	}
+}
+
+func TestClearReportsNonEmptyShardRemovalFailure(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	key := testKey("non-empty-shard")
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now(), 0); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := entryPath(key)
+	shard := filepath.Dir(path)
+	// A subdirectory inside a shard is not deleted by the file loop, causing os.Remove(shard) to fail.
+	if err := os.Mkdir(filepath.Join(shard, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := Clear()
+	if err == nil {
+		t.Fatal("expected Clear to report shard-removal failure when shard cannot be removed")
+	}
+	if removed != 1 {
+		t.Fatalf("expected removed count 1 to be preserved on shard-removal error, got %d", removed)
 	}
 }
 

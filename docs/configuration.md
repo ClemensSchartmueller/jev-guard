@@ -26,8 +26,11 @@ The same directory holds the binary, trust registry, and session data:
     ├── cache/
     │   └── judgments/
     │       ├── <hmac[:2]>/<hmac>.json     # Semantic judgment cache, HMAC-keyed by API key
-    │       ├── .invalidated               # Time of the last authentication-failure invalidation
-    │       └── .sweep                     # Judgment cache sweep coordination lock/stamp
+    │       ├── .invalidated               # Generation and time of the last auth-failure invalidation
+    │       ├── .invalidated.lock          # Lock serializing .invalidated updates
+    │       ├── .commit.lock               # Lock coordinating entry commits with sweep deletions
+    │       ├── .sweep                     # Judgment cache sweep coordination lock/stamp
+    │       └── .sweep.state               # Multi-pass sweep resume position and running totals
     ├── sessions/
     │   ├── <session_hash>.json           # Ephemeral, atomic session intent cache
     │   ├── <session_hash>.json.lock      # Per-session write lock

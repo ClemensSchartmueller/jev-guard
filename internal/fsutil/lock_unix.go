@@ -12,6 +12,21 @@ import (
 // OpenNoFollow prevents os.OpenFile from following a symlink at the final path component.
 const OpenNoFollow = syscall.O_NOFOLLOW
 
+// LockFile takes a blocking exclusive flock on f, retrying on EINTR.
+func LockFile(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		default:
+			return err
+		}
+	}
+}
+
 // TryLockFile takes a non-blocking exclusive flock on f. It reports false
 // with a nil error when another open file description holds the lock.
 func TryLockFile(f *os.File) (bool, error) {

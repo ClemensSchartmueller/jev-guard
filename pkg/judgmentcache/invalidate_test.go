@@ -3,6 +3,7 @@ package judgmentcache
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,8 +27,12 @@ func TestInvalidateRejectsEntriesRequestedBeforeIt(t *testing.T) {
 
 	key := testKey("in-flight")
 	requestedBefore := now
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
 	now = now.Add(time.Second)
-	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := Lookup(key, false, false, time.Hour); !ok {
@@ -44,15 +49,19 @@ func TestInvalidateRejectsEntriesRequestedBeforeIt(t *testing.T) {
 
 	// A sibling whose request was sent before the invalidation stores late.
 	now = now.Add(time.Second)
-	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := Lookup(key, false, false, time.Hour); ok {
 		t.Fatal("an entry requested before the invalidation must not be served")
 	}
 
-	// A request sent after the invalidation is served again.
-	if err := Store(key, sampleJudgments(false, false), time.Hour, now); err != nil {
+	// A request sent after the invalidation captures the new generation and is served again.
+	genAfter, ok := CurrentGeneration()
+	if !ok || genAfter <= genBefore {
+		t.Fatalf("expected generation to advance, before=%d after=%d ok=%t", genBefore, genAfter, ok)
+	}
+	if err := Store(key, sampleJudgments(false, false), time.Hour, now, genAfter); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := Lookup(key, false, false, time.Hour); !ok {
@@ -68,8 +77,12 @@ func TestInvalidateRejectsEntryRequestedAtSameInstant(t *testing.T) {
 	if err := Invalidate(); err != nil {
 		t.Fatal(err)
 	}
+	gen, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected generation after invalidation")
+	}
 	key := testKey("same-instant")
-	if err := Store(key, sampleJudgments(false, false), time.Hour, now); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, now, gen); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := Lookup(key, false, false, time.Hour); ok {
@@ -77,45 +90,158 @@ func TestInvalidateRejectsEntryRequestedAtSameInstant(t *testing.T) {
 	}
 }
 
+// Even if the wall clock steps backward between a request starting and an
+// invalidation running, the generation mismatch still rejects the late store.
+func TestInvalidateFencesInFlightRequestAcrossBackwardClockJump(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	now := time.Date(2026, 12, 12, 12, 0, 10, 0, time.UTC)
+	setCacheNow(t, &now)
+
+	key := testKey("clock-jump")
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
+	requestedBefore := now
+
+	// Clock steps backward to 12:00:00 and an auth failure invalidates the cache.
+	now = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	if err := Invalidate(); err != nil {
+		t.Fatal(err)
+	}
+
+	// At 12:00:01 the earlier request finishes; Store caps requestedAt to 12:00:01
+	// (which is after the 12:00:00 timestamp), but its generation is still genBefore.
+	now = time.Date(2026, 12, 12, 12, 0, 1, 0, time.UTC)
+	if err := Store(key, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); ok {
+		t.Fatal("in-flight request from earlier generation must remain rejected after backward clock jump")
+	}
+
+	// A request started after the invalidation captures the new generation and is served.
+	genAfter, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected generation after invalidation")
+	}
+	if err := Store(key, sampleJudgments(false, false), time.Hour, now, genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); !ok {
+		t.Fatal("request started in new generation after invalidation must be served")
+	}
+}
+
+// Concurrent invalidations must serialize so an earlier timestamp never
+// overwrites a newer stamp or regresses the generation.
+func TestConcurrentInvalidateNeverRegressesStamp(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	t10 := time.Date(2026, 12, 12, 12, 0, 10, 0, time.UTC)
+	t30 := time.Date(2026, 12, 12, 12, 0, 30, 0, time.UTC)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	origHook := invalidationLockedHook
+	t.Cleanup(func() { invalidationLockedHook = origHook })
+	var once sync.Once
+	invalidationLockedHook = func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+
+	errCh := make(chan error, 2)
+	go func() { errCh <- writeInvalidationStamp(t30) }()
+	<-entered
+	go func() { errCh <- writeInvalidationStamp(t10) }()
+	// Let the second goroutine block on .invalidated.lock before releasing the first.
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("writeInvalidationStamp failed: %v", err)
+		}
+	}
+	state, ok := readInvalidation(CacheDir())
+	if !ok {
+		t.Fatal("expected valid invalidation stamp")
+	}
+	if state.Generation != 2 {
+		t.Fatalf("generation = %d, want 2", state.Generation)
+	}
+	if !state.At.Equal(t30) {
+		t.Fatalf("invalidated_at = %v, want %v (must not regress to t10)", state.At, t30)
+	}
+}
+
 // A stamp that cannot be read safely turns every lookup into a miss.
 func TestLookupMissesOnUnsafeInvalidationStamp(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("unsafe-stamp")
-	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now().Add(-time.Second)); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now().Add(-time.Second), 0); err != nil {
 		t.Fatal(err)
 	}
 	stamp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)
-	for name, write := range map[string]func() error{
-		"corrupt": func() error { return os.WriteFile(stamp, []byte("not a time"), 0600) },
-		"symlink": func() error {
-			target := filepath.Join(t.TempDir(), "elsewhere")
-			if err := os.WriteFile(target, []byte(time.Unix(0, 0).UTC().Format(time.RFC3339Nano)), 0600); err != nil {
-				return err
-			}
-			return os.Symlink(target, stamp)
-		},
-	} {
+
+	t.Run("corrupt", func(t *testing.T) {
 		_ = os.Remove(stamp)
-		if err := write(); err != nil {
-			t.Skipf("%s: %v", name, err)
+		if err := os.WriteFile(stamp, []byte("not a valid stamp"), 0600); err != nil {
+			t.Fatalf("write corrupt stamp: %v", err)
 		}
 		if _, ok := Lookup(key, false, false, time.Hour); ok {
-			t.Fatalf("%s stamp: expected a miss", name)
+			t.Fatal("corrupt stamp: expected a miss")
 		}
-	}
+	})
+
+	t.Run("symlink", func(t *testing.T) {
+		_ = os.Remove(stamp)
+		target := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.WriteFile(target, []byte(`{"generation":1,"invalidated_at":"1970-01-01T00:00:00Z"}`+"\n"), 0600); err != nil {
+			t.Fatalf("write symlink target: %v", err)
+		}
+		if err := os.Symlink(target, stamp); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, ok := Lookup(key, false, false, time.Hour); ok {
+			t.Fatal("symlink stamp: expected a miss")
+		}
+	})
 }
 
-// Clear keeps the invalidation stamp, so a user clear cannot reopen the window
-// for entries requested before an authentication failure.
-func TestClearKeepsInvalidationStamp(t *testing.T) {
+// Clear keeps permanent coordination files (.invalidated, .invalidated.lock,
+// .sweep, .commit.lock) and any pending invalidation temp file so concurrent
+// sweeps, invalidations, and commits cannot be disrupted.
+func TestClearKeepsCoordinationFiles(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	if err := Invalidate(); err != nil {
 		t.Fatal(err)
 	}
+	// Trigger creation of .sweep and .commit.lock and stage a pending .invalidated.tmp.* file.
+	gen, _ := CurrentGeneration()
+	if err := Store(testKey("keep-coord"), sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), gen); err != nil {
+		t.Fatal(err)
+	}
+	MaybeSweep(512, 4<<20)
+	pendingTmp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName+".tmp.1.2.3")
+	if err := os.WriteFile(pendingTmp, []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)); err != nil {
-		t.Fatalf("invalidation stamp must survive Clear: %v", err)
+	for _, name := range []string{
+		session.JudgmentInvalidationStampName,
+		session.JudgmentInvalidationLockName,
+		session.JudgmentSweepStampName,
+		session.JudgmentCommitLockName,
+		filepath.Base(pendingTmp),
+	} {
+		if _, err := os.Lstat(filepath.Join(CacheDir(), name)); err != nil {
+			t.Fatalf("%s must survive Clear: %v", name, err)
+		}
 	}
 }

@@ -8,12 +8,36 @@ import (
 	"strings"
 )
 
-// JudgmentInvalidationStampName names the regular file in the judgment cache
-// directory that records the latest invalidation time. ClearJudgmentCache keeps
-// it: it only rejects entries requested before it, so keeping it is always safe,
-// and removing it would let an in-flight store from before the invalidation be
-// served again.
-const JudgmentInvalidationStampName = ".invalidated"
+// Permanent coordination files inside ~/.jevguard/cache/judgments/ that
+// ClearJudgmentCache keeps in place so concurrent sweeps, invalidations, and
+// atomic entry commits never lose their locks or fencing state.
+const (
+	// JudgmentInvalidationStampName records the latest invalidation generation
+	// and timestamp. Keeping it is always safe; removing it would let an
+	// in-flight store from before the invalidation be served again.
+	JudgmentInvalidationStampName = ".invalidated"
+
+	// JudgmentInvalidationLockName serializes updates to JudgmentInvalidationStampName.
+	JudgmentInvalidationLockName = ".invalidated.lock"
+
+	// JudgmentSweepStampName coordinates rate-limited sweep runs.
+	JudgmentSweepStampName = ".sweep"
+
+	// JudgmentCommitLockName coordinates entry replacement in Store with entry
+	// deletion in Sweep so a sweep never removes a freshly published entry.
+	JudgmentCommitLockName = ".commit.lock"
+)
+
+func isPreservedJudgmentCacheFile(name string) bool {
+	switch name {
+	case JudgmentInvalidationStampName,
+		JudgmentInvalidationLockName,
+		JudgmentSweepStampName,
+		JudgmentCommitLockName:
+		return true
+	}
+	return strings.HasPrefix(name, JudgmentInvalidationStampName+".tmp.")
+}
 
 // ErrUnsafeJudgmentCacheDir reports that the judgment cache directory or one of
 // its parents inside the state directory is a symlink or not a directory.
@@ -79,7 +103,7 @@ func ClearJudgmentCache() (int, error) {
 		}
 	}
 	for _, entry := range entries {
-		if entry.Name() == JudgmentInvalidationStampName {
+		if isPreservedJudgmentCacheFile(entry.Name()) {
 			continue
 		}
 		entryPath := filepath.Join(cacheDir, entry.Name())
@@ -115,8 +139,9 @@ func ClearJudgmentCache() (int, error) {
 					removeFile(subPath)
 				}
 			}
-			// A shard left non-empty holds no entry Lookup would read; ignore rmdir failure.
-			_ = os.Remove(entryPath)
+			if err := os.Remove(entryPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", entryPath, err))
+			}
 		case entryInfo.Mode().IsRegular():
 			removeFile(entryPath)
 		}

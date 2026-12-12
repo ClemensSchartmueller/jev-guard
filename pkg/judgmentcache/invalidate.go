@@ -1,11 +1,11 @@
 package judgmentcache
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"jev-guard/internal/fsutil"
@@ -13,13 +13,46 @@ import (
 )
 
 // maxInvalidationStampBytes bounds the invalidation stamp read from disk.
-const maxInvalidationStampBytes = 64
+const maxInvalidationStampBytes = 256
+
+// invalidationState is stored as JSON in .invalidated.
+// Generation increments strictly monotonically under .invalidated.lock so
+// in-flight requests are fenced even if the wall clock steps backward.
+type invalidationState struct {
+	Generation uint64    `json:"generation"`
+	At         time.Time `json:"invalidated_at"`
+}
+
+// Test seam: runs while .invalidated.lock is held, after reading the existing
+// stamp and before writing the replacement.
+var invalidationLockedHook func()
+
+// CurrentGeneration returns the current invalidation generation of the judgment
+// cache. A missing cache directory or missing stamp yields generation 0 with
+// ok=true. ok is false when the cache directory is unsafe or the stamp exists
+// but cannot be read safely; callers must not cache results when ok is false.
+func CurrentGeneration() (uint64, bool) {
+	dir, err := session.CheckJudgmentCacheDir()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, true
+		}
+		return 0, false
+	}
+	state, ok := readInvalidation(dir)
+	if !ok {
+		return 0, false
+	}
+	return state.Generation, true
+}
 
 // Invalidate makes every judgment requested up to now unservable and removes
-// the cached entries. It first records the current time in the invalidation
-// stamp, then clears the cache. Lookup rejects any entry whose judge request
-// was sent at or before the stamp, so a request that was already in flight
-// cannot repopulate the cache by storing after the clear.
+// the cached entries. It first advances the generation and records the current
+// time in the invalidation stamp under .invalidated.lock, then clears the
+// cache. Lookup rejects any entry whose generation does not match or whose
+// judge request was sent at or before the stamp, so a request that was already
+// in flight cannot repopulate the cache by storing after the clear—even if the
+// wall clock steps backward.
 func Invalidate() error {
 	if CacheDir() == "" {
 		return ErrCacheUnavailable
@@ -29,10 +62,9 @@ func Invalidate() error {
 	return errors.Join(stampErr, clearErr)
 }
 
-// writeInvalidationStamp atomically replaces the stamp with at, unless the
-// stamp already holds a later time. The cache directories are created with
-// the same checks as Store; rename replaces a symlinked stamp without
-// following it.
+// writeInvalidationStamp serializes reading, advancing, and atomically
+// replacing .invalidated across processes using .invalidated.lock. The
+// generation always increases by 1 and invalidated_at never moves backward.
 func writeInvalidationStamp(at time.Time) error {
 	judgmentsDir := session.GetJudgmentCacheDir()
 	if judgmentsDir == "" {
@@ -44,16 +76,46 @@ func writeInvalidationStamp(at time.Time) error {
 			return err
 		}
 	}
-	if existing, ok := readInvalidation(judgmentsDir); ok && existing.After(at) {
-		return nil
+
+	lockPath := filepath.Join(judgmentsDir, session.JudgmentInvalidationLockName)
+	lockFile, ok := openNoFollowRegularFile(lockPath)
+	if !ok {
+		return fmt.Errorf("failed to open judgment cache invalidation lock: %s", lockPath)
 	}
+	defer lockFile.Close()
+	if err := fsutil.LockFile(lockFile); err != nil {
+		return fmt.Errorf("failed to lock judgment cache invalidation stamp: %w", err)
+	}
+	defer func() { _ = fsutil.UnlockFile(lockFile) }()
+
+	existing, ok := readInvalidation(judgmentsDir)
+	if !ok {
+		return errors.New("existing judgment cache invalidation stamp is unreadable or invalid")
+	}
+	if invalidationLockedHook != nil {
+		invalidationLockedHook()
+	}
+
+	next := invalidationState{
+		Generation: existing.Generation + 1,
+		At:         at.UTC(),
+	}
+	if !existing.At.IsZero() && existing.At.After(next.At) {
+		next.At = existing.At
+	}
+	payload, err := json.Marshal(next)
+	if err != nil {
+		return fmt.Errorf("failed to marshal judgment cache invalidation stamp: %w", err)
+	}
+	payload = append(payload, '\n')
+
 	stamp := filepath.Join(judgmentsDir, session.JudgmentInvalidationStampName)
 	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", stamp, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
 	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to create judgment cache invalidation stamp: %w", err)
 	}
-	_, writeErr := f.WriteString(at.Format(time.RFC3339Nano) + "\n")
+	_, writeErr := f.Write(payload)
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		_ = os.Remove(tempPath)
@@ -66,31 +128,38 @@ func writeInvalidationStamp(at time.Time) error {
 	return nil
 }
 
-// readInvalidation returns the latest invalidation time recorded in dir. A
-// missing stamp yields the zero time. ok is false when the stamp exists but is
-// not a small regular file holding a valid time; callers then treat every
-// entry as unservable.
-func readInvalidation(dir string) (at time.Time, ok bool) {
+// readInvalidation returns the latest invalidation state recorded in dir. A
+// missing stamp yields generation 0 and the zero time with ok=true. ok is false
+// when the stamp exists but is not a small regular file holding a valid state;
+// callers then treat every entry as unservable.
+func readInvalidation(dir string) (state invalidationState, ok bool) {
 	stamp := filepath.Join(dir, session.JudgmentInvalidationStampName)
 	info, err := os.Lstat(stamp)
 	if err != nil {
-		return time.Time{}, os.IsNotExist(err)
+		return invalidationState{}, os.IsNotExist(err)
 	}
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxInvalidationStampBytes {
-		return time.Time{}, false
+		return invalidationState{}, false
 	}
 	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, stamp, maxInvalidationStampBytes)
 	if err != nil {
-		return time.Time{}, false
+		return invalidationState{}, false
 	}
-	at, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
-	if err != nil || at.IsZero() {
-		return time.Time{}, false
+	if err := json.Unmarshal(data, &state); err != nil {
+		return invalidationState{}, false
 	}
-	return at, true
+	if state.Generation == 0 || state.At.IsZero() {
+		return invalidationState{}, false
+	}
+	return state, true
 }
 
-// invalidatedBy reports whether entry was requested at or before invalidatedAt.
-func invalidatedBy(entry *CacheEntry, invalidatedAt time.Time) bool {
-	return !invalidatedAt.IsZero() && !entry.RequestedAt.After(invalidatedAt)
+// invalidatedBy reports whether entry is invalidated by state—either because
+// its captured generation does not match the current generation or because its
+// judge request was sent at or before state.At.
+func invalidatedBy(entry *CacheEntry, state invalidationState) bool {
+	if entry.Generation != state.Generation {
+		return true
+	}
+	return !state.At.IsZero() && !entry.RequestedAt.After(state.At)
 }

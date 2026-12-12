@@ -25,6 +25,16 @@ const (
 	lockfileExclusiveLock   = 0x00000002
 )
 
+// LockFile takes a blocking exclusive LockFileEx lock on the first byte of f.
+func LockFile(f *os.File) error {
+	var ol syscall.Overlapped
+	r, _, err := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	if r == 0 {
+		return err
+	}
+	return nil
+}
+
 // TryLockFile takes a non-blocking exclusive LockFileEx lock on the first
 // byte of f. It reports false with a nil error when another handle holds it.
 func TryLockFile(f *os.File) (bool, error) {
