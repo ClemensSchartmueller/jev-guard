@@ -765,7 +765,7 @@ func (b *wordBuilder) flush() {
 
 // hasBraceExpansion ignores literal braces and scans nested groups in linear time.
 // BraceSequence matches Bash's {x..y} and {x..y..step} sequence expressions.
-var BraceSequence = regexp.MustCompile(`\{(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.-?[0-9]+)?\}`)
+var BraceSequence = regexp.MustCompile(`\{([+-]?[0-9]+|[A-Za-z])\.\.([+-]?[0-9]+|[A-Za-z])(?:\.\.[+-]?[0-9]+)?\}`)
 
 func hasBraceExpansion(pattern string) bool {
 	var commas []bool
@@ -1432,3 +1432,11 @@ func ReadHeredocBodies(s string, body func(string, bool, string)) string {
 
 // IsShellProgram reports whether a normalized program name names a shell.
 func IsShellProgram(name string) bool { return shellPrograms[name] }
+
+// IsCommandRunner reports whether CommandPayloads reads the command string that a program with
+// this normalized name runs: eval, a shell, cmd, PowerShell, or an interpreter with an inline
+// code flag.
+func IsCommandRunner(name string) bool {
+	return name == "eval" || name == "cmd" || name == "powershell" || name == "pwsh" ||
+		shellPrograms[name] || len(interpreterFlags[interpreterName(name)]) > 0
+}

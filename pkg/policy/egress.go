@@ -83,6 +83,10 @@ func hasEgressMarker(text string) bool {
 	return false
 }
 
+// isShellOperator reports the characters that end a word in a POSIX shell or start an
+// assignment value, which a brace pattern can still hold, as in true;eval{,}.
+func isShellOperator(r rune) bool { return strings.ContainsRune(";|&<>()`=:", r) }
+
 func isEgressCommand(command string) bool {
 	if strings.TrimSpace(command) == "" {
 		return false
@@ -114,6 +118,15 @@ func isEgressCommand(command string) bool {
 			return true
 		}
 		remaining -= len(alternatives)
+		// The reader looks into eval, sh -c and the like only when they are spelled out,
+		// so a brace-spelled one hides the command it runs.
+		for _, alternative := range alternatives {
+			for _, part := range append(strings.FieldsFunc(alternative, isShellOperator), alternative) {
+				if shell.IsCommandRunner(shell.ProgramName(strings.Trim(part, "{}"))) {
+					return true
+				}
+			}
+		}
 		words = append(words, alternatives...)
 	}
 	for _, raw := range words {
