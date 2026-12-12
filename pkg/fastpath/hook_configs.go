@@ -424,14 +424,37 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, e
 		}
 		return nil
 	}
+	// A relocated root (CODEX_HOME, CLAUDE_CONFIG_DIR) can sit inside a harness directory
+	// that is not otherwise a candidate; removing or moving that directory removes the
+	// relocated configuration too, so its harness-named ancestors are protected as well.
+	addHarnessAncestors := func(root string) error {
+		name := path.Clean(normalizePathSeparators(root))
+		for parent := path.Dir(name); parent != name; name, parent = parent, path.Dir(parent) {
+			if err := e.pathLookups().ChargeWork(len(parent) + 1); err != nil {
+				return err
+			}
+			if hookConfigName(parent, true) {
+				if err := addDir(parent); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	missingDirs := map[string]bool{}
 	for _, root := range roots {
 		if root.env != "" {
 			if err := addDir(root.path); err != nil {
 				return hookPatternSet{}, err
 			}
+			if err := addHarnessAncestors(root.path); err != nil {
+				return hookPatternSet{}, err
+			}
 			if resolved, err := e.Paths.CanonicalizePath(root.path); err == nil {
 				if err := addDir(resolved); err != nil {
+					return hookPatternSet{}, err
+				}
+				if err := addHarnessAncestors(resolved); err != nil {
 					return hookPatternSet{}, err
 				}
 			} else if err := recordLimit(root.path, true, err); err != nil {
