@@ -21,6 +21,7 @@ import (
 )
 
 func TestClient_Evaluate_Success(t *testing.T) {
+	t.Parallel()
 	mockResponse := `{
 		"model": "jev-latest",
 		"answers": {
@@ -97,6 +98,7 @@ func TestClient_Evaluate_Success(t *testing.T) {
 }
 
 func TestClient_Evaluate_CustomModel(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var reqBody map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
@@ -131,6 +133,7 @@ func TestClient_Evaluate_CustomModel(t *testing.T) {
 }
 
 func TestClient_Evaluate_MissingKey(t *testing.T) {
+	t.Parallel()
 	client := NewClient("", "", "", 1*time.Second)
 	_, err := client.Evaluate(context.Background(), &harness.NormalizedToolCall{})
 	if err != ErrMissingAPIKey {
@@ -139,6 +142,7 @@ func TestClient_Evaluate_MissingKey(t *testing.T) {
 }
 
 func TestClient_Evaluate_ServerError(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}))
@@ -152,6 +156,7 @@ func TestClient_Evaluate_ServerError(t *testing.T) {
 }
 
 func TestClient_Evaluate_WithUserIntent(t *testing.T) {
+	t.Parallel()
 	mockResponse := `{
 		"model": "jev-latest",
 		"answers": {
@@ -215,6 +220,7 @@ func TestClient_Evaluate_WithUserIntent(t *testing.T) {
 }
 
 func TestClient_Evaluate_RecordsAnsweringModel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, modelField, want string
 	}{
@@ -325,6 +331,7 @@ func TestClient_TransportIgnoresEnvironment(t *testing.T) {
 }
 
 func TestClient_HTTP2DebugDoesNotLeakKey(t *testing.T) {
+	t.Parallel()
 	const key = "secret-http2-regression-key"
 	if os.Getenv("JEV_HTTP2_CHILD") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestClient_HTTP2DebugDoesNotLeakKey$")
@@ -364,6 +371,7 @@ func TestClient_HTTP2DebugDoesNotLeakKey(t *testing.T) {
 // are the agent's own narrative, not part of what runs, so they are withheld
 // from the judge. MCP tool arguments are sent as given.
 func TestClient_Evaluate_StripsNarrativeArgsFromBuiltInExecutionTools(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		tool  string
 		strip bool

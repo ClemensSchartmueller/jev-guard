@@ -5,12 +5,45 @@ import (
 	"jev-guard/pkg/boundary"
 )
 
-// Evaluation shares lexical results and path lookups among the checks for one
-// tool call. Each check still enforces its own budget and shell interpretation.
+// Evaluation shares lexical results and path lookups (including any attached
+// boundary.Scope on Paths) among the checks for one tool call. Each check still
+// enforces its own budget and shell interpretation.
+//
+// The package-level helpers (CheckAntiTampering, Filter.Evaluate,
+// Filter.SensitiveReason) join an enclosing boundary.BeginEvaluation when one
+// is active, or start a fresh isolated boundary.NewScope otherwise. To hold the
+// checks for one tool call to a single isolated path-resolution budget without
+// using the process-wide BeginEvaluation, construct one Evaluation with
+// Paths: &boundary.PathLookups{Scope: boundary.NewScope()} and pass it to
+// Evaluation.CheckAntiTampering, Filter.EvaluateWith, and Filter.SensitiveReasonWith.
 type Evaluation struct {
 	Paths *boundary.PathLookups
 	shell.LexCache
 	reads map[string]shellRead
+}
+
+func newScopedEvaluation() *Evaluation {
+	if boundary.HasActiveEvaluation() {
+		return &Evaluation{Paths: new(boundary.PathLookups)}
+	}
+	return &Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
+}
+
+func (e *Evaluation) pathLookups() *boundary.PathLookups {
+	if e == nil {
+		return nil
+	}
+	return e.Paths
+}
+
+// beginScope ensures path resolutions within this evaluation share one budget.
+// When Paths carries an explicit Scope, it is used directly without acquiring
+// the process-wide boundary mutex. Otherwise it falls back to boundary.BeginEvaluation.
+func (e *Evaluation) beginScope() func() {
+	if e != nil && e.Paths != nil && e.Paths.Scope != nil {
+		return func() {}
+	}
+	return boundary.BeginEvaluation()
 }
 
 type shellRead struct {

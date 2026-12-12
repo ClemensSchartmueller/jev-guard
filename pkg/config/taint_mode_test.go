@@ -11,6 +11,7 @@ import (
 )
 
 func TestTaintMode_DefaultIsAudit(t *testing.T) {
+	t.Parallel()
 	cfg := DefaultConfig()
 	if got := cfg.EffectiveTaintMode(); got != TaintModeAudit {
 		t.Fatalf("default taint mode = %q, want %q", got, TaintModeAudit)
@@ -85,6 +86,7 @@ func TestTaintMode_TrustedProjectConfigCannotChangeIt(t *testing.T) {
 }
 
 func TestLogAudit_RecordsTaintNote(t *testing.T) {
+	t.Parallel()
 	logPath := filepath.Join(t.TempDir(), "audit.log")
 	cfg := &Config{AuditLogPath: logPath}
 	res := &harness.EvaluationResult{Decision: harness.DecisionAllow, Source: "fastpath_trusted", TaintNote: "audit: enforce would ask"}

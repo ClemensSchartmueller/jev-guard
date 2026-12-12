@@ -26,7 +26,7 @@ test('maps supported release assets and rejects unsupported platforms', () => {
 
 async function tempHome(t) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'jev-guard-npm-'));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  t.after(() => fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return home;
 }
 
@@ -56,22 +56,34 @@ test('installs a binary verified against the embedded digest and reuses it offli
   assert.equal(await install({ platform: 'linux', arch: 'x64', home, fetchImpl: offline, checksums }), target);
 });
 
-test('launches the verified executable when the installed path changes before spawn', { skip: process.platform === 'win32' }, async (t) => {
+test('launches the verified executable when the installed path changes before spawn', async (t) => {
   const home = await tempHome(t);
   const launcher = path.join(home, 'bin', 'jev-guard.js');
   await fs.mkdir(path.dirname(launcher));
   await fs.copyFile(require.resolve('../bin/jev-guard'), launcher);
   await fs.copyFile(require.resolve('../package.json'), path.join(home, 'package.json'));
 
-  const target = path.join(home, '.jevguard', 'bin', 'jev-guard');
-  const binary = '#!/bin/sh\nprintf "verified %s\\n" "$*"\nexit 23\n';
+  const isWin = process.platform === 'win32';
+  const targetName = isWin ? 'jev-guard.exe' : 'jev-guard';
+  const target = path.join(home, '.jevguard', 'bin', targetName);
   await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, binary, { mode: 0o755 });
+  let binary;
+  if (isWin) {
+    binary = await fs.readFile(process.execPath);
+    await fs.writeFile(target, binary);
+    await fs.writeFile(
+      path.join(home, 'init'),
+      'process.stdout.write(`verified init ${process.argv.slice(2).join(" ")}\\n`);\nprocess.exit(23);\n',
+    );
+  } else {
+    binary = Buffer.from('#!/bin/sh\nprintf "verified %s\\n" "$*"\nexit 23\n');
+    await fs.writeFile(target, binary, { mode: 0o755 });
+  }
   await fs.writeFile(path.join(home, 'checksums.json'), JSON.stringify({
     [assetName()]: createHash('sha256').update(binary).digest('hex'),
   }));
   const replacement = path.join(home, 'replacement');
-  await fs.writeFile(replacement, '#!/bin/sh\nprintf "replacement\\n"\n', { mode: 0o755 });
+  await fs.writeFile(replacement, isWin ? 'replacement' : '#!/bin/sh\nprintf "replacement\\n"\n', { mode: 0o755 });
 
   // Change the shared file at the process boundary, after checksum verification.
   const preload = path.join(home, 'before-spawn.cjs');
@@ -85,15 +97,16 @@ test('launches the verified executable when the installed path changes before sp
     };
   `);
   const child = spawnSync(process.execPath, ['--require', preload, launcher, '--scope', 'project'], {
-    env: { ...process.env, HOME: home },
+    cwd: home,
+    env: { ...process.env, HOME: home, USERPROFILE: home },
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 30000,
   });
   assert.ifError(child.error);
   assert.equal(child.stderr, '');
   assert.equal(child.stdout, 'verified init --scope project\n');
   assert.equal(child.status, 23);
-  assert.deepEqual(await fs.readdir(path.dirname(target)), ['jev-guard']);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), [targetName]);
 });
 
 test('concurrent installs keep their staging files independent', async (t) => {

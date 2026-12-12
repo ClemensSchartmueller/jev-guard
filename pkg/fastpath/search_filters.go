@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
@@ -19,7 +20,8 @@ import (
 // filters are checked here before a safe read tool gets its trusted ALLOW:
 //
 //   - a filter that names a sensitive pattern (".env*", "*.pem") is a sensitive access;
-//   - a filter that leaves the searched directory (absolute, "..", "~") is boundary-checked;
+//   - a filter that leaves the searched directory (absolute, "..", "~", or a relative static
+//     prefix through a symlink) is boundary-checked;
 //   - any other filter that could still match a sensitive file name ("*", ".en?", "*.json")
 //     gets no fast-path verdict, so the judge decides. So does a content search over a
 //     directory with no file filter at all.
@@ -204,7 +206,7 @@ func containsSegment(p, segment string) bool {
 // a boundary reason for a filter that leaves the searched directory, and broad=true for one that
 // could still match a sensitive file name or cannot be read, which must not get a local ALLOW.
 // A non-nil error wraps boundary.ErrResolutionLimit.
-func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason string, broad bool, err error) {
+func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall, e *Evaluation) (reason string, broad bool, err error) {
 	filters := searchFilters(call)
 	if !hasNameFilter(filters) && searchesDirectoryContents(call) {
 		// Without a file filter a content search reads every file under the directory.
@@ -217,6 +219,8 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason st
 	// A group is broad when any of its values is; groups apply together, so the call is broad
 	// only when every group is. Unverifiable filters (non-string, overlong, or too many brace
 	// alternatives to boundary-check) cannot be overruled by another narrow group.
+	// Only relative static prefixes need a base. Share its lookup across filters and alternatives.
+	bases := sync.OnceValues(func() ([]string, error) { return searchFilterBaseDirs(call, e.pathLookups()) })
 	groupBroad := map[string]bool{}
 	unverifiable := false
 	for _, filter := range filters {
@@ -225,7 +229,7 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason st
 			groupBroad[filter.group] = true
 			continue
 		}
-		reason, expandedOK, err := f.checkFilterBoundary(call, filter)
+		reason, expandedOK, err := f.checkFilterBoundary(call, filter, e, bases)
 		if reason != "" || err != nil {
 			return reason, false, err
 		}
@@ -248,10 +252,10 @@ func (f *Filter) checkSearchFilters(call *harness.NormalizedToolCall) (reason st
 }
 
 // checkFilterBoundary boundary-checks a filter (including its {a,b} brace alternatives) that is
-// absolute, starts with "~", or has a ".." segment. A relative filter is read below the tool's
-// directory argument, which the boundary check already covers. expandedOK is false when brace
-// expansion exceeds maxPatternExpansions and the filter cannot be fully verified.
-func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter) (reason string, expandedOK bool, err error) {
+// absolute, starts with "~", has a ".." segment, or begins with a static relative path prefix.
+// expandedOK is false when brace expansion exceeds maxPatternExpansions and the filter cannot
+// be fully verified.
+func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter searchFilter, e *Evaluation, bases func() ([]string, error)) (reason string, expandedOK bool, err error) {
 	expansions, ok := expandBraces(filter.value, maxPatternExpansions)
 	candidates := []string{filter.value}
 	if ok {
@@ -262,7 +266,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 		}
 	}
 	for _, value := range candidates {
-		reason, err := f.checkSingleFilterBoundary(call, filter.key, value)
+		reason, err := f.checkSingleFilterBoundary(call, filter.key, value, e, bases)
 		if reason != "" || err != nil {
 			return reason, ok, err
 		}
@@ -270,7 +274,7 @@ func (f *Filter) checkFilterBoundary(call *harness.NormalizedToolCall, filter se
 	return "", ok, nil
 }
 
-func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string) (string, error) {
+func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key, value string, e *Evaluation, bases func() ([]string, error)) (string, error) {
 	outside := fmt.Sprintf("Search filter %s escapes workspace boundaries: %s", key, value)
 	if strings.HasPrefix(value, "~") {
 		return outside, nil
@@ -285,33 +289,102 @@ func (f *Filter) checkSingleFilterBoundary(call *harness.NormalizedToolCall, key
 	if runtime.GOOS == "windows" {
 		slashed = normalizePathSeparators(value)
 	}
-	if !strings.HasPrefix(slashed, "/") && !(runtime.GOOS == "windows" && isAbsoluteSlashPath(slashed)) {
+	isAbs := strings.HasPrefix(slashed, "/") || (runtime.GOOS == "windows" && isAbsoluteSlashPath(slashed))
+	prefix := staticRelativeGlobPrefix(slashed)
+	if isAbs {
+		prefix = staticGlobPrefix(slashed)
+	} else if prefix == "" {
 		return "", nil
 	}
-	checker := f.resolveBoundaryChecker(call)
+	checker := f.resolveBoundaryChecker(call, e)
 	if checker == nil {
 		return fmt.Sprintf("Workspace boundaries cannot be resolved for search filter %s: %s", key, value), nil
 	}
-	prefix := staticGlobPrefix(slashed)
-	contained, err := checker.IsPathContained(filepath.FromSlash(prefix), call.Cwd)
-	if errors.Is(err, boundary.ErrResolutionLimit) {
-		return "", err
+	baseDirs := []string{call.Cwd}
+	if !isAbs {
+		var err error
+		baseDirs, err = bases()
+		if err != nil {
+			return "", err
+		}
+		if len(baseDirs) == 0 {
+			return outside, nil
+		}
 	}
-	if err != nil || !contained {
-		return outside, nil
+	nativePrefix := filepath.FromSlash(prefix)
+	for _, baseDir := range baseDirs {
+		contained, err := checker.IsPathContained(nativePrefix, baseDir)
+		if errors.Is(err, boundary.ErrResolutionLimit) {
+			return "", err
+		}
+		if err != nil || !contained {
+			return outside, nil
+		}
 	}
 	return "", nil
 }
 
-// staticGlobPrefix returns the leading segments of a slash-separated absolute glob that hold no
-// glob syntax: the directory the glob cannot leave. "/" and "C:/" are kept as roots.
-func staticGlobPrefix(p string) string {
+// searchFilterBaseDirs returns the local directories relative search filters resolve from:
+// each local spelling of call.TargetPath resolved against call.Cwd (or its parent directory
+// when the target is an existing regular file), falling back to call.Cwd when no target is set.
+func searchFilterBaseDirs(call *harness.NormalizedToolCall, paths *boundary.PathLookups) ([]string, error) {
+	if call == nil {
+		return []string{""}, nil
+	}
+	if call.TargetPath == "" {
+		return []string{call.Cwd}, nil
+	}
+	targets, ok := LocalTargetPaths(call.TargetPath)
+	if !ok {
+		return nil, nil
+	}
+	dirs := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if target == "" {
+			continue
+		}
+		dir, ok := joinCwd(target, call.Cwd)
+		if !ok {
+			return nil, nil
+		}
+		n := boundary.ResolvePathLength(dir)
+		if n > boundary.MaxResolvePathLength() {
+			return nil, boundary.ErrPathTooLong
+		}
+		if err := paths.ChargeWork(n); err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err == nil && info.Mode().IsRegular() {
+			// Dir cleans link/.. before the filesystem can follow the link.
+			dir, _ = filepath.Split(dir)
+		}
+		dirs = append(dirs, dir)
+	}
+	if len(dirs) == 0 {
+		dirs = append(dirs, call.Cwd)
+	}
+	return dirs, nil
+}
+
+// staticRelativeGlobPrefix returns the leading literal segments of a slash-separated glob before
+// the first segment containing glob syntax, or "" when the first segment already uses glob syntax.
+func staticRelativeGlobPrefix(p string) string {
 	segments := strings.Split(p, "/")
 	end := 0
 	for end < len(segments) && !strings.ContainsAny(segments[end], `*?[]{}\`) {
 		end++
 	}
-	prefix := strings.Join(segments[:end], "/")
+	return strings.Join(segments[:end], "/")
+}
+
+// staticGlobPrefix returns the leading segments of a slash-separated absolute glob that hold no
+// glob syntax: the directory the glob cannot leave. "/" and "C:/" are kept as roots.
+func staticGlobPrefix(p string) string {
+	prefix := staticRelativeGlobPrefix(p)
 	if prefix == "" || (len(prefix) == 2 && prefix[1] == ':') {
 		prefix += "/"
 	}

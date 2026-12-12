@@ -214,6 +214,9 @@ func inTime(t *testing.T, call *harness.NormalizedToolCall) *harness.EvaluationR
 	}
 }
 
+// Parent stays serial while its subtests run in parallel so CPU-heavy cases
+// (notably substitutions) are not starved past inTime's 30s bound by unrelated
+// parallel gate tests under -race.
 func TestTranscriptGuardStaysLinear(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -228,12 +231,14 @@ func TestTranscriptGuardStaysLinear(t *testing.T) {
 		{"nested shells", strings.Repeat(`sh -c "`, 10<<10)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if res := inTime(t, &harness.NormalizedToolCall{Command: tc.command, Cwd: t.TempDir()}); res != nil && res.Source != "transcript_guard_limit" {
 				t.Fatalf("unexpected result: %+v", res)
 			}
 		})
 	}
 	t.Run("long file tool target", func(t *testing.T) {
+		t.Parallel()
 		if res := inTime(t, &harness.NormalizedToolCall{TargetPath: strings.Repeat(".gemini/antigravity/brain/", 40<<10) + "x", Cwd: t.TempDir()}); res != nil && res.Source != "transcript_guard_limit" {
 			t.Fatalf("unexpected result: %+v", res)
 		}
@@ -250,6 +255,7 @@ func numbered(format string, count int) string {
 
 // Over budget is an explicit result, never a pass.
 func TestTranscriptGuardBudgetFailsClosed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	symlinkOrSkip(t, "loop", filepath.Join(dir, "loop"))
 	for name, call := range map[string]*harness.NormalizedToolCall{
@@ -262,6 +268,7 @@ func TestTranscriptGuardBudgetFailsClosed(t *testing.T) {
 		"target too long":    {TargetPath: strings.Repeat("a/", 1<<20), Cwd: dir},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			res := inTime(t, call)
 			if res == nil || res.Source != "transcript_guard_limit" || res.Decision != harness.DecisionAsk || !strings.Contains(res.Reason, "could not be verified") {
 				t.Fatalf("expected a stated ASK, got %+v", res)
@@ -271,6 +278,7 @@ func TestTranscriptGuardBudgetFailsClosed(t *testing.T) {
 	// Through the gate, in both fast path settings.
 	for mode, fastpathOn := range map[string]bool{"fastpath on": true, "fastpath off": false} {
 		t.Run("gate/"+mode, func(t *testing.T) {
+			t.Parallel()
 			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "echo " + strings.Repeat("x", 3<<20), Cwd: dir}
 			final := traceGateEvaluation(call, withFastpath(transcriptOnConfig(), fastpathOn), true).Final
 			if final == nil || final.Source != "transcript_guard_limit" {
@@ -391,6 +399,7 @@ func TestGitBashPathsOnWindows(t *testing.T) {
 
 // An argument list gets the same size limit as a command string, for one word and in total.
 func TestTranscriptGuardBudgetCoversCommandLists(t *testing.T) {
+	t.Parallel()
 	for name, list := range map[string][]string{
 		"one oversized word":  {"echo", strings.Repeat("x", 3<<20)},
 		"many words in total": {"echo", strings.Repeat("x", 3000), strings.Repeat("y z", 1<<20)},
@@ -412,6 +421,7 @@ func TestTranscriptGuardBudgetCoversCommandLists(t *testing.T) {
 // Audit mode reports every verdict without enforcing it (docs/configuration.md), and the
 // limit's ASK is no exception. The rewritten reason has to say what would have happened.
 func TestTranscriptGuardLimitIsReportedInAuditMode(t *testing.T) {
+	t.Parallel()
 	for mode, fastpathOn := range map[string]bool{"fastpath on": true, "fastpath off": false} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := withFastpath(transcriptOnConfig(), fastpathOn)

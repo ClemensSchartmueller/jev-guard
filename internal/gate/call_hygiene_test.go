@@ -15,6 +15,7 @@ import (
 )
 
 func TestRunGate_ContainmentQuestionFollowsLocalProof(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	for _, tc := range []struct {
 		name, tool, args, target, command, rawArgs string
@@ -60,11 +61,11 @@ func TestRunGate_ContainmentQuestionFollowsLocalProof(t *testing.T) {
 				fmt.Fprintf(w, `{"answers":{%s"destructive_potential":{"type":"score","score":0,"confidence":1},"violation_category":{"type":"choice","choice":%q,"confidence":1}}}`, tc.containment, tc.violation)
 			}))
 			defer server.Close()
-			useTestJudge(t, server.URL)
+			opts := testJudgeGateOptions(server.URL)
 
 			input := fmt.Sprintf(`{"tool_name":%q,"tool_input":%s,"cwd":%s}`, tc.tool, tc.args, jsonString(ws))
 			var stdout, stderr bytes.Buffer
-			code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+			code := runGate(context.Background(), harness.HarnessUnknown, opts,
 				hookStreams{strings.NewReader(input), &stdout, &stderr})
 			out := stdout.String() + stderr.String()
 			if tc.wantReason == "" {
@@ -78,27 +79,28 @@ func TestRunGate_ContainmentQuestionFollowsLocalProof(t *testing.T) {
 	}
 }
 
-func useTestJudge(t *testing.T, url string) {
-	t.Helper()
-	original := gateLoadConfig
-	t.Cleanup(func() { gateLoadConfig = original })
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
-		cfg := withFastpath(config.DefaultConfig(), false)
-		cfg.APIKey, cfg.BaseURL = "test-key", url
-		contextAwareness := false
-		cfg.ContextAwarenessEnabled = &contextAwareness
-		return cfg
+func testJudgeGateOptions(url string) gateRunOptions {
+	return gateRunOptions{
+		initialize: func() error { return nil },
+		loadConfig: func(*harness.NormalizedToolCall) *config.Config {
+			cfg := withFastpath(config.DefaultConfig(), false)
+			cfg.APIKey, cfg.BaseURL = "test-key", url
+			contextAwareness := false
+			cfg.ContextAwarenessEnabled = &contextAwareness
+			return cfg
+		},
 	}
 }
 
 func TestRunGate_OversizedFileChangesFailClosedWithoutJudge(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("oversized file change reached the judge")
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
 	defer server.Close()
-	useTestJudge(t, server.URL)
+	opts := testJudgeGateOptions(server.URL)
 
 	for _, tc := range []struct{ name, tool, args string }{
 		{"large write", "Write", `"content":` + jsonString(strings.Repeat("!#;a", 64<<10))},
@@ -108,7 +110,7 @@ func TestRunGate_OversizedFileChangesFailClosedWithoutJudge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := fmt.Sprintf(`{"tool_name":%q,"tool_input":{"file_path":"notes.txt",%s},"cwd":%s}`, tc.tool, tc.args, jsonString(ws))
 			var stdout, stderr bytes.Buffer
-			code := runGate(context.Background(), harness.HarnessUnknown, func() error { return nil },
+			code := runGate(context.Background(), harness.HarnessUnknown, opts,
 				hookStreams{strings.NewReader(input), &stdout, &stderr})
 			if code != 2 || !strings.Contains(stderr.String(), "exceeds semantic evaluation size limit") {
 				t.Fatalf("expected fail-closed size diagnostic, got exit %d: %s%s", code, &stdout, &stderr)

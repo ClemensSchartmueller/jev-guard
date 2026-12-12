@@ -245,7 +245,7 @@ func statMarker(path string) (os.FileInfo, error) {
 		}
 		return nil, fmt.Errorf("failed to check marker %s: %w", path, err)
 	}
-	if time.Since(info.ModTime()) > sessionTTL {
+	if time.Since(info.ModTime()) > SessionTTL() {
 		return nil, nil
 	}
 	return info, nil

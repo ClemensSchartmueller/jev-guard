@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jev-guard/internal/testprofile"
@@ -19,13 +20,14 @@ import (
 	"jev-guard/pkg/session"
 )
 
+var auditSessionSeq atomic.Uint64
+
 // runGateAudited runs one trusted Claude Code tool call through the hook
 // entry point with the audit log at logPath, and returns stderr.
 func runGateAudited(t *testing.T, logPath string) string {
 	t.Helper()
-	testprofile.UseStateDir(t, t.TempDir())
 	return runGateLogged(t, logPath, "enforcing", map[string]interface{}{
-		"session_id": "audit-test", "hook_event_name": "PreToolUse", "cwd": t.TempDir(),
+		"session_id": fmt.Sprintf("audit-test-%d", auditSessionSeq.Add(1)), "hook_event_name": "PreToolUse", "cwd": t.TempDir(),
 		"tool_name": "Bash", "tool_input": map[string]interface{}{"command": "ls"},
 	})
 }
@@ -45,19 +47,18 @@ func runGateLogged(t *testing.T, logPath, mode string, payload map[string]interf
 // default config changed by configure, and returns the reply and stderr.
 func runGateConfigured(t *testing.T, configure func(*config.Config), payload map[string]interface{}) (stdout, stderr string) {
 	t.Helper()
-	origLoad := gateLoadConfig
-	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config {
+	loadConfig := func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
 		configure(cfg)
 		return cfg
 	}
-	t.Cleanup(func() { gateLoadConfig = origLoad })
+	opts := gateRunOptions{initialize: func() error { return nil }, loadConfig: loadConfig}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	runGate(context.Background(), harness.HarnessUnknown, func() error { return nil }, hookStreams{bytes.NewReader(raw), &out, &errOut})
+	runGate(context.Background(), harness.HarnessUnknown, opts, hookStreams{bytes.NewReader(raw), &out, &errOut})
 	return out.String(), errOut.String()
 }
 
@@ -172,6 +173,7 @@ func requireAuditEntries(t *testing.T, path string, want int) {
 
 // The gate creates missing audit log directories as 0700 and the log as 0600.
 func TestGateAuditLogCreatesPrivateDirectoriesAndFile(t *testing.T) {
+	t.Parallel()
 	shared := t.TempDir()
 	if err := os.Chmod(shared, 0755); err != nil {
 		t.Fatal(err)
@@ -193,6 +195,7 @@ func TestGateAuditLogCreatesPrivateDirectoriesAndFile(t *testing.T) {
 // An existing audit log is appended to and clamped to 0600; its directory
 // keeps its permissions.
 func TestGateAuditLogClampsExistingFile(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
@@ -217,6 +220,7 @@ func TestGateAuditLogClampsExistingFile(t *testing.T) {
 
 // The gate never writes the audit log through a symlink.
 func TestGateAuditLogRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
 	if err := os.WriteFile(victim, []byte("original\n"), 0600); err != nil {

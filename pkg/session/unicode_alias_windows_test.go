@@ -14,6 +14,7 @@ import (
 )
 
 func TestUnicodeAliasOverByteLengthIsJevguardPath(t *testing.T) {
+	t.Parallel()
 	protected := GetJevguardDir()
 	if err := os.MkdirAll(protected, 0700); err != nil {
 		t.Fatal(err)

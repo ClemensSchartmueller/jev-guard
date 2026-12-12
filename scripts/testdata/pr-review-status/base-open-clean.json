@@ -1,0 +1,105 @@
+{
+  "number": 200,
+  "state": "OPEN",
+  "isDraft": false,
+  "baseRefName": "main",
+  "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "labels": {
+    "nodes": []
+  },
+  "latestOpinionatedReviews": {
+    "nodes": []
+  },
+  "reviews": {
+    "nodes": [
+      {
+        "author": {
+          "__typename": "Bot",
+          "login": "coderabbitai"
+        },
+        "state": "COMMENTED",
+        "commit": {
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "body": "<!-- coderabbit-ai-generated:v1 -->\n\nNo actionable findings.",
+        "submittedAt": "2026-12-12T19:05:00Z"
+      }
+    ]
+  },
+  "reviewThreads": {
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": null
+    },
+    "nodes": []
+  },
+  "commits": {
+    "nodes": [
+      {
+        "commit": {
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "statusCheckRollup": {
+            "contexts": {
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "__typename": "CheckRun",
+                  "name": "CodeRabbit",
+                  "status": "COMPLETED",
+                  "conclusion": "SUCCESS",
+                  "startedAt": "2026-12-12T19:01:00Z",
+                  "completedAt": "2026-12-12T19:05:00Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "coderabbitai"
+                    },
+                    "workflowRun": null
+                  }
+                },
+                {
+                  "__typename": "CheckRun",
+                  "name": "Test (ubuntu-24.04)",
+                  "status": "COMPLETED",
+                  "conclusion": "SUCCESS",
+                  "startedAt": "2026-12-12T19:01:00Z",
+                  "completedAt": "2026-12-12T19:02:30Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "github-actions"
+                    },
+                    "workflowRun": {
+                      "workflow": {
+                        "name": "CI"
+                      }
+                    }
+                  }
+                },
+                {
+                  "__typename": "CheckRun",
+                  "name": "Test (windows-latest)",
+                  "status": "COMPLETED",
+                  "conclusion": "SUCCESS",
+                  "startedAt": "2026-12-12T19:01:00Z",
+                  "completedAt": "2026-12-12T19:03:30Z",
+                  "checkSuite": {
+                    "app": {
+                      "slug": "github-actions"
+                    },
+                    "workflowRun": {
+                      "workflow": {
+                        "name": "CI"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

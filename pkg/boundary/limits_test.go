@@ -34,6 +34,7 @@ func realTempDir(t *testing.T) string {
 }
 
 func TestMaxResolvePathLengthForOS(t *testing.T) {
+	t.Parallel()
 	if got := maxResolvePathLengthForOS("windows"); got != 32767 {
 		t.Errorf("windows limit = %d, want 32767", got)
 	}
@@ -50,6 +51,7 @@ func TestMaxResolvePathLengthForOS(t *testing.T) {
 // Windows counts its path limit in UTF-16 code units, not UTF-8 bytes: a CJK ideograph is
 // three bytes but one unit, so a valid path can exceed 32,767 bytes (review of PR #79).
 func TestPathLengthCountsUTF16OnWindows(t *testing.T) {
+	t.Parallel()
 	cjk := `\\?\C:\` + strings.Repeat(strings.Repeat("界", 100)+`\`, 120)
 	if got, want := pathLengthForOS(cjk, "windows"), 7+120*101; got != want {
 		t.Errorf("windows length = %d, want %d UTF-16 units", got, want)
@@ -129,6 +131,7 @@ func TestDeepMissingTailStopsAtFirstMissingComponent(t *testing.T) {
 }
 
 func TestResolveExistingAndMissing(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	existing := filepath.Join(ws, "src", "pkg")
 	if err := os.MkdirAll(existing, 0o755); err != nil {
@@ -195,6 +198,7 @@ func TestResolveRelativePath(t *testing.T) {
 }
 
 func TestResolveSymlinkedAncestorWithMissingTail(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	outside := realTempDir(t)
 	link := filepath.Join(ws, "link")
@@ -349,6 +353,7 @@ func TestResolveSymlinksFake(t *testing.T) {
 }
 
 func TestOverLimitDeclaredRootDoesNotFallBackToCwd(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	longRoot := filepath.Join(ws, strings.Repeat("r", MaxResolvePathLength()))
 	resolver, err := NewResolver([]string{longRoot}, ws)
@@ -368,6 +373,7 @@ func TestOverLimitDeclaredRootDoesNotFallBackToCwd(t *testing.T) {
 }
 
 func TestOverLimitCwdHasNoRoot(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	longCwd := filepath.Join(ws, strings.Repeat("c", MaxResolvePathLength()))
 	if root := FindGitRoot(longCwd); root != "" {
@@ -383,6 +389,7 @@ func TestOverLimitCwdHasNoRoot(t *testing.T) {
 }
 
 func TestOverLimitWindowsDrivePathOnOtherOS(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("lexical drive-path branch is for non-Windows hosts")
 	}
@@ -395,6 +402,7 @@ func TestOverLimitWindowsDrivePathOnOtherOS(t *testing.T) {
 // A declared root that cannot be resolved (here ENOTDIR) must not be replaced by the
 // broader cwd or Git root.
 func TestNewResolver_UnresolvableDeclaredRootDoesNotFallBack(t *testing.T) {
+	t.Parallel()
 	ws := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(ws, "file"), nil, 0600); err != nil {
 		t.Fatal(err)

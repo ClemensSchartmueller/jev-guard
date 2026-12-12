@@ -1,6 +1,7 @@
 package fastpath
 
 import (
+	"path/filepath"
 	"testing"
 
 	"jev-guard/pkg/config"
@@ -8,7 +9,17 @@ import (
 )
 
 func TestBuiltInTrustedCommandOptions(t *testing.T) {
+	t.Parallel()
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, nil)
+	// git ls-files accepts -o on its own. The shared output check must still
+	// reject an attached value before the per-command option grammar runs.
+	t.Run("attached output option", func(t *testing.T) {
+		call := shellCall(t.TempDir(), "git ls-files -o=notes.txt")
+		if ok, err := filter.areCommandArgsContained("-o=notes.txt", "git ls-files", call, &Evaluation{}); ok || err != nil {
+			t.Errorf("attached output option: got %t, %v, want false and nil", ok, err)
+		}
+	})
+
 	// Version queries need a working directory to look for version manager files in.
 	cwd := t.TempDir()
 	for _, tt := range []struct {
@@ -68,6 +79,7 @@ func TestBuiltInTrustedCommandOptions(t *testing.T) {
 }
 
 func TestBuiltInTrustedCommandPoliciesMatchDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := config.DefaultTrustedCommands()
 	if len(trustedInspectionCommands) != len(defaults) {
 		t.Errorf("got %d built-in policies for %d default prefixes", len(trustedInspectionCommands), len(defaults))
@@ -80,12 +92,35 @@ func TestBuiltInTrustedCommandPoliciesMatchDefaults(t *testing.T) {
 }
 
 func TestLongerUserTrustedCommandPrefix(t *testing.T) {
+	t.Parallel()
+	t.Run("equals sign in path", func(t *testing.T) {
+		ws, outside := inspectionWorkspace(t)
+		linkOrSkip(t, outside, filepath.Join(ws, "alias=src"))
+		cfg := config.DefaultConfig()
+		cfg.TrustedCommands = append(cfg.TrustedCommands, "inspect")
+		filter := NewFilter(nil, cfg)
+		const command = "inspect --file=alias=src/notes.txt"
+		assertDeferred(t, filter, command, shellCall(ws, command))
+	})
+
 	cfg := config.DefaultConfig()
 	cfg.TrustedCommands = append(cfg.TrustedCommands, "git status --verbose")
 	filter := NewFilter(&mockBoundaryChecker{contained: true}, cfg)
 
 	call := &harness.NormalizedToolCall{ToolName: "run_command", Command: "git status --verbose"}
 	assertTrustedAllow(t, filter, call.Command, call)
-	call.Command += " @options"
-	assertDeferred(t, filter, call.Command, call)
+	t.Run("home-relative option value", func(t *testing.T) {
+		const arg = "--file=~/notes.txt"
+		// Check the whole option independently of the reader also returning the value as a word.
+		var e Evaluation
+		e.rememberRead(arg, shellRead{words: []string{arg}})
+		if ok, err := filter.areCommandArgsContained(arg, call.Command, call, &e); ok || err != nil {
+			t.Errorf("home-relative option value: got %t, %v, want false and nil", ok, err)
+		}
+	})
+
+	for _, arg := range []string{"@options", "--label:value", "--output=notes.txt", "-o notes.txt"} {
+		call.Command = "git status --verbose " + arg
+		assertDeferred(t, filter, call.Command, call)
+	}
 }

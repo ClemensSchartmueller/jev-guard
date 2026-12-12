@@ -236,23 +236,26 @@ func TestTraceGateEvaluationBoundsShellWork(t *testing.T) {
 			"bash -c repeat": strings.Repeat("bash -c ", 5000),
 			"nested bash -c": nested,
 		} {
-			call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: ws}
-			trace := traceGateEvaluation(call, withFastpath(config.DefaultConfig(), fastpathOn), true)
-			limit := trace.TamperingLimit
-			if limit == nil || limit.Decision != harness.DecisionAsk || limit.Source != fastpath.SourceAntiTamperingLimit {
-				t.Errorf("fastpath=%t %s: anti-tampering limit=%+v; want ASK from %s", fastpathOn, name, limit, fastpath.SourceAntiTamperingLimit)
-			}
-			if trace.Final == nil || decisionRank(trace.Final.Decision) < decisionRank(harness.DecisionAsk) {
-				t.Errorf("fastpath=%t %s: final=%+v; want at least ASK", fastpathOn, name, trace.Final)
-			}
-
-			// The transcript guard has its own limit and source.
-			if !fastpathOn {
-				res := fastpath.CheckTranscriptTampering(call)
-				if res == nil || res.Decision != harness.DecisionAsk || res.Source != "transcript_guard_limit" {
-					t.Errorf("%s: transcript guard = %+v; want transcript_guard_limit ASK", name, res)
+			t.Run(fmt.Sprintf("fastpath=%t/%s", fastpathOn, name), func(t *testing.T) {
+				t.Parallel()
+				call := &harness.NormalizedToolCall{ToolName: "Bash", Command: command, Cwd: ws}
+				trace := traceGateEvaluation(call, withFastpath(config.DefaultConfig(), fastpathOn), true)
+				limit := trace.TamperingLimit
+				if limit == nil || limit.Decision != harness.DecisionAsk || limit.Source != fastpath.SourceAntiTamperingLimit {
+					t.Errorf("fastpath=%t %s: anti-tampering limit=%+v; want ASK from %s", fastpathOn, name, limit, fastpath.SourceAntiTamperingLimit)
 				}
-			}
+				if trace.Final == nil || decisionRank(trace.Final.Decision) < decisionRank(harness.DecisionAsk) {
+					t.Errorf("fastpath=%t %s: final=%+v; want at least ASK", fastpathOn, name, trace.Final)
+				}
+
+				// The transcript guard has its own limit and source.
+				if !fastpathOn {
+					res := fastpath.CheckTranscriptTampering(call)
+					if res == nil || res.Decision != harness.DecisionAsk || res.Source != "transcript_guard_limit" {
+						t.Errorf("%s: transcript guard = %+v; want transcript_guard_limit ASK", name, res)
+					}
+				}
+			})
 		}
 	}
 }
@@ -343,6 +346,7 @@ func TestTraceGateEvaluationEncodedNestingDepthIsFloored(t *testing.T) {
 }
 
 func TestHookConfigGateRequiresApproval(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	for _, enabled := range []bool{true, false} {
 		cfg := config.DefaultConfig()
@@ -465,6 +469,7 @@ func TestSelfInvocationAskFloorPreservesJudgeDeny(t *testing.T) {
 }
 
 func TestSelfInvocationHookConfigPriority(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		command, source string
 		decision        harness.Decision
