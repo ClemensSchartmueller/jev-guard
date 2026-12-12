@@ -14,7 +14,7 @@ func TestValueOptionKinds(t *testing.T) {
 		{"enum", valueOption{name: "--word-diff", kind: valueEnum, enum: []string{"plain", "color"}}, []string{"plain", "color"}, []string{"", "Plain", "porcelain", "plain,color"}},
 		{"safe string", valueOption{name: "-d", kind: valueSafeString}, []string{"x", "a.b", "src/main.go", "1:2", "a+b"}, []string{
 			"", "-x", "a b", "a\tb", "a,b", "1,--compress-program,sh", "a=b", "a'b", `a"b`, "a`b", `a\b`, "$x", "a&b", "a|b",
-			"a;b", "a<b", "a>b", "(a)", "{a}", "[a]", "a*", "a?", "!a", "a^", "%a%", "@a", "#a", "~a", "é", "a\x7f", "a)b", "a(b",
+			"a;b", "a<b", "a>b", "(a)", "{a}", "[a]", "a*", "a?", "!a", "a^", "%a%", "@a", "#a", "~a", "é", "a\x7f", "a{b", "a)b", "a(b",
 		}},
 		{"line range", valueOption{name: "-L", kind: valueLineRange}, []string{"10,20", "1,1"}, []string{"", "10", "10,", ",20", "10,20,30", "+1,2", "1,-2", "a,b"}},
 	} {
