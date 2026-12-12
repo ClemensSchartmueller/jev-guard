@@ -43,6 +43,10 @@ var egressSubcommands = map[string][]string{
 // Recognize literal default words without evaluating shell variables.
 var parameterDefault = regexp.MustCompile(`\$\{[a-zA-Z_][a-zA-Z_0-9]*:?[=-]([^{}[:space:]]+)\}`)
 
+// Recognize shell parameter expansions (${...}, $NAME, $@, $*) where unquoted
+// field splitting can separate adjacent command words (e.g. curl${IFS}-T).
+var parameterExpansion = regexp.MustCompile(`\$\{[^{}]*\}|\$(?:[a-zA-Z_][a-zA-Z_0-9]*|[@*])`)
+
 // egressMarkers are substrings that indicate a network endpoint or an inline
 // network client (interpreter one-liners, PowerShell .NET clients, bash /dev/tcp).
 var egressMarkers = []string{
@@ -86,6 +90,45 @@ func hasEgressMarker(text string) bool {
 // isShellOperator reports the characters that end a word in a POSIX shell or start an
 // assignment value, which a brace pattern can still hold, as in true;eval{,}.
 func isShellOperator(r rune) bool { return strings.ContainsRune(";|&<>()`=:", r) }
+
+func isBrace(r rune) bool { return r == '{' || r == '}' }
+
+func recordBraceSplit(seen map[string]bool, token string) {
+	if token == "" {
+		return
+	}
+	seen[shell.ProgramName(token)] = true
+	if strings.ContainsAny(token, "{}") {
+		for _, part := range strings.FieldsFunc(token, isBrace) {
+			seen[shell.ProgramName(part)] = true
+		}
+	}
+}
+
+func recordEgressWords(seen map[string]bool, raw string) {
+	seen[shell.ProgramName(raw)] = true
+	if strings.ContainsRune(raw, '$') {
+		for _, match := range parameterDefault.FindAllStringSubmatch(raw, -1) {
+			seen[shell.ProgramName(match[1])] = true
+		}
+		for _, part := range parameterExpansion.Split(raw, -1) {
+			recordBraceSplit(seen, part)
+		}
+		// An expansion containing whitespace (e.g. curl${IFS:- }) can be split across
+		// tokens before its closing brace; keep the prefix before "${".
+		if i := strings.Index(raw, "${"); i > 0 && !strings.ContainsRune(raw[i:], '}') {
+			recordBraceSplit(seen, raw[:i])
+		}
+		return
+	}
+	if strings.ContainsAny(raw, "{}") {
+		// Compact PowerShell script blocks and conditionals (e.g. {git push}else{...})
+		// can leave braces attached to or inside a word.
+		for _, part := range strings.FieldsFunc(raw, isBrace) {
+			seen[shell.ProgramName(part)] = true
+		}
+	}
+}
 
 func isEgressCommand(command string) bool {
 	if strings.TrimSpace(command) == "" {
@@ -133,11 +176,7 @@ func isEgressCommand(command string) bool {
 		if hasEgressMarker(raw) {
 			return true
 		}
-		// Compact PowerShell script blocks can leave braces on either word.
-		seen[shell.ProgramName(strings.Trim(raw, "{}"))] = true
-		for _, match := range parameterDefault.FindAllStringSubmatch(raw, -1) {
-			seen[shell.ProgramName(match[1])] = true
-		}
+		recordEgressWords(seen, raw)
 	}
 	for w := range seen {
 		if egressCommands[w] {

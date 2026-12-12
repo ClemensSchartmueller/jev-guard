@@ -295,7 +295,7 @@ func (r *Reader) CommandPayloads(words []string) []string {
 		name := ProgramName(word)
 		rest := words[i+1:]
 		switch {
-		case name == "eval":
+		case name == "eval" || name == "iex" || name == "invoke-expression":
 			if !add(joinedSize(i+1), func() string { return strings.Join(rest, " ") }) {
 				return payloads
 			}
@@ -1626,9 +1626,10 @@ func ReadHeredocBodies(s string, body func(string, bool, string)) string {
 func IsShellProgram(name string) bool { return shellPrograms[name] }
 
 // IsCommandRunner reports whether CommandPayloads reads the command string that a program with
-// this normalized name runs: eval, a shell, cmd, PowerShell, or an interpreter with an inline
-// code flag.
+// this normalized name runs: eval, iex/Invoke-Expression, a shell, cmd, PowerShell, or an
+// interpreter with an inline code flag.
 func IsCommandRunner(name string) bool {
-	return name == "eval" || name == "cmd" || name == "powershell" || name == "pwsh" ||
+	return name == "eval" || name == "iex" || name == "invoke-expression" ||
+		name == "cmd" || name == "powershell" || name == "pwsh" ||
 		shellPrograms[name] || len(interpreterFlags[interpreterName(name)]) > 0
 }
