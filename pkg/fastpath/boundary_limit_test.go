@@ -146,6 +146,17 @@ func TestFastPath_ManyWordsUnderDeepExistingPrefix(t *testing.T) {
 func TestFastPath_ExhaustedResolutionBudgetAsks(t *testing.T) {
 	ws := limitWorkspace(t)
 	const depth = 40
+	t.Run("absolute search filter", func(t *testing.T) {
+		dir := testpaths.NestedDirs(t, ws, depth)
+		call := claudeSearchCall(t, ws, "Glob", map[string]interface{}{
+			"path": ws, "pattern": filepath.ToSlash(filepath.Join(dir, "*.go")),
+		})
+		filter := NewDefaultFilter()
+		assertTrustedAllow(t, filter, "glob with a full budget", call)
+		t.Cleanup(boundary.SetWorkBudgetForTesting(budgetForTrees(ws, depth/2, 1)))
+		assertBoundaryLimitAsk(t, filter.Evaluate(call))
+	})
+
 	t.Cleanup(boundary.SetWorkBudgetForTesting(budgetForTrees(filepath.Join(ws, "0"), depth, 3)))
 	var b strings.Builder
 	b.WriteString("echo")
