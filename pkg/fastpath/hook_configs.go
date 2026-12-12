@@ -84,12 +84,29 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 	if reader.Incomplete() != "" {
 		return hookConfigLimit()
 	}
-	roots := hookConfigRoots(dirs)
+	rootDirs := append([]string(nil), dirs...)
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		resolved, err := e.Paths.CanonicalizePath(dir)
+		if err != nil {
+			if errors.Is(err, boundary.ErrResolutionLimit) {
+				return boundaryLimitResult("Hook configuration target could not be verified: ", err)
+			}
+			continue
+		}
+		if resolved != "" && !slices.Contains(rootDirs, resolved) {
+			rootDirs = append(rootDirs, resolved)
+		}
+	}
+	roots := hookConfigRoots(rootDirs)
 	if len(roots) > 128 {
 		return hookConfigLimit()
 	}
-	var names []string
-	namesRead := false
+	var patterns hookPatternSet
+	patternsRead := false
+	resolvedPrefixes := map[string]string{}
 	seenPatterns := map[string]bool{}
 	for _, target := range targets {
 		if strings.Contains(target, "\x00u") {
@@ -111,16 +128,22 @@ func (e *Evaluation) checkHookConfigChanges(call *harness.NormalizedToolCall) *h
 			continue
 		}
 		seenPatterns[key] = true
-		if !namesRead {
+		if !patternsRead {
 			var err error
-			names, err = e.hookPatternNames(roots)
+			patterns, err = e.hookPatternNames(roots)
 			if err != nil {
+				if errors.Is(err, boundary.ErrResolutionLimit) && !errors.Is(err, boundary.ErrWorkBudgetExhausted) {
+					return boundaryLimitResult("Hook configuration could not be verified: ", err)
+				}
 				return hookConfigLimit()
 			}
-			namesRead = true
+			patternsRead = true
 		}
-		match, err := e.hookConfigPatternMode(target, names, directoryOps, windows)
+		match, err := e.hookConfigPatternMode(target, dirs, &patterns, resolvedPrefixes, directoryOps, windows)
 		if err != nil {
+			if errors.Is(err, boundary.ErrResolutionLimit) && !errors.Is(err, boundary.ErrWorkBudgetExhausted) {
+				return boundaryLimitResult("Hook configuration target could not be verified: ", err)
+			}
 			return hookConfigLimit()
 		}
 		if match {
@@ -300,17 +323,24 @@ type hookConfigRoot struct {
 
 func hookConfigRoots(dirs []string) []hookConfigRoot {
 	var roots []hookConfigRoot
+	seen := map[hookConfigRoot]bool{}
+	appendRoot := func(root hookConfigRoot) {
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
 	for variable, agent := range map[string]string{"CODEX_HOME": "codex", "CLAUDE_CONFIG_DIR": "claude"} {
 		if dir := os.Getenv(variable); dir != "" {
-			roots = append(roots, hookConfigRoot{path: dir, env: agent})
+			appendRoot(hookConfigRoot{path: dir, env: agent})
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots, hookConfigRoot{path: home, user: true})
+		appendRoot(hookConfigRoot{path: home, user: true})
 	}
 	for _, dir := range dirs {
 		for dir != "" && dir != "." {
-			roots = append(roots, hookConfigRoot{path: dir})
+			appendRoot(hookConfigRoot{path: dir})
 			parent := filepath.Dir(dir)
 			if parent == dir {
 				break
@@ -325,20 +355,89 @@ func hookConfigLimit() *harness.EvaluationResult {
 	return &harness.EvaluationResult{Decision: harness.DecisionAsk, Source: SourceAntiTamperingLimit, Reason: "Hook configuration analysis work budget exhausted", Confidence: 1}
 }
 
-// Build and deduplicate parents once, rather than walking every ancestor for every pattern.
-func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) ([]string, error) {
-	seen := map[string]bool{}
-	add := func(name string) error {
-		for name != "." && name != "/" && !seen[name] {
-			if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
-				return err
-			}
-			seen[name] = true
-			name = path.Dir(name)
+type unresolvedHookName struct {
+	base      string
+	directory bool
+	err       error
+}
+
+type hookPatternSet struct {
+	unresolved    []unresolvedHookName
+	files         []string
+	dirs          []string
+	fileBasenames []string
+	dirBasenames  []string
+}
+
+// Build and deduplicate protected file and harness directory pattern names once per call,
+// including canonicalized destinations of existing hook configuration files.
+func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) (hookPatternSet, error) {
+	var set hookPatternSet
+	// Keep lexical names available when an individual path exceeds the resolver limit.
+	// Budget exhaustion still stops the entire evaluation immediately.
+	recordLimit := func(name string, directory bool, err error) error {
+		if !errors.Is(err, boundary.ErrResolutionLimit) {
+			return nil
+		}
+		if !errors.Is(err, boundary.ErrPathTooLong) || boundary.ResolvePathLength(name) <= boundary.MaxResolvePathLength() {
+			return err
+		}
+		base := path.Base(path.Clean(strings.ToLower(normalizePathSeparators(name))))
+		set.unresolved = append(set.unresolved, unresolvedHookName{base, directory, err})
+		return nil
+	}
+	seenFiles := map[string]bool{}
+	seenDirs := map[string]bool{}
+	seenFileBase := map[string]bool{}
+	seenDirBase := map[string]bool{}
+	addFile := func(name string) error {
+		name = path.Clean(strings.ToLower(normalizePathSeparators(name)))
+		if name == "." || name == "/" || seenFiles[name] {
+			return nil
+		}
+		if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
+			return err
+		}
+		seenFiles[name] = true
+		set.files = append(set.files, name)
+		base := path.Base(name)
+		if !seenFileBase[base] {
+			seenFileBase[base] = true
+			set.fileBasenames = append(set.fileBasenames, base)
 		}
 		return nil
 	}
+	addDir := func(name string) error {
+		name = path.Clean(strings.ToLower(normalizePathSeparators(name)))
+		if name == "." || name == "/" || seenDirs[name] {
+			return nil
+		}
+		if err := e.pathLookups().ChargeWork(len(name) + 1); err != nil {
+			return err
+		}
+		seenDirs[name] = true
+		set.dirs = append(set.dirs, name)
+		base := path.Base(name)
+		if !seenDirBase[base] {
+			seenDirBase[base] = true
+			set.dirBasenames = append(set.dirBasenames, base)
+		}
+		return nil
+	}
+	missingDirs := map[string]bool{}
 	for _, root := range roots {
+		if root.env != "" {
+			if err := addDir(root.path); err != nil {
+				return hookPatternSet{}, err
+			}
+			if resolved, err := e.Paths.CanonicalizePath(root.path); err == nil {
+				if err := addDir(resolved); err != nil {
+					return hookPatternSet{}, err
+				}
+			} else if err := recordLimit(root.path, true, err); err != nil {
+				return hookPatternSet{}, err
+			}
+		}
 		for _, file := range hookconfig.Files() {
 			if file.ExactOnly {
 				continue
@@ -353,18 +452,56 @@ func (e *Evaluation) hookPatternNames(roots []hookConfigRoot) ([]string, error) 
 				}
 				relative = filepath.Base(file.User)
 			}
-			for _, name := range []string{relative, normalizePathSeparators(filepath.Join(root.path, relative))} {
-				if err := add(strings.ToLower(name)); err != nil {
-					return nil, err
+			if root.env == "" {
+				if err := addFile(relative); err != nil {
+					return hookPatternSet{}, err
 				}
+			}
+			configPath := filepath.Join(root.path, filepath.FromSlash(relative))
+			if err := addFile(configPath); err != nil {
+				return hookPatternSet{}, err
+			}
+			for parent := path.Dir(relative); parent != "." && parent != "/"; parent = path.Dir(parent) {
+				if err := addDir(parent); err != nil {
+					return hookPatternSet{}, err
+				}
+				if err := addDir(filepath.Join(root.path, filepath.FromSlash(parent))); err != nil {
+					return hookPatternSet{}, err
+				}
+			}
+			if !root.user && root.env == "" && boundary.ResolvePathLength(configPath) <= boundary.MaxResolvePathLength() {
+				dir := filepath.Dir(configPath)
+				missing, checked := missingDirs[dir]
+				if !checked {
+					_, statErr := os.Lstat(dir)
+					missing = os.IsNotExist(statErr)
+					missingDirs[dir] = missing
+				}
+				if missing {
+					continue
+				}
+			}
+			resolved, err := e.Paths.CanonicalizePath(configPath)
+			if err == nil {
+				if err := addFile(resolved); err != nil {
+					return hookPatternSet{}, err
+				}
+				for parent := path.Dir(relative); parent != "." && parent != "/"; parent = path.Dir(parent) {
+					resolvedDir, dirErr := e.Paths.CanonicalizePath(filepath.Join(root.path, filepath.FromSlash(parent)))
+					if dirErr == nil {
+						if err := addDir(resolvedDir); err != nil {
+							return hookPatternSet{}, err
+						}
+					} else if dirErr := recordLimit(parent, true, dirErr); dirErr != nil {
+						return hookPatternSet{}, dirErr
+					}
+				}
+			} else if err := recordLimit(configPath, false, err); err != nil {
+				return hookPatternSet{}, err
 			}
 		}
 	}
-	names := make([]string, 0, len(seen))
-	for name := range seen {
-		names = append(names, name)
-	}
-	return names, nil
+	return set, nil
 }
 
 // Target metadata keeps shell dialect and directory mutation separate from path text.
@@ -400,65 +537,129 @@ func hookTargetMode(target string) (string, bool, bool) {
 	return normalizePathSeparators(target), directories, windows
 }
 
-func hookGlob(pattern, name string, windows bool) bool {
-	p, n := strings.Split(pattern, "/"), strings.Split(name, "/")
-	if len(p) != len(n) {
+func hookGlobSegment(pat, seg string, windows bool) bool {
+	if !windows && strings.HasPrefix(seg, ".") && !strings.HasPrefix(pat, ".") {
 		return false
 	}
-	for i := range p {
-		if !windows && strings.HasPrefix(n[i], ".") && !strings.HasPrefix(p[i], ".") {
-			return false
-		}
-		// Bracket expressions are read as Bash and ripgrep read them; one the check cannot read
-		// exactly is matched as any one character (see globMatch).
-		if match, _ := globMatch(p[i], n[i]); !match {
-			return false
-		}
-	}
-	return true
+	// Bracket expressions are read as Bash and ripgrep read them; one the check cannot read
+	// exactly is matched as any one character (see globMatch).
+	match, _ := globMatch(pat, seg)
+	return match
 }
 
-func (e *Evaluation) hookConfigPatternMode(pattern string, names []string, directories, windows bool) (bool, error) {
-	alternatives, ok := expandBraces(strings.ToLower(expandBraceSequences(expandPatternVariables(pattern))), maxPatternExpansions)
-	if !ok {
-		return false, boundary.ErrWorkBudgetExhausted
-	}
-	var basenames []string
-	for _, file := range hookconfig.Files() {
-		if file.ExactOnly {
-			continue
-		}
-		for _, relative := range []string{file.Project, file.User} {
-			basenames = append(basenames, path.Base(relative))
-			if directories {
-				for parent := path.Dir(relative); parent != "."; parent = path.Dir(parent) {
-					basenames = append(basenames, path.Base(parent))
-				}
-			}
-		}
-	}
+func hasGlobstarSegment(pattern string) bool {
+	return slices.Contains(strings.Split(pattern, "/"), "**")
+}
 
-	for _, root := range hookConfigRoots(nil) {
-		if root.env != "" && directories {
-			basenames = append(basenames, path.Base(root.path))
+func hookGlob(pattern, name string, windows bool) bool {
+	p, n := strings.Split(pattern, "/"), strings.Split(name, "/")
+	if !slices.Contains(p, "**") {
+		if len(p) != len(n) {
+			return false
 		}
-	}
-	for _, alternative := range alternatives {
-		alternative = path.Clean(boundary.TrimComponentSuffixes(hookExpandPath(alternative, "")))
-		last := path.Base(alternative)
-		possible := false
-		for _, name := range basenames {
-			if hookGlob(last, name, windows) {
-				possible = true
-				break
+		for i := range p {
+			if !hookGlobSegment(p[i], n[i], windows) {
+				return false
 			}
 		}
-		if !possible {
-			continue
-		}
-		for _, name := range names {
-			if strings.Count(alternative, "/") != strings.Count(name, "/") || !hookConfigName(name, directories) {
+		return true
+	}
+	// Match ** across zero or more path components using bounded dynamic programming,
+	// conservatively allowing ** to traverse dot-prefixed segments.
+	reach := make([][]bool, len(p)+1)
+	for i := range reach {
+		reach[i] = make([]bool, len(n)+1)
+	}
+	reach[0][0] = true
+	for i := 0; i <= len(p); i++ {
+		for j := 0; j <= len(n); j++ {
+			if !reach[i][j] || i == len(p) {
 				continue
+			}
+			if p[i] == "**" {
+				reach[i+1][j] = true
+				if j < len(n) && (j > 0 || n[j] != "") {
+					reach[i][j+1] = true
+				}
+				continue
+			}
+			if j < len(n) && hookGlobSegment(p[i], n[j], windows) {
+				reach[i+1][j+1] = true
+			}
+		}
+	}
+	return reach[len(p)][len(n)]
+}
+
+func splitStaticGlobPrefix(p string) (prefix, suffix string) {
+	parts := strings.Split(p, "/")
+	firstGlob := -1
+	for i, seg := range parts {
+		if strings.ContainsAny(seg, "*?[") {
+			firstGlob = i
+			break
+		}
+	}
+	if firstGlob < 0 {
+		return p, ""
+	}
+	if firstGlob == 0 {
+		return "", p
+	}
+	if firstGlob == 1 && parts[0] == "" {
+		return "/", strings.Join(parts[1:], "/")
+	}
+	if firstGlob == 1 && len(parts[0]) == 2 && parts[0][1] == ':' {
+		return parts[0] + "/", strings.Join(parts[1:], "/")
+	}
+	return strings.Join(parts[:firstGlob], "/"), strings.Join(parts[firstGlob:], "/")
+}
+
+func joinGlobSuffix(prefix, suffix string) string {
+	if suffix == "" {
+		return prefix
+	}
+	if strings.HasSuffix(prefix, "/") {
+		return prefix + suffix
+	}
+	return prefix + "/" + suffix
+}
+
+func cleanHookPattern(raw, dir string) string {
+	return path.Clean(boundary.TrimComponentSuffixes(strings.ToLower(normalizePathSeparators(hookExpandPath(raw, dir)))))
+}
+
+func (e *Evaluation) matchHookAlternative(alternative string, patterns *hookPatternSet, directories, windows bool) (bool, error) {
+	last := path.Base(alternative)
+	possible, err := e.anyHookBasename(last, patterns.fileBasenames, windows)
+	if err != nil {
+		return false, err
+	}
+	if !possible && directories {
+		if possible, err = e.anyHookBasename(last, patterns.dirBasenames, windows); err != nil {
+			return false, err
+		}
+	}
+	if !possible {
+		return false, nil
+	}
+	hasGlobstar := hasGlobstarSegment(alternative)
+	matchList := func(names []string) (bool, error) {
+		for _, name := range names {
+			if !hasGlobstar && strings.Count(alternative, "/") != strings.Count(name, "/") {
+				continue
+			}
+			// A basename match elsewhere in the set says nothing about this
+			// path. Reject unrelated overrides before charging for a full
+			// comparison against a potentially very long directory prefix.
+			if !hasGlobstar {
+				base := path.Base(name)
+				if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(base) + 1)); err != nil {
+					return false, err
+				}
+				if !hookGlobSegment(last, base, windows) {
+					continue
+				}
 			}
 			if err := e.pathLookups().ChargeWork((len(alternative) + 1) * (len(name) + 1)); err != nil {
 				return false, err
@@ -467,8 +668,105 @@ func (e *Evaluation) hookConfigPatternMode(pattern string, names []string, direc
 				return true, nil
 			}
 		}
+		return false, nil
+	}
+	if match, err := matchList(patterns.files); err != nil || match {
+		return match, err
+	}
+	if directories {
+		return matchList(patterns.dirs)
 	}
 	return false, nil
+}
+
+// anyHookBasename reports whether last matches any of the protected basenames, charging
+// each comparison to the shared work budget first: a protected basename can be a very
+// long directory name, and a glob comparison against it is not free.
+func (e *Evaluation) anyHookBasename(last string, bases []string, windows bool) (bool, error) {
+	for _, base := range bases {
+		if err := e.pathLookups().ChargeWork((len(last) + 1) * (len(base) + 1)); err != nil {
+			return false, err
+		}
+		if hookGlob(last, base, windows) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Canonical directory names are filesystem data. Only the suffix is glob syntax.
+var hookPrefixEscaper = strings.NewReplacer("[", `\[`, "*", `\*`, "?", `\?`)
+
+func (e *Evaluation) hookConfigPatternMode(pattern string, dirs []string, patterns *hookPatternSet, resolvedPrefixes map[string]string, directories, windows bool) (bool, error) {
+	alternatives, ok := expandBraces(expandBraceSequences(expandPatternVariables(pattern)), maxPatternExpansions)
+	if !ok {
+		return false, boundary.ErrWorkBudgetExhausted
+	}
+	var unresolvedErr error
+	for _, alternative := range alternatives {
+		lexical := cleanHookPattern(alternative, "")
+		match, err := e.matchHookAlternative(lexical, patterns, directories, windows)
+		if err != nil || match {
+			return match, err
+		}
+		for _, unresolved := range patterns.unresolved {
+			if unresolved.directory && !directories {
+				continue
+			}
+			match, err := e.anyHookBasename(path.Base(lexical), []string{unresolved.base}, windows)
+			if err != nil {
+				return false, err
+			}
+			if match {
+				unresolvedErr = unresolved.err
+				break
+			}
+		}
+		prefix, suffix := splitStaticGlobPrefix(normalizePathSeparators(alternative))
+		for _, dir := range dirs {
+			expandedPrefix := hookExpandPath(prefix, dir)
+			candidate := dir
+			if expandedPrefix != "" {
+				candidate = boundary.JoinPath(dir, expandedPrefix)
+			}
+			if candidate == "" || len(candidate) > maxPathLikeBytes {
+				continue
+			}
+			resolved, cached := resolvedPrefixes[candidate]
+			if !cached {
+				var err error
+				resolved, err = e.Paths.CanonicalizePath(candidate)
+				if err != nil {
+					if errors.Is(err, boundary.ErrOSNameTooLong) {
+						resolvedPrefixes[candidate] = ""
+						continue
+					}
+					if errors.Is(err, boundary.ErrResolutionLimit) {
+						return false, err
+					}
+					resolvedPrefixes[candidate] = ""
+					continue
+				}
+				resolvedPrefixes[candidate] = resolved
+			}
+			if resolved == "" {
+				continue
+			}
+			literal := hookPrefixEscaper.Replace(normalizePathSeparators(resolved))
+			combined := joinGlobSuffix(literal, boundary.TrimComponentSuffixes(suffix))
+			cleaned := path.Clean(strings.ToLower(combined))
+			if cleaned != lexical {
+				match, err := e.matchHookAlternative(cleaned, patterns, directories, windows)
+				if err != nil || match {
+					return match, err
+				}
+			}
+			if expandedPrefix != "" && isAbsoluteConfigDir(expandedPrefix) {
+				break
+			}
+		}
+	}
+	return false, unresolvedErr
 }
 
 // MultiEdit and similar tools may carry a list of edits with nested path keys.
