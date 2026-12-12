@@ -25,7 +25,7 @@ The same directory holds the binary, trust registry, and session data:
     │   └── jev-guard (or jev-guard.exe)  # Executable binary (install.ps1 adds this to User PATH)
     ├── cache/
     │   └── judgments/
-    │       ├── <sha256[:2]>/<sha256>.json # Content-addressed semantic judgment cache
+    │       ├── <hmac[:2]>/<hmac>.json     # Semantic judgment cache, HMAC-keyed by API key
     │       └── .sweep                     # Judgment cache sweep coordination lock/stamp
     ├── sessions/
     │   ├── <session_hash>.json           # Ephemeral, atomic session intent cache
@@ -91,7 +91,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Context awareness** | `context_awareness_enabled` | — | `true` | Enable session intent caching and intent-aware evaluation |
 | **Taint mode** | `taint_mode` | — | `audit` | `off`, `audit` or `enforce`: what a session tainted by `WebFetch`, `WebSearch` or MCP output changes (see [Tool-output taint](security-model.md#tool-output-taint)). User config only; an invalid value uses `enforce` |
 | **Intent TTL** | `intent_ttl_minutes` | — | `30` | Backstop lifetime of a stored prompt intent in minutes (1–1440); the Claude Code or Codex `Stop` hook normally ends it sooner. Does not apply to Antigravity transcript intent. User config only |
-| **Judgment cache** | `judgment_cache_enabled` | — | `true` | Enable the cross-session content-addressed disk cache for validated TypeSafe semantic judgments (`~/.jevguard/cache/judgments/`). User config only |
+| **Judgment cache** | `judgment_cache_enabled` | — | `true` | Enable the cross-session content-addressed disk cache for validated TypeSafe semantic judgments (`~/.jevguard/cache/judgments/`). Entries are keyed per API key, unused without one, and cleared when TypeSafe rejects the key (HTTP 401/403). User config only |
 | **Judgment cache TTL** | `judgment_cache_ttl_seconds` | — | `300` | Lifetime of cached semantic judgments in seconds (1–86400). Lowering this value also caps already-written entries at read time. User config only |
 | **Judgment cache max entries** | `judgment_cache_max_entries` | — | `512` | Maximum number of cached judgment files retained by the bounded cache sweep (1–100000). User config only |
 | **Judgment cache max bytes** | `judgment_cache_max_bytes` | — | `4194304` | Maximum total disk usage in bytes for cached judgment files (4096–536870912; default 4 MiB). User config only |
