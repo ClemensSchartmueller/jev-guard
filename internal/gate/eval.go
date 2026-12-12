@@ -291,6 +291,9 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer, runOpts
 	} else {
 		trace = traceAfterTampering(context.Background(), call, cfg, o.offline, tampering, e)
 	}
+	if trace.CacheWarning != "" {
+		fmt.Fprintf(stderr, "jev-guard eval: warning: %s\n", trace.CacheWarning)
+	}
 	rep := buildEvalReport(call, cfg, trace, o.offline)
 	rep.Intent, rep.IntentApplied, rep.IntentNote = o.intent, intent.Applied, intent.Note
 

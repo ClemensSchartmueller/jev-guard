@@ -31,11 +31,14 @@ var ErrCacheUnavailable = errors.New("judgment cache unavailable: cannot resolve
 
 // CacheEntry is the on-disk representation of a cached semantic judgment.
 // It stores only the schema version, timestamps, and validated JevJudgments.
+// RequestedAt is when the judge request was sent; Lookup rejects entries
+// requested at or before the latest invalidation (see Invalidate).
 type CacheEntry struct {
-	Version   int                    `json:"version"`
-	CreatedAt time.Time              `json:"created_at,omitempty"`
-	ExpiresAt time.Time              `json:"expires_at"`
-	Judgments evaluator.JevJudgments `json:"judgments"`
+	Version     int                    `json:"version"`
+	RequestedAt time.Time              `json:"requested_at"`
+	CreatedAt   time.Time              `json:"created_at,omitempty"`
+	ExpiresAt   time.Time              `json:"expires_at"`
+	Judgments   evaluator.JevJudgments `json:"judgments"`
 }
 
 // CacheStats summarizes the contents of the judgment cache directory.
@@ -154,14 +157,20 @@ func Lookup(key string, hasIntent, pathVerified bool, maxTTL time.Duration) (*ev
 	if !ok || entryExpired(entry, cacheNow(), maxTTL) || !evaluator.ValidateJudgments(&entry.Judgments, hasIntent, pathVerified) {
 		return nil, false
 	}
+	invalidatedAt, ok := readInvalidation(dir)
+	if !ok || invalidatedBy(entry, invalidatedAt) {
+		return nil, false
+	}
 	j := entry.Judgments
 	return &j, true
 }
 
 // Store writes a validated JevJudgments entry atomically via a 0600 temp file
-// and rename without holding any per-session lock.
-func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) error {
-	if !isValidKey(key) || judgments == nil || ttl <= 0 {
+// and rename without holding any per-session lock. requestedAt is when the
+// judge request that produced judgments was sent; a later requestedAt is
+// capped at the current time.
+func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, requestedAt time.Time) error {
+	if !isValidKey(key) || judgments == nil || ttl <= 0 || requestedAt.IsZero() {
 		return nil
 	}
 	if ttl > MaxTTL {
@@ -182,11 +191,16 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration) err
 	}
 
 	now := cacheNow().UTC()
+	requestedAt = requestedAt.UTC()
+	if requestedAt.After(now) {
+		requestedAt = now
+	}
 	entry := CacheEntry{
-		Version:   EntrySchemaVersion,
-		CreatedAt: now,
-		ExpiresAt: now.Add(ttl),
-		Judgments: *judgments,
+		Version:     EntrySchemaVersion,
+		RequestedAt: requestedAt,
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(ttl),
+		Judgments:   *judgments,
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -227,6 +241,7 @@ func Stats() (*CacheStats, error) {
 		return nil, fmt.Errorf("failed to read judgment cache directory: %w", err)
 	}
 	now := cacheNow()
+	invalidatedAt, invalidationOK := readInvalidation(dir)
 	for _, shard := range shards {
 		if !isHexShard(shard.Name()) {
 			continue
@@ -276,7 +291,7 @@ func Stats() (*CacheStats, error) {
 				stats.CorruptEntries++
 				continue
 			}
-			if entryExpired(parsed, now, MaxTTL) {
+			if entryExpired(parsed, now, MaxTTL) || !invalidationOK || invalidatedBy(parsed, invalidatedAt) {
 				stats.ExpiredEntries++
 			} else {
 				stats.ActiveEntries++
@@ -309,10 +324,11 @@ type wireJudgments struct {
 }
 
 type wireCacheEntry struct {
-	Version   int            `json:"version"`
-	CreatedAt time.Time      `json:"created_at,omitempty"`
-	ExpiresAt time.Time      `json:"expires_at"`
-	Judgments *wireJudgments `json:"judgments"`
+	Version     int            `json:"version"`
+	RequestedAt time.Time      `json:"requested_at"`
+	CreatedAt   time.Time      `json:"created_at,omitempty"`
+	ExpiresAt   time.Time      `json:"expires_at"`
+	Judgments   *wireJudgments `json:"judgments"`
 }
 
 func decodeEntry(data []byte) (*CacheEntry, bool) {
@@ -321,6 +337,9 @@ func decodeEntry(data []byte) (*CacheEntry, bool) {
 		return nil, false
 	}
 	if raw.Version != EntrySchemaVersion || raw.ExpiresAt.IsZero() || raw.Judgments == nil {
+		return nil, false
+	}
+	if raw.RequestedAt.IsZero() || !raw.CreatedAt.IsZero() && raw.RequestedAt.After(raw.CreatedAt) {
 		return nil, false
 	}
 	wj := raw.Judgments
@@ -344,9 +363,10 @@ func decodeEntry(data []byte) (*CacheEntry, bool) {
 	}
 
 	entry := CacheEntry{
-		Version:   raw.Version,
-		CreatedAt: raw.CreatedAt,
-		ExpiresAt: raw.ExpiresAt,
+		Version:     raw.Version,
+		RequestedAt: raw.RequestedAt,
+		CreatedAt:   raw.CreatedAt,
+		ExpiresAt:   raw.ExpiresAt,
 		Judgments: evaluator.JevJudgments{
 			IsWorkspaceContained:  *wj.IsWorkspaceContained,
 			DestructivePotential:  *wj.DestructivePotential,

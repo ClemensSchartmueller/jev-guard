@@ -21,7 +21,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 
 	// Create 2 expired entries and 5 active entries with staggered expirations.
 	for i := 0; i < 2; i++ {
-		if err := Store(testKey(fmt.Sprintf("expired-%d", i)), sampleJudgments(false, false), 10*time.Second); err != nil {
+		if err := Store(testKey(fmt.Sprintf("expired-%d", i)), sampleJudgments(false, false), 10*time.Second, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -30,7 +30,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 		k := testKey(fmt.Sprintf("active-%d", i))
 		activeKeys[i] = k
 		ttl := time.Duration(60+i*30) * time.Second
-		if err := Store(k, sampleJudgments(false, false), ttl); err != nil {
+		if err := Store(k, sampleJudgments(false, false), ttl, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,7 +57,7 @@ func TestSweepPrunesExpiredAndEnforcesEntryQuota(t *testing.T) {
 func TestSweepRespectsBoundedOpBudget(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	for i := 0; i < 20; i++ {
-		if err := Store(testKey(fmt.Sprintf("budget-%d", i)), sampleJudgments(false, false), 5*time.Minute); err != nil {
+		if err := Store(testKey(fmt.Sprintf("budget-%d", i)), sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +89,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	cacheNow = func() time.Time { return now }
 	sweepNow = func() time.Time { return now }
 
-	if err := Store(testKey("stale"), sampleJudgments(false, false), 5*time.Second); err != nil {
+	if err := Store(testKey("stale"), sampleJudgments(false, false), 5*time.Second, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(10 * time.Second)
@@ -105,7 +105,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	}
 
 	// Add another expired entry within sweepInterval: second MaybeSweep should be rate-limited.
-	if err := Store(testKey("stale-2"), sampleJudgments(false, false), 5*time.Second); err != nil {
+	if err := Store(testKey("stale-2"), sampleJudgments(false, false), 5*time.Second, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(10 * time.Second)

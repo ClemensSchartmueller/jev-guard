@@ -28,7 +28,7 @@ func TestStoreRemovesTempFileWhenWriteFails(t *testing.T) {
 	}
 
 	key := testKey("partial-write")
-	if err := Store(key, sampleJudgments(false, false), time.Minute); err == nil {
+	if err := Store(key, sampleJudgments(false, false), time.Minute, time.Now()); err == nil {
 		t.Fatal("expected Store to report the write failure")
 	}
 	path, _ := entryPath(key)
@@ -54,9 +54,10 @@ func linkCacheRootOutside(t *testing.T, key string) (outsideEntry, outsideKeep s
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(CacheEntry{
-		Version:   EntrySchemaVersion,
-		ExpiresAt: time.Now().Add(time.Hour).UTC(),
-		Judgments: *sampleJudgments(false, false),
+		Version:     EntrySchemaVersion,
+		RequestedAt: time.Now().UTC(),
+		ExpiresAt:   time.Now().Add(time.Hour).UTC(),
+		Judgments:   *sampleJudgments(false, false),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +112,7 @@ func TestClearReportsRemovalFailure(t *testing.T) {
 	}
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("undeletable")
-	if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := entryPath(key)
@@ -131,7 +132,7 @@ func TestClearReportsRemovalFailure(t *testing.T) {
 
 func TestMaybeSweepLeavesSymlinkedStampTargetUntouched(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
-	if err := Store(testKey("stamp"), sampleJudgments(false, false), time.Hour); err != nil {
+	if err := Store(testKey("stamp"), sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "target.txt")
@@ -169,7 +170,7 @@ func TestSweepMakesQuotaProgressWhenScanExceedsBudget(t *testing.T) {
 
 	const total, limit = 600, 512
 	for i := 0; i < total; i++ {
-		if err := Store(testKey(fmt.Sprintf("quota-%d", i)), sampleJudgments(false, false), time.Hour); err != nil {
+		if err := Store(testKey(fmt.Sprintf("quota-%d", i)), sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +202,7 @@ func TestSweepEvictsFromSingleOversizedShard(t *testing.T) {
 	// Place 30 entries into a single shard so a single pass cannot finish scanning it.
 	for i := 0; i < 30; i++ {
 		key := fmt.Sprintf("ab%062x", i)
-		if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
+		if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +219,7 @@ func TestStatsReportsUnreadableShard(t *testing.T) {
 	}
 	testprofile.UseStateDir(t, t.TempDir())
 	key := testKey("unreadable-shard")
-	if err := Store(key, sampleJudgments(false, false), time.Hour); err != nil {
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := entryPath(key)

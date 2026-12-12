@@ -24,11 +24,23 @@ import (
 )
 
 func mockTypeSafeServer(t testing.TB, hits *atomic.Int32, delay time.Duration, body string) *httptest.Server {
+	return failingTypeSafeServer(t, hits, delay, body, nil)
+}
+
+// failingTypeSafeServer answers body until failStatus holds a non-zero status,
+// then answers that status. A nil failStatus never fails.
+func failingTypeSafeServer(t testing.TB, hits *atomic.Int32, delay time.Duration, body string, failStatus *atomic.Int32) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if delay > 0 {
 			time.Sleep(delay)
+		}
+		if failStatus != nil {
+			if status := failStatus.Load(); status != 0 {
+				w.WriteHeader(int(status))
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, body)
@@ -120,7 +132,8 @@ func TestJudgmentCache_CrossSessionHitIssuesSingleHTTPRequest(t *testing.T) {
 }
 
 // Acceptance Criterion 2: Any difference in UserIntent, Cwd, WorkspaceRoots, RawArgs,
-// pathVerified, Model, BaseURL, or APIKey produces a distinct HMAC-SHA-256 key and a cache miss.
+// pathVerified, Model, or BaseURL produces a distinct cache key and a cache miss.
+// API key isolation is covered in pkg/evaluator.
 func TestJudgmentCache_KeySensitivityAcrossAllDimensions(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	ws1 := t.TempDir()
@@ -141,15 +154,6 @@ func TestJudgmentCache_KeySensitivityAcrossAllDimensions(t *testing.T) {
 	baseKey, err := baseClient.CacheKey(baseCall(), false)
 	if err != nil {
 		t.Fatal(err)
-	}
-
-	// The API key keys the HMAC, so a different key isolates entries.
-	otherAPIKey, err := evaluator.NewClient("key-2", "https://api.example.test/v1", "jev-latest", time.Second).CacheKey(baseCall(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if otherAPIKey == baseKey {
-		t.Fatalf("APIKey must affect cache key: both %s", baseKey)
 	}
 
 	mutations := []struct {
@@ -384,23 +388,6 @@ func TestJudgmentCache_ErrorsAndFailSafeAskNotCached(t *testing.T) {
 	}
 }
 
-// statusSequenceServer answers 200 with safeJudgeResponse until failStatus is
-// non-zero, then answers failStatus.
-func statusSequenceServer(t *testing.T, hits *atomic.Int32, failStatus *atomic.Int32) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		if status := failStatus.Load(); status != 0 {
-			w.WriteHeader(int(status))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, safeJudgeResponse)
-	}))
-	t.Cleanup(server.Close)
-	return server
-}
-
 func cachedEntryCount(t *testing.T) int {
 	t.Helper()
 	stats, err := judgmentcache.Stats()
@@ -428,12 +415,7 @@ func TestJudgmentCache_AuthFailureClearsCache(t *testing.T) {
 			testprofile.UseStateDir(t, t.TempDir())
 			ws := t.TempDir()
 			var hits, failStatus atomic.Int32
-			server := statusSequenceServer(t, &hits, &failStatus)
-
-			var warnings bytes.Buffer
-			origWarn := cacheWarnings
-			t.Cleanup(func() { cacheWarnings = origWarn })
-			cacheWarnings = &warnings
+			server := failingTypeSafeServer(t, &hits, 0, safeJudgeResponse, &failStatus)
 
 			cfg := config.DefaultConfig()
 			cfg.APIKey, cfg.BaseURL = "test-key", server.URL
@@ -464,15 +446,67 @@ func TestJudgmentCache_AuthFailureClearsCache(t *testing.T) {
 			if got := cachedEntryCount(t); got != want {
 				t.Fatalf("status %d: cached entries = %d, want %d", tc.status, got, want)
 			}
-			if warnings.Len() != 0 {
-				t.Fatalf("successful clear must not warn, got %q", warnings.String())
+			if failed.CacheWarning != "" {
+				t.Fatalf("successful clear must not warn, got %q", failed.CacheWarning)
 			}
 		})
 	}
 }
 
-// Without an API key the judgment cache is neither read nor written.
-func TestJudgmentCache_EmptyAPIKeySkipsCache(t *testing.T) {
+// When the cache cannot be cleared after an authentication failure, the hook
+// warns on its stderr and the verdict is still ASK.
+func TestJudgmentCache_AuthFailureClearErrorWarnsAndAsks(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	var hits, failStatus atomic.Int32
+	failStatus.Store(http.StatusUnauthorized)
+	server := failingTypeSafeServer(t, &hits, 0, safeJudgeResponse, &failStatus)
+
+	// A cache root that is a symlink makes every cache operation refuse.
+	state := session.GetJevguardDir()
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(state, "cache")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
+	origLoad := gateLoadConfig
+	t.Cleanup(func() { gateLoadConfig = origLoad })
+	gateLoadConfig = func(*harness.NormalizedToolCall) *config.Config { return cfg }
+
+	const warning = "could not clear judgment cache after authentication failure"
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go vet ./...", Cwd: ws, UserIntent: "vet code"}
+	trace := traceGateEvaluation(call, cfg, false)
+	if !errors.Is(trace.EvalErr, evaluator.ErrAuthFailure) || trace.Final.Decision != harness.DecisionAsk || trace.Final.Source != "policy_failsafe" {
+		t.Fatalf("want fail-safe ASK on auth failure, got err=%v final=%+v", trace.EvalErr, trace.Final)
+	}
+	if !strings.Contains(trace.CacheWarning, warning) {
+		t.Fatalf("expected a clear warning on the trace, got %q", trace.CacheWarning)
+	}
+
+	// The hook prints the warning on its own stderr.
+	payload := fmt.Sprintf(`{"session_id":"auth-clear","tool_name":"Bash","tool_input":{"command":"go vet ./..."},"cwd":%q}`, ws)
+	var stdout, stderr bytes.Buffer
+	code := runGate(context.Background(), harness.HarnessClaudeCode, func() error { return nil },
+		hookStreams{strings.NewReader(payload), &stdout, &stderr})
+	if code == 0 && !strings.Contains(stdout.String(), `"permissionDecision":"ask"`) {
+		t.Fatalf("hook must not allow, got code=%d stdout=%q", code, stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "jev-guard: warning: "+warning) {
+		t.Fatalf("expected the clear warning on hook stderr, got %q", stderr.String())
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected two TypeSafe requests, got %d", hits.Load())
+	}
+}
+
+// Guards existing behaviour: without an API key the gate never reaches the
+// judgment cache, so it is neither read nor written. This predates the HMAC
+// cache key; TestCacheKey_EmptyAPIKeyIsRejected covers the key itself.
+func TestJudgmentCache_EmptyAPIKeyNeverTouchesCache(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	ws := t.TempDir()
 	var hits atomic.Int32

@@ -47,7 +47,7 @@ func TestStoreAndLookup(t *testing.T) {
 	if got, ok := Lookup(key, true, false, 5*time.Minute); ok || got != nil {
 		t.Fatalf("expected initial cache miss, got (%+v, %t)", got, ok)
 	}
-	if err := Store(key, want, 5*time.Minute); err != nil {
+	if err := Store(key, want, 5*time.Minute, time.Now()); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 
@@ -87,7 +87,7 @@ func TestLookupExpiresWithoutDeletingEntry(t *testing.T) {
 	cacheNow = func() time.Time { return now }
 
 	key := testKey("expiry")
-	if err := Store(key, sampleJudgments(false, false), 60*time.Second); err != nil {
+	if err := Store(key, sampleJudgments(false, false), 60*time.Second, time.Now()); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 	if _, ok := Lookup(key, false, false, 60*time.Second); !ok {
@@ -124,7 +124,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 
 	// Lowering maxTTL shortens already-written entries based on CreatedAt.
 	key := testKey("lowered-ttl")
-	if err := Store(key, sampleJudgments(false, false), 5*time.Minute); err != nil {
+	if err := Store(key, sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
 		t.Fatalf("Store failed: %v", err)
 	}
 	now = now.Add(30 * time.Second)
@@ -142,7 +142,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(farPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"version":1,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`
+	body := `{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`
 	if err := os.WriteFile(farPath, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(farCreatedPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	bodyWithCreated := fmt.Sprintf(`{"version":1,"created_at":%q,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, now.Format(time.RFC3339))
+	bodyWithCreated := fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","created_at":%q,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, now.Format(time.RFC3339))
 	if err := os.WriteFile(farCreatedPath, []byte(bodyWithCreated), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -174,12 +174,14 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 		body string
 	}{
 		{"corrupt json", `{not-json`},
-		{"wrong schema version", fmt.Sprintf(`{"version":99,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"invalid violation category", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, future)},
-		{"out of range destructive score", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"missing destructive potential", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"null destructive potential", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":null,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"missing destructive confidence", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"wrong schema version", fmt.Sprintf(`{"version":99,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"missing requested_at", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"requested_at after created_at", fmt.Sprintf(`{"version":1,"requested_at":"2099-01-01T00:00:00Z","created_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"invalid violation category", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, future)},
+		{"out of range destructive score", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"missing destructive potential", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"null destructive potential", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":null,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"missing destructive confidence", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
 		{"oversized file", strings.Repeat(" ", int(maxCacheEntryBytes)+10)},
 	}
 	for _, tc := range cases {
@@ -204,7 +206,7 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(zeroPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	zeroBody := fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)
+	zeroBody := fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)
 	if err := os.WriteFile(zeroPath, []byte(zeroBody), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +224,7 @@ func TestLookupRejectsSymlinkEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.json")
-	if err := os.WriteFile(outside, []byte(`{"version":1,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`), 0600); err != nil {
+	if err := os.WriteFile(outside, []byte(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, path); err != nil {
@@ -248,7 +250,7 @@ func TestConcurrentLockFreeStoreAndLookup(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				if err := Store(key, want, 5*time.Minute); err != nil {
+				if err := Store(key, want, 5*time.Minute, time.Now()); err != nil {
 					errs <- fmt.Errorf("writer %d: %w", id, err)
 					return
 				}
@@ -282,13 +284,13 @@ func TestStatsAndClear(t *testing.T) {
 	t.Cleanup(func() { cacheNow = origNow })
 	cacheNow = func() time.Time { return now }
 
-	if err := Store(testKey("active-1"), sampleJudgments(false, false), 5*time.Minute); err != nil {
+	if err := Store(testKey("active-1"), sampleJudgments(false, false), 5*time.Minute, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := Store(testKey("active-2"), sampleJudgments(true, false), 5*time.Minute); err != nil {
+	if err := Store(testKey("active-2"), sampleJudgments(true, false), 5*time.Minute, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := Store(testKey("expired-1"), sampleJudgments(false, false), 10*time.Second); err != nil {
+	if err := Store(testKey("expired-1"), sampleJudgments(false, false), 10*time.Second, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(30 * time.Second)

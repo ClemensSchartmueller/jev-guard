@@ -113,13 +113,19 @@ func (c *Client) CacheKey(call *harness.NormalizedToolCall, pathVerified bool) (
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	h := hmac.New(sha256.New, []byte(c.APIKey))
+	return cacheKeyFor(c.APIKey, baseURL, payload), nil
+}
+
+// cacheKeyFor returns hex(HMAC-SHA-256(apiKey, CacheSchemaVersion || 0x00 ||
+// baseURL || 0x00 || payload)).
+func cacheKeyFor(apiKey, baseURL string, payload []byte) string {
+	h := hmac.New(sha256.New, []byte(apiKey))
 	_, _ = h.Write([]byte(CacheSchemaVersion))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(baseURL))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write(payload)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // encodedRequestBody enforces the file-change byte budget and returns the

@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// JudgmentInvalidationStampName names the regular file in the judgment cache
+// directory that records the latest invalidation time. ClearJudgmentCache keeps
+// it: it only rejects entries requested before it, so keeping it is always safe,
+// and removing it would let an in-flight store from before the invalidation be
+// served again.
+const JudgmentInvalidationStampName = ".invalidated"
+
 // ErrUnsafeJudgmentCacheDir reports that the judgment cache directory or one of
 // its parents inside the state directory is a symlink or not a directory.
 var ErrUnsafeJudgmentCacheDir = errors.New("judgment cache directory or one of its parents is not a plain directory")
@@ -42,6 +49,7 @@ func CheckJudgmentCacheDir() (string, error) {
 // number of .json entry files removed and every failure to inspect or remove a
 // file, so callers never report a clear that left entries behind. A missing
 // cache directory is not an error; a symlinked or non-directory component is.
+// The invalidation stamp (JudgmentInvalidationStampName) is kept.
 func ClearJudgmentCache() (int, error) {
 	cacheDir, err := CheckJudgmentCacheDir()
 	if err != nil {
@@ -71,6 +79,9 @@ func ClearJudgmentCache() (int, error) {
 		}
 	}
 	for _, entry := range entries {
+		if entry.Name() == JudgmentInvalidationStampName {
+			continue
+		}
 		entryPath := filepath.Join(cacheDir, entry.Name())
 		entryInfo, err := os.Lstat(entryPath)
 		if err != nil {

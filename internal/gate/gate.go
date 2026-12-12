@@ -261,6 +261,9 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 
 	trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
 	result := trace.Final
+	if trace.CacheWarning != "" {
+		fmt.Fprintf(stderr, "jev-guard: warning: %s\n", trace.CacheWarning)
+	}
 	if result.TaintNote != "" {
 		fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
 	}
@@ -404,14 +407,16 @@ func readStandardInput(input io.Reader) ([]byte, error) {
 // gateTrace records the intermediate results of the gate pipeline so that both the
 // hook path and `jev-guard eval --explain` share a single implementation.
 type gateTrace struct {
-	Tampering        *harness.EvaluationResult // an anti-tampering DENY that decided the call
-	TamperingLimit   *harness.EvaluationResult // anti-tampering's ASK floor for limits, read-only self-invocation, or hook-config changes
-	FastpathRan      bool
-	Fastpath         *harness.EvaluationResult
-	BoundaryRan      bool
-	Contained        bool
-	SemanticRan      bool
-	CacheHit         bool
+	Tampering      *harness.EvaluationResult // an anti-tampering DENY that decided the call
+	TamperingLimit *harness.EvaluationResult // anti-tampering's ASK floor for limits, read-only self-invocation, or hook-config changes
+	FastpathRan    bool
+	Fastpath       *harness.EvaluationResult
+	BoundaryRan    bool
+	Contained      bool
+	SemanticRan    bool
+	CacheHit       bool
+	// CacheWarning is a non-fatal judgment cache problem for the caller's stderr.
+	CacheWarning     string
 	Judgments        *evaluator.JevJudgments
 	EvalErr          error
 	WouldSendToJudge bool
@@ -569,7 +574,7 @@ func traceGateStages(ctx context.Context, call *harness.NormalizedToolCall, cfg 
 		Egress:       policy.IsEgressCall(call),
 	}
 	trace.SemanticRan = true
-	trace.Judgments, trace.CacheHit, trace.EvalErr = evaluateSemanticWithCache(ctx, call, cfg, evidence.PathVerified)
+	trace.Judgments, trace.CacheHit, trace.CacheWarning, trace.EvalErr = evaluateSemanticWithCache(ctx, call, cfg, evidence.PathVerified)
 
 	pol := policy.NewDefaultPolicy()
 	resolved := pol.ResolveWithEvidence(trace.Judgments, evidence, trace.EvalErr)
@@ -692,39 +697,44 @@ func pathProofResolvable(target, cwd string) bool {
 	}
 }
 
-// cacheWarnings receives non-fatal judgment cache warnings.
-var cacheWarnings io.Writer = os.Stderr
-
-func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, bool, error) {
+// evaluateSemanticWithCache asks TypeSafe for judgments, reading and writing the
+// judgment cache when it is enabled. It reports whether the judgments came from
+// the cache and a non-fatal cache warning for the caller to print.
+func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (judgments *evaluator.JevJudgments, cacheHit bool, cacheWarning string, err error) {
 	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
 	var cacheKey string
 	if cfg.IsJudgmentCacheEnabled() && client.APIKey != "" && config.ValidateBaseURL(client.BaseURL) == nil {
 		if key, err := client.CacheKey(call, pathVerified); err == nil {
 			cacheKey = key
 			if cached, hit := judgmentcache.Lookup(cacheKey, call.UserIntent != "", pathVerified, cfg.JudgmentCacheTTL()); hit {
-				return cached, true, nil
+				return cached, true, "", nil
 			}
 		}
 	}
 
 	evalCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	judgments, err := client.EvaluateWithPathVerification(evalCtx, call, pathVerified)
+	requestedAt := time.Now()
+	judgments, err = client.EvaluateWithPathVerification(evalCtx, call, pathVerified)
 	if errors.Is(err, evaluator.ErrAuthFailure) {
-		// A rejected key must stop serving judgments cached under it. The
+		// A rejected key must stop serving judgments cached under it, and
+		// requests already in flight must not repopulate the cache. This runs
+		// even when caching is disabled, because entries from an earlier
+		// enabled period would otherwise be served again on re-enable. The
 		// verdict is unchanged: the error still resolves to fail-safe ASK.
-		if _, clearErr := judgmentcache.Clear(); clearErr != nil && !errors.Is(clearErr, judgmentcache.ErrCacheUnavailable) {
-			fmt.Fprintf(cacheWarnings, "jev-guard: warning: could not clear judgment cache after authentication failure: %v\n", clearErr)
+		// ErrCacheUnavailable means no account home, so there is no cache.
+		if invErr := judgmentcache.Invalidate(); invErr != nil && !errors.Is(invErr, judgmentcache.ErrCacheUnavailable) {
+			cacheWarning = fmt.Sprintf("could not clear judgment cache after authentication failure: %v", invErr)
 		}
 	}
 	if err != nil || judgments == nil {
-		return judgments, false, err
+		return judgments, false, cacheWarning, err
 	}
 	if cacheKey != "" {
-		_ = judgmentcache.Store(cacheKey, judgments, cfg.JudgmentCacheTTL())
+		_ = judgmentcache.Store(cacheKey, judgments, cfg.JudgmentCacheTTL(), requestedAt)
 		judgmentcache.MaybeSweep(cfg.JudgmentCacheMaxEntriesLimit(), cfg.JudgmentCacheMaxBytesLimit())
 	}
-	return judgments, false, nil
+	return judgments, false, "", nil
 }
 
 func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.EvaluationResult {
