@@ -158,7 +158,7 @@ type liveEntry struct {
 //
 // A pass starts at a varying shard and keeps part of its budget for eviction.
 // When the scan cannot cover every shard, the quotas are applied to the fully
-// scanned shards in proportion to their share of all shards; keys are SHA-256
+// scanned shards in proportion to their share of all shards; keys are HMAC-SHA-256
 // digests, so entries spread evenly and repeated passes bring the whole cache
 // under quota.
 func Sweep(maxEntries int, maxBytes int64) int {

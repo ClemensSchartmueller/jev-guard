@@ -692,6 +692,9 @@ func pathProofResolvable(target, cwd string) bool {
 	}
 }
 
+// cacheWarnings receives non-fatal judgment cache warnings.
+var cacheWarnings io.Writer = os.Stderr
+
 func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, pathVerified bool) (*evaluator.JevJudgments, bool, error) {
 	client := evaluator.NewClient(cfg.APIKey, cfg.BaseURL, cfg.Model, cfg.Timeout)
 	var cacheKey string
@@ -707,6 +710,13 @@ func evaluateSemanticWithCache(ctx context.Context, call *harness.NormalizedTool
 	evalCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	judgments, err := client.EvaluateWithPathVerification(evalCtx, call, pathVerified)
+	if errors.Is(err, evaluator.ErrAuthFailure) {
+		// A rejected key must stop serving judgments cached under it. The
+		// verdict is unchanged: the error still resolves to fail-safe ASK.
+		if _, clearErr := judgmentcache.Clear(); clearErr != nil && !errors.Is(clearErr, judgmentcache.ErrCacheUnavailable) {
+			fmt.Fprintf(cacheWarnings, "jev-guard: warning: could not clear judgment cache after authentication failure: %v\n", clearErr)
+		}
+	}
 	if err != nil || judgments == nil {
 		return judgments, false, err
 	}

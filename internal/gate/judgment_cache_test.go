@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -119,7 +120,7 @@ func TestJudgmentCache_CrossSessionHitIssuesSingleHTTPRequest(t *testing.T) {
 }
 
 // Acceptance Criterion 2: Any difference in UserIntent, Cwd, WorkspaceRoots, RawArgs,
-// pathVerified, Model, or BaseURL produces a distinct SHA-256 key and a cache miss.
+// pathVerified, Model, BaseURL, or APIKey produces a distinct HMAC-SHA-256 key and a cache miss.
 func TestJudgmentCache_KeySensitivityAcrossAllDimensions(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 	ws1 := t.TempDir()
@@ -142,13 +143,13 @@ func TestJudgmentCache_KeySensitivityAcrossAllDimensions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Different APIKey with identical other fields must produce the exact same key.
-	sameKeyDiffAPI, err := evaluator.NewClient("key-2", "https://api.example.test/v1", "jev-latest", time.Second).CacheKey(baseCall(), false)
+	// The API key keys the HMAC, so a different key isolates entries.
+	otherAPIKey, err := evaluator.NewClient("key-2", "https://api.example.test/v1", "jev-latest", time.Second).CacheKey(baseCall(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sameKeyDiffAPI != baseKey {
-		t.Fatalf("APIKey must not affect cache key: got %s vs %s", sameKeyDiffAPI, baseKey)
+	if otherAPIKey == baseKey {
+		t.Fatalf("APIKey must affect cache key: both %s", baseKey)
 	}
 
 	mutations := []struct {
@@ -380,6 +381,118 @@ func TestJudgmentCache_ErrorsAndFailSafeAskNotCached(t *testing.T) {
 	second := traceGateEvaluation(call, cfg, false)
 	if second.CacheHit || second.EvalErr != nil || second.Final.Decision != harness.DecisionAllow || hits.Load() != 2 {
 		t.Fatalf("second call should retry TypeSafe and succeed: cacheHit=%t err=%v final=%+v hits=%d", second.CacheHit, second.EvalErr, second.Final, hits.Load())
+	}
+}
+
+// statusSequenceServer answers 200 with safeJudgeResponse until failStatus is
+// non-zero, then answers failStatus.
+func statusSequenceServer(t *testing.T, hits *atomic.Int32, failStatus *atomic.Int32) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if status := failStatus.Load(); status != 0 {
+			w.WriteHeader(int(status))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, safeJudgeResponse)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func cachedEntryCount(t *testing.T) int {
+	t.Helper()
+	stats, err := judgmentcache.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stats.TotalEntries
+}
+
+// A 401 or 403 from TypeSafe clears the judgment cache and still resolves to
+// the fail-safe ASK; other API errors leave cached entries in place.
+func TestJudgmentCache_AuthFailureClearsCache(t *testing.T) {
+	cases := []struct {
+		status    int
+		wantClear bool
+	}{
+		{http.StatusUnauthorized, true},
+		{http.StatusForbidden, true},
+		{http.StatusInternalServerError, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusBadRequest, false},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			testprofile.UseStateDir(t, t.TempDir())
+			ws := t.TempDir()
+			var hits, failStatus atomic.Int32
+			server := statusSequenceServer(t, &hits, &failStatus)
+
+			var warnings bytes.Buffer
+			origWarn := cacheWarnings
+			t.Cleanup(func() { cacheWarnings = origWarn })
+			cacheWarnings = &warnings
+
+			cfg := config.DefaultConfig()
+			cfg.APIKey, cfg.BaseURL = "test-key", server.URL
+			call := func(cmd string) *harness.NormalizedToolCall {
+				return &harness.NormalizedToolCall{ToolName: "Bash", Command: cmd, Cwd: ws, UserIntent: "vet code"}
+			}
+
+			if first := traceGateEvaluation(call("go vet ./..."), cfg, false); first.EvalErr != nil || first.Final.Decision != harness.DecisionAllow {
+				t.Fatalf("priming call failed: err=%v final=%+v", first.EvalErr, first.Final)
+			}
+			if got := cachedEntryCount(t); got != 1 {
+				t.Fatalf("expected 1 cached entry after priming, got %d", got)
+			}
+
+			failStatus.Store(int32(tc.status))
+			failed := traceGateEvaluation(call("go vet ./pkg/..."), cfg, false)
+			if failed.EvalErr == nil || !errors.Is(failed.EvalErr, evaluator.ErrAPIFailure) {
+				t.Fatalf("status %d must surface as ErrAPIFailure, got %v", tc.status, failed.EvalErr)
+			}
+			if failed.Final.Decision != harness.DecisionAsk || failed.Final.Source != "policy_failsafe" {
+				t.Fatalf("status %d must resolve to fail-safe ASK, got %+v", tc.status, failed.Final)
+			}
+
+			want := 1
+			if tc.wantClear {
+				want = 0
+			}
+			if got := cachedEntryCount(t); got != want {
+				t.Fatalf("status %d: cached entries = %d, want %d", tc.status, got, want)
+			}
+			if warnings.Len() != 0 {
+				t.Fatalf("successful clear must not warn, got %q", warnings.String())
+			}
+		})
+	}
+}
+
+// Without an API key the judgment cache is neither read nor written.
+func TestJudgmentCache_EmptyAPIKeySkipsCache(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	var hits atomic.Int32
+	server := mockTypeSafeServer(t, &hits, 0, safeJudgeResponse)
+
+	cfg := config.DefaultConfig()
+	cfg.APIKey, cfg.BaseURL = "", server.URL
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go vet ./...", Cwd: ws, UserIntent: "vet code"}
+
+	for i := 0; i < 2; i++ {
+		trace := traceGateEvaluation(call, cfg, false)
+		if trace.CacheHit || !errors.Is(trace.EvalErr, evaluator.ErrMissingAPIKey) || trace.Final.Decision != harness.DecisionAsk {
+			t.Fatalf("call %d: want missing-key ASK without cache, got hit=%t err=%v final=%+v", i, trace.CacheHit, trace.EvalErr, trace.Final)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("no request may be sent without an API key, got %d", hits.Load())
+	}
+	if _, err := os.Stat(judgmentcache.CacheDir()); !os.IsNotExist(err) {
+		t.Fatalf("cache directory must not be created without an API key, stat err=%v", err)
 	}
 }
 

@@ -62,7 +62,7 @@ func CacheDir() string {
 }
 
 // entryPath returns the content-addressed path <CacheDir>/<key[:2]>/<key>.json
-// when key is a valid 64-character lowercase hex SHA-256 digest and CacheDir is available.
+// when key is a valid 64-character lowercase hex HMAC-SHA-256 digest and CacheDir is available.
 func entryPath(key string) (string, bool) {
 	dir := CacheDir()
 	if dir == "" || !isValidKey(key) {
