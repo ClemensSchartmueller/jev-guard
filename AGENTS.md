@@ -6,6 +6,10 @@
 
 Issues are tracked in GitHub Issues on `ClemensSchartmueller/jev-guard` (via `gh`). See `docs/agents/issue-tracker.md`.
 
+### AI disclosure
+
+End every GitHub issue, pull request, comment and review body you write with a disclosure footer naming the agent and model, e.g. `🤖 Written by Claude Code (claude-opus-5-5)`. This applies whether you post through `gh`, an MCP tool or the API, and also when you edit an existing body.
+
 ### Triage labels
 
 Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
