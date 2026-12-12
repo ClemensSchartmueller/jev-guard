@@ -252,6 +252,77 @@ func TestIsJevguardPath(t *testing.T) {
 	}
 }
 
+func TestIsJevguardPath_FileURIs(t *testing.T) {
+	stateDir := setupTestJevguardDir(t)
+	parentDir := filepath.Dir(stateDir)
+	wsDir := filepath.Join(parentDir, "workspace")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	toURIPath := func(p string) string {
+		return strings.TrimPrefix(filepath.ToSlash(p), "/")
+	}
+
+	parentURI := toURIPath(parentDir)
+	wsFileURI := toURIPath(filepath.Join(wsDir, "main.go"))
+	encodedDot := "%2e"
+	doubleEncodedDot := "%252e"
+	dirBase := "jevguard"
+	cfgName := "trusted-project-configs.json"
+
+	cases := []struct {
+		name   string
+		target string
+		want   bool
+	}{
+		{"percent-encoded file URI", "file:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"double-encoded file URI", "file:///" + parentURI + "/" + doubleEncodedDot + dirBase + "/" + cfgName, true},
+		{"uppercase scheme file URI", "FILE:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"localhost file URI", "file://localhost/" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"single-slash file URI", "file:/" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"windows drive file URI", "file:///C:/Users/example/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"query and fragment file URI", "file:///" + parentURI + "/" + encodedDot + dirBase + "/" + cfgName + "?x=1#y", true},
+		{"invalid percent sequence with valid escape", "file:///" + parentURI + "/%ZZ/" + encodedDot + dirBase + "/" + cfgName, true},
+		{"ordinary workspace file URI", "file:///" + wsFileURI, false},
+		{"non-file https URL with encoded segment", "https://example.com/" + encodedDot + dirBase + "/" + cfgName, false},
+		{"non-file https URL ordinary", "https://example.com/workspace/main.go", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsJevguardPath(tc.target); got != tc.want {
+				t.Errorf("IsJevguardPath(%q) = %t, want %t", tc.target, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("workspace symlink accessed via file URI", func(t *testing.T) {
+		aliasPath := filepath.Join(wsDir, "alias")
+		if err := os.Symlink(stateDir, aliasPath); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		aliasURI := toURIPath(filepath.Join(aliasPath, cfgName))
+		wsURI := toURIPath(wsDir)
+		symlinkCases := []struct {
+			name   string
+			target string
+		}{
+			{"file triple-slash symlink", "file:///" + aliasURI},
+			{"file localhost symlink", "file://localhost/" + aliasURI},
+			{"file single-slash symlink", "file:/" + aliasURI},
+			{"percent-encoded symlink name", "file:///" + wsURI + "/%61lias/" + cfgName},
+			{"double-encoded symlink name", "file:///" + wsURI + "/%2561lias/" + cfgName},
+		}
+		for _, tc := range symlinkCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if !IsJevguardPath(tc.target) {
+					t.Errorf("IsJevguardPath(%q) = false, want true", tc.target)
+				}
+			})
+		}
+	})
+}
+
 func TestSafeSessionFileName(t *testing.T) {
 	// Standard safe IDs should keep their name
 	if got := SafeSessionFileName("my-session_123"); got != "my-session_123.json" {

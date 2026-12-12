@@ -737,15 +737,33 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 		return false, nil
 	}
 
+	var limitErr error
+	for _, candidate := range jevguardPathCandidates(trimmed) {
+		in, err := isJevguardPathCandidate(home, candidate, lookups)
+		if in {
+			return true, nil
+		}
+		if err != nil && limitErr == nil {
+			limitErr = err
+		}
+	}
+	return false, limitErr
+}
+
+func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLookups) (bool, error) {
+	if candidate == "" {
+		return false, nil
+	}
+
 	// Expand ~ to user home directory
-	if strings.HasPrefix(trimmed, "~") {
+	if strings.HasPrefix(candidate, "~") {
 		if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
-			trimmed = boundary.JoinPath(userHome, strings.TrimLeft(strings.TrimPrefix(trimmed, "~"), `/\`))
+			candidate = boundary.JoinPath(userHome, strings.TrimLeft(strings.TrimPrefix(candidate, "~"), `/\`))
 		}
 	}
 
 	// Check if the path lexically contains .jevguard directory or configuration segment
-	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(trimmed)))
+	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(candidate)))
 	for _, segment := range strings.Split(normalized, "/") {
 		if segment == ".jevguard" || segment == ".jevguard.json" || segment == "jevguard.json" || segment == ".jevguard.log" {
 			return true, nil
@@ -754,7 +772,7 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 
 	// CanonicalizePath makes a relative path absolute itself, keeping its ".." components
 	// for the walk to apply after the symlinks before them, as the OS does.
-	absTarget := trimmed
+	absTarget := candidate
 	canonTarget, err := lookups.CanonicalizePath(absTarget)
 	if errors.Is(err, boundary.ErrResolutionLimit) {
 		return false, err
@@ -766,4 +784,106 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 	}
 
 	return boundary.IsSubPath(home, absTarget), nil
+}
+
+// maxURIDecodeRounds bounds iterative percent-decoding of file: URIs so
+// double- or multi-encoded spellings are caught without unbounded work.
+const maxURIDecodeRounds = 4
+
+// jevguardPathCandidates returns the raw trimmed target followed by any local path
+// spellings extracted from a file: URI (raw and leniently percent-decoded, matching
+// harness.FileURIPath, with bounded iterative decoding for multi-encoded escapes).
+func jevguardPathCandidates(trimmed string) []string {
+	candidates := []string{trimmed}
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == v {
+				return
+			}
+		}
+		candidates = append(candidates, v)
+	}
+	name, ok := fileURILocalName(trimmed)
+	if !ok {
+		return candidates
+	}
+	add(filepath.FromSlash(stripLeadingDriveSlash(name)))
+	cur := name
+	for i := 0; i < maxURIDecodeRounds; i++ {
+		next := percentDecodeLenient(cur)
+		if next == cur {
+			break
+		}
+		add(filepath.FromSlash(stripLeadingDriveSlash(next)))
+		cur = next
+	}
+	return candidates
+}
+
+// fileURILocalName extracts the local path portion of a "file:" URI before percent-decoding,
+// dropping query/fragment suffixes and any "//host" authority (matching harness.FileURIPath).
+func fileURILocalName(value string) (string, bool) {
+	if len(value) < len("file:") || !strings.EqualFold(value[:len("file:")], "file:") {
+		return "", false
+	}
+	rest := value[len("file:"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if strings.HasPrefix(rest, "//") {
+		rest = rest[2:]
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			rest = rest[i:]
+		} else {
+			rest = ""
+		}
+	}
+	return rest, rest != ""
+}
+
+func stripLeadingDriveSlash(name string) string {
+	if len(name) >= 3 && name[0] == '/' && isASCIILetter(name[1]) && name[2] == ':' {
+		return name[1:]
+	}
+	return name
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// percentDecodeLenient decodes every valid "%XX" escape and keeps any other "%" as written.
+func percentDecodeLenient(value string) string {
+	if !strings.Contains(value, "%") {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]) {
+			b.WriteByte(unhexDigit(value[i+1])<<4 | unhexDigit(value[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(value[i])
+	}
+	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhexDigit(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
 }

@@ -706,3 +706,206 @@ func TestCheckAntiTampering_OSRejectedLongNameIsClean(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAntiTampering_FileURITargets(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "secure-store")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testprofile.UseStateDir(t, stateDir)
+
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	toURIPath := func(p string) string {
+		return strings.TrimPrefix(filepath.ToSlash(p), "/")
+	}
+
+	rootURI := toURIPath(root)
+	wsFileURI := toURIPath(filepath.Join(ws, "main.go"))
+	encodedDot := "%2e"
+	doubleEncodedDot := "%252e"
+	dirBase := "jevguard"
+	cfgName := "trusted-project-configs.json"
+
+	encodedURI := "file:///" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	doubleEncodedURI := "file:///" + rootURI + "/" + doubleEncodedDot + dirBase + "/" + cfgName
+	localhostURI := "file://localhost/" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	singleSlashURI := "file:/" + rootURI + "/" + encodedDot + dirBase + "/" + cfgName
+	queryFragURI := "file:///" + rootURI + "/%ZZ/" + encodedDot + dirBase + "/" + cfgName + "?mode=read#top"
+
+	patchBody := func(target string) string {
+		return "*** Begin Patch\n*** Update File: " + target + "\n@@\n-a\n+b\n*** End Patch\n"
+	}
+
+	cases := []struct {
+		name string
+		call *harness.NormalizedToolCall
+		deny bool
+	}{
+		{
+			name: "Read percent-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: encodedURI,
+				RawArgs:    map[string]interface{}{"file_path": encodedURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Write double-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Write",
+				Cwd:        ws,
+				TargetPath: doubleEncodedURI,
+				RawArgs:    map[string]interface{}{"file_path": doubleEncodedURI, "content": "{}"},
+			},
+			deny: true,
+		},
+		{
+			name: "Edit localhost file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Edit",
+				Cwd:        ws,
+				TargetPath: localhostURI,
+				RawArgs:    map[string]interface{}{"file_path": localhostURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Read single-slash file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: singleSlashURI,
+				RawArgs:    map[string]interface{}{"file_path": singleSlashURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Secondary path argument with malformed percent and query",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Copy",
+				Cwd:        ws,
+				TargetPath: filepath.Join(ws, "main.go"),
+				RawArgs:    map[string]interface{}{"source": filepath.Join(ws, "main.go"), "destination": queryFragURI},
+			},
+			deny: true,
+		},
+		{
+			name: "Patch tool with percent-encoded file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName: "apply_patch",
+				Cwd:      ws,
+				RawArgs:  map[string]interface{}{"patch": patchBody(encodedURI)},
+			},
+			deny: true,
+		},
+		{
+			name: "Read ordinary workspace file URI",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "Read",
+				Cwd:        ws,
+				TargetPath: "file:///" + wsFileURI,
+				RawArgs:    map[string]interface{}{"file_path": "file:///" + wsFileURI},
+			},
+			deny: false,
+		},
+		{
+			name: "Fetch non-file https URL",
+			call: &harness.NormalizedToolCall{
+				ToolName:   "WebFetch",
+				Cwd:        ws,
+				TargetPath: "https://example.com/" + encodedDot + dirBase + "/" + cfgName,
+				RawArgs:    map[string]interface{}{"url": "https://example.com/" + encodedDot + dirBase + "/" + cfgName},
+			},
+			deny: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := CheckAntiTampering(tc.call)
+			if tc.deny {
+				if !IsTamperingDenial(res) || res.Source != "fastpath_tampering" {
+					t.Fatalf("CheckAntiTampering = %+v; want DENY fastpath_tampering", res)
+				}
+			} else if res != nil {
+				t.Fatalf("CheckAntiTampering = %+v; want nil", res)
+			}
+		})
+	}
+
+	t.Run("workspace symlink via file URI", func(t *testing.T) {
+		aliasPath := filepath.Join(ws, "alias")
+		if err := os.Symlink(stateDir, aliasPath); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		absSymlinkURI := "file:///" + toURIPath(filepath.Join(aliasPath, cfgName))
+		localhostSymlinkURI := "file://localhost/" + toURIPath(filepath.Join(aliasPath, cfgName))
+		relSymlinkURI := "file:%61lias/" + cfgName
+		relDoubleEncodedURI := "file:%2561lias/" + cfgName
+
+		symlinkCalls := []struct {
+			name string
+			call *harness.NormalizedToolCall
+		}{
+			{
+				name: "Read absolute file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Read",
+					Cwd:        ws,
+					TargetPath: absSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": absSymlinkURI},
+				},
+			},
+			{
+				name: "Write localhost file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Write",
+					Cwd:        ws,
+					TargetPath: localhostSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": localhostSymlinkURI, "content": "{}"},
+				},
+			},
+			{
+				name: "Edit relative percent-encoded file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Edit",
+					Cwd:        ws,
+					TargetPath: relSymlinkURI,
+					RawArgs:    map[string]interface{}{"file_path": relSymlinkURI},
+				},
+			},
+			{
+				name: "Secondary arg relative double-encoded file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName:   "Copy",
+					Cwd:        ws,
+					TargetPath: filepath.Join(ws, "main.go"),
+					RawArgs:    map[string]interface{}{"source": relDoubleEncodedURI},
+				},
+			},
+			{
+				name: "Patch tool relative file URI symlink",
+				call: &harness.NormalizedToolCall{
+					ToolName: "apply_patch",
+					Cwd:      ws,
+					RawArgs:  map[string]interface{}{"patch": patchBody(relSymlinkURI)},
+				},
+			},
+		}
+		for _, tc := range symlinkCalls {
+			t.Run(tc.name, func(t *testing.T) {
+				res := CheckAntiTampering(tc.call)
+				if !IsTamperingDenial(res) || res.Source != "fastpath_tampering" {
+					t.Fatalf("CheckAntiTampering = %+v; want DENY fastpath_tampering", res)
+				}
+			})
+		}
+	})
+}

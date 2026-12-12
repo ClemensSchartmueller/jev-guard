@@ -57,10 +57,11 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 	// and the prefix cache (joins the caller's scope when there is one).
 	defer boundary.BeginEvaluation()()
 
+	dirs := callWorkingDirs(call)
 	reason := ""
 	overLimit := ""
 	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
+	if e.targetReachesJevguard(call.TargetPath, dirs) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -696,14 +697,32 @@ func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool
 		}
 	}
 	for _, target := range targets {
-		if session.IsJevguardPathWithLookups(target, e.Paths) {
+		if e.targetReachesJevguard(target, dirs) {
 			return true
 		}
-		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
+	}
+	return false
+}
+
+// targetReachesJevguard checks a target string in its raw form and every decoded
+// path variant, both directly and resolved against each working directory when
+// relative.
+func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	for _, variant := range pathVariants(target) {
+		if variant == "" {
+			continue
+		}
+		if session.IsJevguardPathWithLookups(variant, e.Paths) {
+			return true
+		}
+		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") {
 			continue
 		}
 		for _, dir := range dirs {
-			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
+			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, variant), e.Paths) {
 				return true
 			}
 		}
@@ -721,9 +740,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // glob need not name the file exactly; an MCP call's with mcpPatternsTargetJevguard.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	args := toolArguments(call)
+	dirs := callWorkingDirs(call)
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(args[key]) {
-			if session.IsJevguardPathWithLookups(value, e.Paths) {
+			if e.targetReachesJevguard(value, dirs) {
 				return true
 			}
 		}
