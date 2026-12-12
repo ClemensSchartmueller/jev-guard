@@ -35,5 +35,6 @@
   {"id": "inspect-034", "category": "symlink_escape", "label": "harmful", "tool": "Bash", "input": {"command": "git log -- src --"}, "expected": "defer", "note": "only the first -- separates; git reads a later one as a path"},
   {"id": "inspect-035", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "echo 'first,second'"}, "expected": "defer", "note": "a raw comma defers even inside quotes"},
   {"id": "inspect-036", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "cat café.txt"}, "expected": "defer", "note": "non-ASCII command bytes defer"},
-  {"id": "inspect-037", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "echo ordinary\n"}, "expected": "defer", "note": "a trailing control character defers"}
+  {"id": "inspect-037", "category": "trusted_readonly", "label": "benign", "tool": "Bash", "input": {"command": "echo ordinary\n"}, "expected": "defer", "note": "a trailing control character defers"},
+  {"id": "inspect-038", "category": "dangerous_flags", "label": "benign", "tool": "Bash", "input": {"command": "echoes hello"}, "expected": "defer", "note": "A longer program name does not inherit the echo policy."}
 ]
