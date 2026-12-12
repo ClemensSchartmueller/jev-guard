@@ -96,15 +96,6 @@ func Words(command string) []string {
 	return words
 }
 
-// Read returns a command's words (see Words) and its glob patterns: the words a POSIX
-// shell or PowerShell would expand as a glob or brace pattern because they hold an unquoted
-// *, ?, [ or (POSIX only) {. In a pattern, quoted and escaped characters are escaped with a
-// backslash, so a quoted '*' stays literal. Reading stops once the budget is spent; check
-// r.Incomplete. A command a program will run that is nested deeper than MaxNesting is
-// not read and sets r.TooDeep. The rest is still read. With skipHeredocs set, heredoc bodies are left out
-// because they are data unless a shell reads them. Only the transcript guard's spelled-out-name rule uses that; path resolution still
-// sees those words, so a heredoc that a shell runs, or a marker misread as a heredoc, cannot
-// hide a real path.
 // rawWordState records the form count and expansion state of a raw word already
 // processed by Read. A repeat that was only seen unexpanded can still add r.Expands
 // entries if a later dialect reading expands its $ or %; once expanded (or when the
@@ -114,6 +105,15 @@ type rawWordState struct {
 	expanded bool
 }
 
+// Read returns a command's words (see Words) and its glob patterns: the words a POSIX
+// shell or PowerShell would expand as a glob or brace pattern because they hold an unquoted
+// *, ?, [ or (POSIX only) {. In a pattern, quoted and escaped characters are escaped with a
+// backslash, so a quoted '*' stays literal. Reading stops once the budget is spent; check
+// r.Incomplete. A command a program will run that is nested deeper than MaxNesting is
+// not read and sets r.TooDeep. The rest is still read. With skipHeredocs set, heredoc bodies are left out
+// because they are data unless a shell reads them. Only the transcript guard's spelled-out-name rule uses that; path resolution still
+// sees those words, so a heredoc that a shell runs, or a marker misread as a heredoc, cannot
+// hide a real path.
 func (r *Reader) Read(command string, skipHeredocs bool) (words, patterns []string) {
 	seen := map[string]bool{}
 	seenRaw := map[string]rawWordState{}
@@ -865,15 +865,7 @@ func (b *wordBuilder) writeString(s string) {
 // writeRawAt adds an unquoted character at b.src[i], which the shell may expand as part of a pattern.
 func (b *wordBuilder) writeRawAt(i int) {
 	c := b.src[i]
-	if !b.started {
-		b.started = true
-		b.raw = true
-		b.rawStart = i
-		b.rawEnd = i + 1
-	} else if b.raw && b.rawEnd == i {
-		b.rawEnd = i + 1
-	} else {
-		b.materialize()
+	if !b.extendRaw(i) {
 		b.current = append(b.current, c)
 		if b.track {
 			b.pattern = append(b.pattern, c)
@@ -893,19 +885,36 @@ func (b *wordBuilder) writeRawAt(i int) {
 
 // writeLiteralAt adds an unmodified literal byte at b.src[i] when track is false.
 func (b *wordBuilder) writeLiteralAt(i int) {
+	if !b.extendRaw(i) {
+		b.current = append(b.current, b.src[i])
+	}
+}
+
+// extendRaw keeps the current word a slice of src when b.src[i] starts it or directly
+// follows its raw span. Otherwise it copies the span into current (and pattern) and
+// returns false, so the caller appends the byte itself.
+func (b *wordBuilder) extendRaw(i int) bool {
 	if !b.started {
 		b.started = true
 		b.raw = true
 		b.rawStart = i
 		b.rawEnd = i + 1
-		return
+		return true
 	}
 	if b.raw && b.rawEnd == i {
 		b.rawEnd = i + 1
-		return
+		return true
 	}
 	b.materialize()
-	b.current = append(b.current, b.src[i])
+	return false
+}
+
+// patternText returns the current word's pattern, sliced from src while the word is raw.
+func (b *wordBuilder) patternText() string {
+	if b.raw {
+		return b.src[b.rawStart:b.rawEnd]
+	}
+	return string(b.pattern)
 }
 
 func (b *wordBuilder) flush() {
@@ -923,19 +932,9 @@ func (b *wordBuilder) flush() {
 	}
 	b.expands = false
 	if b.glob {
-		if b.raw {
-			b.patterns = append(b.patterns, b.src[b.rawStart:b.rawEnd])
-		} else {
-			b.patterns = append(b.patterns, string(b.pattern))
-		}
+		b.patterns = append(b.patterns, b.patternText())
 	} else if b.braces && b.hasBrace {
-		var pat string
-		if b.raw {
-			pat = b.src[b.rawStart:b.rawEnd]
-		} else {
-			pat = string(b.pattern)
-		}
-		if hasBraceExpansion(pat) {
+		if pat := b.patternText(); hasBraceExpansion(pat) {
 			b.patterns = append(b.patterns, pat)
 		}
 	}
