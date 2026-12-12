@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"jev-guard/pkg/harness"
@@ -159,6 +160,15 @@ func TestClaudeSessionToolResult_RejectsMoreCases(t *testing.T) {
 		writeTestFile(t, other)
 		if isClaudeSessionToolResult(toolResultCall(ws, "Read", other, testToolResultSID)) {
 			t.Fatal("sibling of tool-results received the saved result exemption")
+		}
+	})
+
+	t.Run("invalid session spelling", func(t *testing.T) {
+		sid := strings.Repeat("a", 129)
+		saved := filepath.Join(home, ".claude", "projects", "C--dev-proj", sid, "tool-results", "out.txt")
+		writeTestFile(t, saved)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", saved, sid)) {
+			t.Errorf("invalid session %q qualified for the saved result exemption", sid)
 		}
 	})
 
