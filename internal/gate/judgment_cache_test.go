@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"jev-guard/internal/fsutil"
 	"jev-guard/internal/testprofile"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
@@ -374,7 +375,7 @@ func TestJudgmentCache_ErrorsAndFailSafeAskNotCached(t *testing.T) {
 	if first.EvalErr == nil || first.Final.Decision != harness.DecisionAsk || first.Final.Source != "policy_failsafe" {
 		t.Fatalf("first call should fail-safe ASK, got err=%v final=%+v", first.EvalErr, first.Final)
 	}
-	stats, err := judgmentcache.Stats()
+	stats, err := judgmentcache.Stats(judgmentcache.MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +391,7 @@ func TestJudgmentCache_ErrorsAndFailSafeAskNotCached(t *testing.T) {
 
 func cachedEntryCount(t *testing.T) int {
 	t.Helper()
-	stats, err := judgmentcache.Stats()
+	stats, err := judgmentcache.Stats(judgmentcache.MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +502,51 @@ func TestJudgmentCache_AuthFailureClearErrorWarnsAndAsks(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatalf("expected two TypeSafe requests, got %d", hits.Load())
+	}
+}
+
+// A stalled holder of the sweep lock must not delay the fail-safe ASK after an
+// authentication failure; the gate warns that cleanup was skipped instead.
+func TestJudgmentCache_AuthFailureDoesNotWaitOnStalledSweep(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	var hits, failStatus atomic.Int32
+	failStatus.Store(http.StatusForbidden)
+	server := failingTypeSafeServer(t, &hits, 0, safeJudgeResponse, &failStatus)
+
+	cacheDir := judgmentcache.CacheDir()
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, ok := fsutil.OpenNoFollowRegularFile(filepath.Join(cacheDir, session.JudgmentSweepStampName))
+	if !ok {
+		t.Fatal("open .sweep")
+	}
+	defer lock.Close()
+	if locked, err := fsutil.TryLockFile(lock); !locked || err != nil {
+		t.Fatalf("lock .sweep: locked=%t err=%v", locked, err)
+	}
+	defer fsutil.UnlockFile(lock)
+
+	cfg := config.DefaultConfig()
+	cfg.APIKey, cfg.BaseURL = "test-key", server.URL
+	call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "go vet ./...", Cwd: ws, UserIntent: "vet code"}
+	done := make(chan *gateTrace, 1)
+	go func() { done <- traceGateEvaluation(call, cfg, false) }()
+	var trace *gateTrace
+	select {
+	case trace = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("gate blocked on the stalled sweep lock after an authentication failure")
+	}
+	if !errors.Is(trace.EvalErr, evaluator.ErrAuthFailure) || trace.Final.Decision != harness.DecisionAsk {
+		t.Fatalf("want fail-safe ASK on auth failure, got err=%v final=%+v", trace.EvalErr, trace.Final)
+	}
+	if !strings.Contains(trace.CacheWarning, "busy") {
+		t.Fatalf("expected a busy-cleanup warning, got %q", trace.CacheWarning)
+	}
+	if gen, ok := judgmentcache.CurrentGeneration(); !ok || gen == 0 {
+		t.Fatalf("generation did not advance: %d ok=%t", gen, ok)
 	}
 }
 

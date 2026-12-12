@@ -218,7 +218,15 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 	}
 	// Coordinate the atomic replacement with Sweep's per-entry deletion so a
 	// sweep cannot unlink this fresh replacement using stale metadata.
-	committed, commitErr := withCommitLock(judgmentsDir, func() error {
+	published := false
+	_, commitErr := withCommitLock(judgmentsDir, func() error {
+		// A judgment requested before the latest invalidation would be
+		// rejected by Lookup; publishing it would only replace a current
+		// entry for the same key. Lookup still rejects entries invalidated
+		// after this check.
+		if invState, ok := readInvalidation(judgmentsDir); !ok || invalidatedBy(&entry, invState) {
+			return nil
+		}
 		// A replacement can shrink or expire sooner than a counted entry.
 		// Removing the state also cancels an in-progress scan's quota decisions.
 		if _, err := os.Lstat(targetPath); !os.IsNotExist(err) {
@@ -226,9 +234,13 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 				return err
 			}
 		}
-		return fsutil.RenameWithRetry(tempPath, targetPath)
+		if err := fsutil.RenameWithRetry(tempPath, targetPath); err != nil {
+			return err
+		}
+		published = true
+		return nil
 	})
-	if !committed || commitErr != nil {
+	if !published {
 		_ = os.Remove(tempPath)
 	}
 	if commitErr != nil {
@@ -237,8 +249,10 @@ func Store(key string, judgments *evaluator.JevJudgments, ttl time.Duration, req
 	return nil
 }
 
-// Stats inspects the judgment cache directory and reports entry counts and disk usage.
-func Stats() (*CacheStats, error) {
+// Stats inspects the judgment cache directory and reports entry counts and disk
+// usage. An entry counts as active only if Lookup would serve it under maxTTL,
+// the configured TTL.
+func Stats(maxTTL time.Duration) (*CacheStats, error) {
 	dir := CacheDir()
 	if dir == "" {
 		return nil, ErrCacheUnavailable
@@ -311,7 +325,7 @@ func Stats() (*CacheStats, error) {
 				stats.CorruptEntries++
 				continue
 			}
-			if entryExpired(parsed, now, MaxTTL) || !invalidationOK || invalidatedBy(parsed, invState) {
+			if entryExpired(parsed, now, maxTTL) || !invalidationOK || invalidatedBy(parsed, invState) {
 				stats.ExpiredEntries++
 			} else {
 				stats.ActiveEntries++

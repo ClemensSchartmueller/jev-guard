@@ -295,7 +295,7 @@ func TestStatsAndClear(t *testing.T) {
 	}
 	now = now.Add(30 * time.Second)
 
-	stats, err := Stats()
+	stats, err := Stats(MaxTTL)
 	if err != nil {
 		t.Fatalf("Stats failed: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestStatsAndClear(t *testing.T) {
 	if removed != 3 {
 		t.Fatalf("Clear removed %d entries, want 3", removed)
 	}
-	stats, err = Stats()
+	stats, err = Stats(MaxTTL)
 	if err != nil {
 		t.Fatalf("Stats after Clear failed: %v", err)
 	}

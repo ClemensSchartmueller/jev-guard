@@ -86,7 +86,7 @@ func TestCacheRejectsSymlinkedAncestor(t *testing.T) {
 	if got, ok := Lookup(key, false, false, time.Hour); ok || got != nil {
 		t.Fatalf("expected miss through symlinked cache ancestor, got (%+v, %t)", got, ok)
 	}
-	if _, err := Stats(); !errors.Is(err, session.ErrUnsafeJudgmentCacheDir) {
+	if _, err := Stats(MaxTTL); !errors.Is(err, session.ErrUnsafeJudgmentCacheDir) {
 		t.Fatalf("expected Stats to report ErrUnsafeJudgmentCacheDir, got %v", err)
 	}
 	if _, err := Clear(); err == nil {
@@ -175,7 +175,7 @@ func TestSweepMakesQuotaProgressWhenScanExceedsBudget(t *testing.T) {
 	for pass := 0; pass < 12; pass++ {
 		Sweep(limit, 512<<20)
 	}
-	stats, err := Stats()
+	stats, err := Stats(MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestStatsReportsUnreadableShard(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
 
-	if _, err := Stats(); err == nil {
+	if _, err := Stats(MaxTTL); err == nil {
 		t.Fatal("expected Stats to return an error when a shard directory cannot be read")
 	}
 }
@@ -248,7 +248,7 @@ func TestStatsReportsUnsearchableShard(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(shard, 0700) })
 
-	if _, err := Stats(); err == nil {
+	if _, err := Stats(MaxTTL); err == nil {
 		t.Fatal("expected Stats to return an error when shard children cannot be inspected")
 	}
 }
@@ -287,7 +287,7 @@ func TestStatsCountsInvalidJudgmentAsCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stats, err := Stats()
+	stats, err := Stats(MaxTTL)
 	if err != nil {
 		t.Fatalf("Stats failed: %v", err)
 	}

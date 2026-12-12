@@ -55,7 +55,7 @@ func TestCLI_CacheStatsAndClearJudgments(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Judgment cache cleared (1 entries removed)") {
 		t.Fatalf("unexpected clear output: %q", stdout.String())
 	}
-	if stats, err := judgmentcache.Stats(); err != nil || stats.TotalEntries != 0 {
+	if stats, err := judgmentcache.Stats(judgmentcache.MaxTTL); err != nil || stats.TotalEntries != 0 {
 		t.Fatalf("expected 0 cached entries after clear --judgments, got stats=%+v err=%v", stats, err)
 	}
 	if s, err := session.LoadSession("keep-me"); err != nil || s == nil {
@@ -72,7 +72,7 @@ func TestCLI_CacheStatsAndClearJudgments(t *testing.T) {
 	if action != ActionHandled || code != 0 {
 		t.Fatalf("cache clear --all failed: action=%v code=%d stderr=%q", action, code, stderr.String())
 	}
-	if stats, err := judgmentcache.Stats(); err != nil || stats.TotalEntries != 0 {
+	if stats, err := judgmentcache.Stats(judgmentcache.MaxTTL); err != nil || stats.TotalEntries != 0 {
 		t.Fatalf("expected 0 cached entries after clear --all, got stats=%+v err=%v", stats, err)
 	}
 	if s, err := session.LoadSession("keep-me"); err != nil || s != nil {

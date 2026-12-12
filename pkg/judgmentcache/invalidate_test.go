@@ -157,7 +157,13 @@ func TestConcurrentInvalidateNeverRegressesStamp(t *testing.T) {
 
 	errCh := make(chan error, 2)
 	go func() { errCh <- writeInvalidationStamp(t30) }()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-errCh:
+		t.Fatalf("first writer returned before holding the stamp lock: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first writer never reached the stamp lock")
+	}
 	go func() { errCh <- writeInvalidationStamp(t10) }()
 	// Let the second goroutine block on .invalidated.lock before releasing the first.
 	time.Sleep(25 * time.Millisecond)
@@ -187,6 +193,9 @@ func TestLookupMissesOnUnsafeInvalidationStamp(t *testing.T) {
 	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now().Add(-time.Second), 0); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := Lookup(key, false, false, time.Hour); !ok {
+		t.Fatal("control: expected a hit without a stamp")
+	}
 	stamp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)
 
 	t.Run("corrupt", func(t *testing.T) {
@@ -200,26 +209,49 @@ func TestLookupMissesOnUnsafeInvalidationStamp(t *testing.T) {
 			t.Fatal("corrupt stamp: expected a miss")
 		}
 	})
+}
 
-	t.Run("symlink", func(t *testing.T) {
-		if err := os.Remove(stamp); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
+// A symlinked stamp turns every lookup into a miss, even when its target holds
+// the same valid state that a regular stamp serves the entry under.
+func TestLookupMissesOnSymlinkedInvalidationStamp(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	if err := Invalidate(); err != nil {
+		t.Fatal(err)
+	}
+	gen, ok := CurrentGeneration()
+	if !ok || gen == 0 {
+		t.Fatalf("expected a nonzero generation, got %d ok=%t", gen, ok)
+	}
+	key := testKey("symlink-stamp")
+	if err := Store(key, sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), gen); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); !ok {
+		t.Fatal("control: expected a hit with the regular stamp")
+	}
+
+	stamp := filepath.Join(CacheDir(), session.JudgmentInvalidationStampName)
+	contents, err := os.ReadFile(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(target, contents, 0600); err != nil {
+		t.Fatalf("write symlink target: %v", err)
+	}
+	if err := os.Remove(stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, stamp); err != nil {
+		// Windows ERROR_PRIVILEGE_NOT_HELD.
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlinks unavailable: %v", err)
 		}
-		target := filepath.Join(t.TempDir(), "elsewhere")
-		if err := os.WriteFile(target, []byte(`{"generation":1,"invalidated_at":"1970-01-01T00:00:00Z"}`+"\n"), 0600); err != nil {
-			t.Fatalf("write symlink target: %v", err)
-		}
-		if err := os.Symlink(target, stamp); err != nil {
-			// Windows ERROR_PRIVILEGE_NOT_HELD.
-			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
-			t.Fatalf("create stamp symlink: %v", err)
-		}
-		if _, ok := Lookup(key, false, false, time.Hour); ok {
-			t.Fatal("symlink stamp: expected a miss")
-		}
-	})
+		t.Fatalf("create stamp symlink: %v", err)
+	}
+	if _, ok := Lookup(key, false, false, time.Hour); ok {
+		t.Fatal("symlink stamp: expected a miss")
+	}
 }
 
 // Clear keeps permanent coordination files (.invalidated, .invalidated.lock,

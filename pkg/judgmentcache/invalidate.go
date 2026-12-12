@@ -23,9 +23,31 @@ type invalidationState struct {
 	At         time.Time `json:"invalidated_at"`
 }
 
-// Test seam: runs while .invalidated.lock is held, after reading the existing
-// stamp and before writing the replacement.
-var invalidationLockedHook func()
+// Test seams.
+var (
+	// invalidationLockedHook runs while .invalidated.lock is held, after
+	// reading the existing stamp and before writing the replacement.
+	invalidationLockedHook func()
+
+	// stampCreateTemp creates the temporary file for an atomic stamp
+	// replacement. Tests replace it to simulate a full filesystem.
+	stampCreateTemp = func(path string) (*os.File, error) {
+		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
+	}
+)
+
+// Bounds on the waits in Invalidate, which runs on the gate's path after an
+// authentication failure. Variables so tests can shorten them.
+var (
+	// invalidationLockWait bounds the wait for .invalidated.lock, which is
+	// otherwise held only while a stamp is rewritten.
+	invalidationLockWait = time.Second
+
+	// invalidationClearWait bounds the wait for the sweep lock before the
+	// physical cleanup. Once the stamp has advanced, Lookup rejects every
+	// older entry, so the cleanup is skipped instead of delaying the verdict.
+	invalidationClearWait = 250 * time.Millisecond
+)
 
 // CurrentGeneration returns the current invalidation generation of the judgment
 // cache. A missing cache directory or missing stamp yields generation 0 with
@@ -53,12 +75,26 @@ func CurrentGeneration() (uint64, bool) {
 // judge request was sent at or before the stamp, so a request that was already
 // in flight cannot repopulate the cache by storing after the clear—even if the
 // wall clock steps backward.
+//
+// No step waits without bound: a stalled holder of .invalidated.lock or of the
+// sweep lock yields an error for the caller to report, never a hang. If the
+// stamp cannot advance before the cleanup (for example because the filesystem
+// is out of inodes), it is retried after the cleanup has freed space, so a
+// request that captured the old generation cannot be served later.
 func Invalidate() error {
 	if CacheDir() == "" {
 		return ErrCacheUnavailable
 	}
 	stampErr := writeInvalidationStamp(cacheNow().UTC())
-	_, clearErr := Clear()
+	_, clearErr := session.ClearJudgmentCacheWithin(invalidationClearWait)
+	if stampErr != nil {
+		if retryErr := writeInvalidationStamp(cacheNow().UTC()); retryErr == nil {
+			stampErr = nil
+		}
+	}
+	if errors.Is(clearErr, session.ErrJudgmentCacheBusy) && stampErr == nil {
+		clearErr = fmt.Errorf("%w; cleanup skipped, stale entries are already rejected", clearErr)
+	}
 	return errors.Join(stampErr, clearErr)
 }
 
@@ -83,8 +119,12 @@ func writeInvalidationStamp(at time.Time) error {
 		return fmt.Errorf("failed to open judgment cache invalidation lock: %s", lockPath)
 	}
 	defer lockFile.Close()
-	if err := fsutil.LockFile(lockFile); err != nil {
+	locked, err := fsutil.LockFileWithin(lockFile, invalidationLockWait)
+	if err != nil {
 		return fmt.Errorf("failed to lock judgment cache invalidation stamp: %w", err)
+	}
+	if !locked {
+		return errors.New("judgment cache invalidation stamp is locked by another process")
 	}
 	defer func() { _ = fsutil.UnlockFile(lockFile) }()
 
@@ -111,7 +151,25 @@ func writeInvalidationStamp(at time.Time) error {
 
 	stamp := filepath.Join(judgmentsDir, session.JudgmentInvalidationStampName)
 	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", stamp, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
-	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY|fsutil.OpenNoFollow, 0600)
+	replaceErr := replaceStamp(stamp, tempPath, payload)
+	if replaceErr == nil {
+		return nil
+	}
+	// The atomic replacement needs a new inode. Overwriting the existing
+	// stamp in place does not, so the fence still advances on a full
+	// filesystem; a reader that sees a partial write treats the stamp as
+	// invalid and misses.
+	if existing.Generation == 0 {
+		return replaceErr
+	}
+	if err := overwriteStampInPlace(stamp, payload); err != nil {
+		return errors.Join(replaceErr, err)
+	}
+	return nil
+}
+
+func replaceStamp(stamp, tempPath string, payload []byte) error {
+	f, err := stampCreateTemp(tempPath)
 	if err != nil {
 		return fmt.Errorf("failed to create judgment cache invalidation stamp: %w", err)
 	}
@@ -124,6 +182,24 @@ func writeInvalidationStamp(at time.Time) error {
 	if err := fsutil.RenameWithRetry(tempPath, stamp); err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to commit judgment cache invalidation stamp: %w", err)
+	}
+	return nil
+}
+
+func overwriteStampInPlace(stamp string, payload []byte) error {
+	f, err := os.OpenFile(stamp, os.O_WRONLY|fsutil.OpenNoFollow, 0)
+	if err != nil {
+		return fmt.Errorf("failed to open judgment cache invalidation stamp in place: %w", err)
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return errors.New("judgment cache invalidation stamp is not a regular file")
+	}
+	if _, err := f.WriteAt(payload, 0); err != nil {
+		return fmt.Errorf("failed to overwrite judgment cache invalidation stamp: %w", err)
+	}
+	if err := f.Truncate(int64(len(payload))); err != nil {
+		return fmt.Errorf("failed to truncate judgment cache invalidation stamp: %w", err)
 	}
 	return nil
 }

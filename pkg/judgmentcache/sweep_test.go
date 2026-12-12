@@ -98,7 +98,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 
 	// First MaybeSweep runs and prunes the expired entry.
 	MaybeSweep(512, 4<<20)
-	stats, err := Stats()
+	stats, err := Stats(MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 	}
 	now = now.Add(10 * time.Second)
 	MaybeSweep(512, 4<<20)
-	stats, err = Stats()
+	stats, err = Stats(MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestMaybeSweepRateLimitsAndSkipsWhenLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	MaybeSweep(512, 4<<20)
-	stats, err = Stats()
+	stats, err = Stats(MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestMaybeSweepDoesNotRateLimitAfterPartialStampWrite(t *testing.T) {
 	now = now.Add(10 * time.Second)
 
 	MaybeSweep(512, 4<<20)
-	stats, err := Stats()
+	stats, err := Stats(MaxTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,8 +177,15 @@ func TestSweepPrunesInvalidatedEntriesBeforeQuota(t *testing.T) {
 	if !ok {
 		t.Fatal("expected initial generation")
 	}
+	// An entry published just before an invalidation whose cleanup was
+	// skipped (Store refuses to publish already-invalidated judgments).
+	lateKey := testKey("late-invalidated")
+	validKey := testKey("valid-after")
+	if err := Store(lateKey, sampleJudgments(false, false), 2*time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(time.Second)
-	if err := Invalidate(); err != nil {
+	if err := writeInvalidationStamp(now); err != nil {
 		t.Fatal(err)
 	}
 	genAfter, ok := CurrentGeneration()
@@ -186,13 +193,8 @@ func TestSweepPrunesInvalidatedEntriesBeforeQuota(t *testing.T) {
 		t.Fatal("expected post-invalidation generation")
 	}
 
-	// Store a late invalidated entry with a longer TTL, and one valid live entry with a shorter TTL.
+	// Store one valid live entry with a shorter TTL.
 	now = now.Add(time.Second)
-	lateKey := testKey("late-invalidated")
-	validKey := testKey("valid-after")
-	if err := Store(lateKey, sampleJudgments(false, false), 2*time.Hour, requestedBefore, genBefore); err != nil {
-		t.Fatal(err)
-	}
 	if err := Store(validKey, sampleJudgments(false, false), 10*time.Minute, now, genAfter); err != nil {
 		t.Fatal(err)
 	}

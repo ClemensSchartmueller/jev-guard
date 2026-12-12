@@ -567,15 +567,19 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 }
 
 // ClearAllSessions deletes all cached session files, including legacy files and markers.
+// Session files and cached judgments are cleared independently, and each
+// failure is reported under its own heading, so a failure of one never hides
+// or masks the result of the other.
 func ClearAllSessions() error {
+	var errs []error
 	if err := clearSessionFiles(); err != nil {
-		return err
+		errs = append(errs, fmt.Errorf("failed to clear session files: %w", err))
 	}
 	// Judgments live separately and can outlast the sessions directory.
 	if _, err := ClearJudgmentCache(); err != nil {
-		return fmt.Errorf("sessions cleared, but failed to clear judgment cache: %w", err)
+		errs = append(errs, fmt.Errorf("failed to clear judgment cache: %w", err))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func clearSessionFiles() error {
@@ -591,14 +595,18 @@ func clearSessionFiles() error {
 		return fmt.Errorf("failed to read sessions directory: %w", err)
 	}
 
+	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
 		_, _, isMarker := parseMarkerName(name)
 		if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
-			_ = os.Remove(filepath.Join(sessionsDir, entry.Name()))
+			path := filepath.Join(sessionsDir, name)
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
+			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // UnreadableSession describes a session file that exists but could not be

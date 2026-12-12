@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"jev-guard/internal/fsutil"
 )
@@ -70,13 +71,29 @@ func CheckJudgmentCacheDir() (string, error) {
 	return judgmentsDir, nil
 }
 
-// ClearJudgmentCache removes cached judgment files and empty shard directories
-// under ~/.jevguard/cache/judgments/ without following symlinks. It returns the
-// number of .json entry files removed and every failure to inspect or remove a
-// file, so callers never report a clear that left entries behind. A missing
-// cache directory is not an error; a symlinked or non-directory component is.
-// The invalidation stamp (JudgmentInvalidationStampName) is kept.
+// ErrJudgmentCacheBusy reports that another sweep or clear held the judgment
+// cache's sweep lock for the whole wait, so the clear removed nothing.
+var ErrJudgmentCacheBusy = errors.New("judgment cache is busy: another sweep or clear holds its lock")
+
+// DefaultJudgmentClearWait bounds how long ClearJudgmentCache waits for the
+// sweep lock. Sweeps hold it for a few tens of milliseconds; only a concurrent
+// full clear or a stalled holder keeps it longer.
+const DefaultJudgmentClearWait = 10 * time.Second
+
+// ClearJudgmentCache is ClearJudgmentCacheWithin(DefaultJudgmentClearWait).
 func ClearJudgmentCache() (int, error) {
+	return ClearJudgmentCacheWithin(DefaultJudgmentClearWait)
+}
+
+// ClearJudgmentCacheWithin removes cached judgment files and empty shard
+// directories under ~/.jevguard/cache/judgments/ without following symlinks.
+// It returns the number of .json entry files removed and every failure to
+// inspect or remove a file, so callers never report a clear that left entries
+// behind. A missing cache directory is not an error; a symlinked or
+// non-directory component is. The invalidation stamp
+// (JudgmentInvalidationStampName) is kept. It waits at most wait for the sweep
+// lock and returns ErrJudgmentCacheBusy when the lock stays held.
+func ClearJudgmentCacheWithin(wait time.Duration) (int, error) {
 	cacheDir, err := CheckJudgmentCacheDir()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -90,8 +107,12 @@ func ClearJudgmentCache() (int, error) {
 		return 0, fmt.Errorf("failed to open judgment sweep lock in %s", cacheDir)
 	}
 	defer stamp.Close()
-	if err := fsutil.LockFile(stamp); err != nil {
+	locked, err := fsutil.LockFileWithin(stamp, wait)
+	if err != nil {
 		return 0, fmt.Errorf("lock judgment sweep for clear: %w", err)
+	}
+	if !locked {
+		return 0, ErrJudgmentCacheBusy
 	}
 	defer fsutil.UnlockFile(stamp)
 	entries, err := os.ReadDir(cacheDir)

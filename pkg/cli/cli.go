@@ -575,14 +575,16 @@ func (r *Runner) handleCacheClear(args []string) (Action, int) {
 }
 
 func (r *Runner) handleCacheStats() (Action, int) {
-	stats, err := judgmentcache.Stats()
+	var cfg *config.Config
+	judgmentTTL := judgmentcache.MaxTTL
+	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+		cfg = loadConfig(cwd)
+		judgmentTTL = cfg.JudgmentCacheTTL()
+	}
+	stats, err := judgmentcache.Stats(judgmentTTL)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "Error reading judgment cache: %v\n", err)
 		return ActionHandled, 1
-	}
-	var cfg *config.Config
-	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
-		cfg = loadConfig(cwd)
 	}
 	fmt.Fprintln(r.Stdout, "jev-guard judgment cache:")
 	fmt.Fprintf(r.Stdout, "  Directory:       %s\n", stats.Dir)
@@ -735,9 +737,11 @@ func (r *Runner) handleEndTurn(args []string) (Action, int) {
 
 func (r *Runner) handleStatus() (Action, int) {
 	transcriptIntent := "unknown"
+	judgmentTTL := judgmentcache.MaxTTL
 	if cwd, err := os.Getwd(); err == nil {
 		cfg := loadConfig(cwd)
 		session.SetSessionTTL(cfg.IntentTTL())
+		judgmentTTL = cfg.JudgmentCacheTTL()
 		transcriptIntent = "off"
 		if cfg.IsAntigravityTranscriptIntentEnabled() {
 			transcriptIntent = "on"
@@ -757,7 +761,7 @@ func (r *Runner) handleStatus() (Action, int) {
 	fmt.Fprintln(r.Stdout, "jev-guard status:")
 	fmt.Fprintf(r.Stdout, "  Home Directory:     %s\n", homeDir)
 	fmt.Fprintf(r.Stdout, "  Sessions Directory: %s\n", sessionsDir)
-	if stats, statsErr := judgmentcache.Stats(); statsErr == nil {
+	if stats, statsErr := judgmentcache.Stats(judgmentTTL); statsErr == nil {
 		fmt.Fprintf(r.Stdout, "  Judgment Cache:     %d active, %d expired (%d bytes) in %s\n",
 			stats.ActiveEntries, stats.ExpiredEntries, stats.TotalBytes, stats.Dir)
 	} else {
