@@ -94,16 +94,34 @@ func isEgressCommand(command string) bool {
 		return true
 	}
 	reader := shell.NewReader()
-	words, _ := reader.Read(command, false)
+	words, patterns := reader.Read(command, false)
 	if reader.Incomplete() != "" {
 		return true
 	}
 	seen := map[string]bool{}
+	// Bound both the number and size of alternatives. Ask on unsupported
+	// sequences or budget exhaustion instead of trusting a partial reading.
+	remaining := 64
+	for _, pattern := range patterns {
+		if !strings.Contains(pattern, "{") {
+			continue
+		}
+		if len(pattern) > 4096 || shell.BraceSequence.MatchString(pattern) {
+			return true
+		}
+		alternatives, ok := shell.ExpandBraces(pattern, remaining)
+		if !ok {
+			return true
+		}
+		remaining -= len(alternatives)
+		words = append(words, alternatives...)
+	}
 	for _, raw := range words {
 		if hasEgressMarker(raw) {
 			return true
 		}
-		seen[shell.ProgramName(raw)] = true
+		// Compact PowerShell script blocks can leave braces on either word.
+		seen[shell.ProgramName(strings.Trim(raw, "{}"))] = true
 		for _, match := range parameterDefault.FindAllStringSubmatch(raw, -1) {
 			seen[shell.ProgramName(match[1])] = true
 		}
