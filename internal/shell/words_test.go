@@ -388,15 +388,30 @@ func TestPowerShellReadAndFlushBraceShortcut(t *testing.T) {
 	})
 	t.Run("POSIX flush brace shortcut", func(t *testing.T) {
 		// Exercises unquoted braces (comma, sequence, non-expanding single),
-		// escaped/quoted braces, and plain words without '{'.
-		words, patterns, _ := posixRead(`plain {a,b} {1..3} {single} \{a,b\} "{a,b}" pre{x,y}post "pre"{x,y}`, true)
-		wantWords := []string{"plain", "{a,b}", "{1..3}", "{single}", "{a,b}", "{a,b}", "pre{x,y}post", "pre{x,y}"}
+		// escaped/quoted braces (including escaped opening brace sequence), and plain words without '{'.
+		words, patterns, _ := posixRead(`plain {a,b} {1..3} \{1..3} {single} \{a,b\} "{a,b}" pre{x,y}post "pre"{x,y}`, true)
+		wantWords := []string{"plain", "{a,b}", "{1..3}", "{1..3}", "{single}", "{a,b}", "{a,b}", "pre{x,y}post", "pre{x,y}"}
 		if !slices.Equal(words, wantWords) {
 			t.Fatalf("words = %q, want %q", words, wantWords)
 		}
-		wantPatterns := []string{"{a,b}", "{1..3}", "pre{x,y}post", "pre{x,y}"}
+		wantPatterns := []string{"{a,b}", "{1..3}", `\{1..3}`, "pre{x,y}post", "pre{x,y}"}
 		if !slices.Equal(patterns, wantPatterns) {
 			t.Fatalf("patterns = %q, want %q", patterns, wantPatterns)
+		}
+	})
+	t.Run("Reader preserves escaped brace sequence pattern and token count", func(t *testing.T) {
+		r := NewReader()
+		words, patterns := r.Read(`\{1..3}`, false)
+		if r.Exhausted {
+			t.Fatalf("unexpected exhaustion: words=%q patterns=%q", words, patterns)
+		}
+		wantPatterns := []string{`\{1..3}`}
+		if !slices.Equal(patterns, wantPatterns) {
+			t.Fatalf("patterns = %q, want %q", patterns, wantPatterns)
+		}
+		// 4 readings * (1 reading + 1 wordForm + 1 CommandPayloads) + 1 pattern = 13 tokens.
+		if r.tokens != 13 {
+			t.Fatalf("tokens = %d, want 13", r.tokens)
 		}
 	})
 }

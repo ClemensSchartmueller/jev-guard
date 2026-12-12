@@ -790,7 +790,7 @@ type wordBuilder struct {
 
 	track    bool // collect patterns
 	braces   bool // an unquoted { starts a brace expansion
-	hasBrace bool // an unquoted { was seen in the current word
+	hasBrace bool // a { (raw or literal) was seen in the current word's pattern
 	patterns []string
 	pattern  []byte
 	glob     bool
@@ -823,6 +823,9 @@ func (b *wordBuilder) writeByte(c byte) {
 	b.current = append(b.current, c)
 	b.started = true
 	if b.track {
+		if c == '{' {
+			b.hasBrace = true
+		}
 		if c == '$' || strings.IndexByte(PatternMeta, c) >= 0 {
 			b.pattern = append(b.pattern, '\\')
 		}
