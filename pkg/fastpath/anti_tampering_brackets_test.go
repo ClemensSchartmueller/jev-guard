@@ -170,6 +170,7 @@ func TestGlobMatch(t *testing.T) {
 		{"[[:nosuchclass:]]", "g", true, false},
 		{"[[.nosuchname.]]", "g", true, false},
 		{"x[[:nosuchclass:]]", "g", false, false},
+		{`[a\-[:alpha:]]`, "a", true, false}, // A literal backslash starts an uncertain range.
 		{"src/[a-c]*.go", "src/b.go", true, true},
 		{`[f-h\]`, "g", true, false}, // ripgrep: a class with "\"; Bash: an unclosed "["
 		{`[f-h\]`, `\`, true, false},
