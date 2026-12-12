@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"jev-guard/pkg/boundary"
@@ -106,6 +107,7 @@ func TestClaudeSessionToolResult_NotAllowed(t *testing.T) {
 		{"claude settings file", toolResultCall(ws, "Read", settingsFile, testToolResultSID)},
 		{"traversal out of tool-results", toolResultCall(ws, "Read", traversal, testToolResultSID)},
 		{"glob on tool-results dir", toolResultCall(ws, "Glob", toolResultsDir, testToolResultSID)},
+		{"glob on saved file", toolResultCall(ws, "Glob", allowed, testToolResultSID)},
 		{"grep on tool-results dir", toolResultCall(ws, "Grep", toolResultsDir, testToolResultSID)},
 		{"antigravity harness", &harness.NormalizedToolCall{
 			Harness:        harness.HarnessAntigravity,
@@ -153,6 +155,30 @@ func TestClaudeSessionToolResult_NotAllowed(t *testing.T) {
 
 func TestClaudeSessionToolResult_RejectsMoreCases(t *testing.T) {
 	home, toolResultsDir, ws, allowed := setupToolResultEnv(t)
+
+	t.Run("sibling of tool-results", func(t *testing.T) {
+		other := filepath.Join(filepath.Dir(toolResultsDir), "logs", "out.txt")
+		writeTestFile(t, other)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", other, testToolResultSID)) {
+			t.Fatal("sibling of tool-results received the saved result exemption")
+		}
+	})
+
+	for _, sid := range []string{strings.Repeat("a", 129), "-session"} {
+		saved := filepath.Join(home, ".claude", "projects", "C--dev-proj", sid, "tool-results", "out.txt")
+		writeTestFile(t, saved)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", saved, sid)) {
+			t.Errorf("invalid session %q qualified for the saved result exemption", sid)
+		}
+	}
+
+	t.Run("alias outside tool-results", func(t *testing.T) {
+		other := filepath.Join(home, "alias.txt")
+		linkOrSkip(t, allowed, other)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", other, testToolResultSID)) {
+			t.Fatal("alias outside tool-results received the saved result exemption")
+		}
+	})
 
 	t.Run("directory in tool-results", func(t *testing.T) {
 		dir := filepath.Join(toolResultsDir, "dir")

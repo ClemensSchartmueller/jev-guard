@@ -186,16 +186,17 @@ func TestRunGate_PipelineAcrossHarnesses(t *testing.T) {
 		name    string
 		payload map[string]interface{}
 		want    string
+		silent  bool // the ALLOW reply is exit 0 with no output
 	}{
 		{"Claude Code", map[string]interface{}{
 			"hook_event_name": "PreToolUse", "cwd": g.ws, "tool_name": "Bash",
 			"tool_input": map[string]interface{}{"command": command},
-		}, `"permissionDecision":"allow"`},
+		}, `"permissionDecision":"allow"`, false},
 		{"Codex", map[string]interface{}{
 			"hook_event_name": "PreToolUse", "cwd": g.ws, "tool_name": "exec_command", "turn_id": "turn-1",
 			"tool_input": map[string]interface{}{"cmd": command},
-		}, `"permissionDecision":"allow"`},
-		{"Antigravity", antigravityCall(g.ws, "run_command", map[string]interface{}{"CommandLine": command}), `"decision":"allow"`},
+		}, "", true},
+		{"Antigravity", antigravityCall(g.ws, "run_command", map[string]interface{}{"CommandLine": command}), `"decision":"allow"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input, err := json.Marshal(tc.payload)
@@ -206,7 +207,11 @@ func TestRunGate_PipelineAcrossHarnesses(t *testing.T) {
 			before := g.judged.Load()
 			code := runGate(context.Background(), harness.HarnessUnknown, g.gateOpts(),
 				hookStreams{bytes.NewReader(input), &stdout, &stderr})
-			if code != 0 || !strings.Contains(stdout.String(), tc.want) || g.judged.Load() != before {
+			replied := strings.Contains(stdout.String(), tc.want)
+			if tc.silent {
+				replied = stdout.Len() == 0
+			}
+			if code != 0 || !replied || g.judged.Load() != before {
 				t.Errorf("want local allow, got exit %d: %s%s", code, &stdout, &stderr)
 			}
 		})
