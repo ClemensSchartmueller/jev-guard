@@ -340,7 +340,8 @@ jobs:
           fetch_pr_json() {
             local pr="$1"
             local out_file="$2"
-            local cursor page
+            local cursor
+            local page_file="$out_file.page.json"
             local pr_query='query($owner: String!, $repo: String!, $pr: Int!) {
               repository(owner: $owner, name: $repo) {
                 pullRequest(number: $pr) {
@@ -487,24 +488,26 @@ jobs:
 
             while [[ "$(jq -r '.reviews.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
               cursor="$(jq -r '.reviews.pageInfo.endCursor' "$out_file")"
-              page="$(gh api graphql -f query="$reviews_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviews')"
-              jq --argjson page "$page" '.reviews.nodes += $page.nodes | .reviews.pageInfo = $page.pageInfo' "$out_file" > "$out_file.tmp"
+              gh api graphql -f query="$reviews_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviews' > "$page_file"
+              jq --slurpfile page "$page_file" '.reviews.nodes += $page[0].nodes | .reviews.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
               mv "$out_file.tmp" "$out_file"
             done
 
             while [[ "$(jq -r '.reviewThreads.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
               cursor="$(jq -r '.reviewThreads.pageInfo.endCursor' "$out_file")"
-              page="$(gh api graphql -f query="$threads_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviewThreads')"
-              jq --argjson page "$page" '.reviewThreads.nodes += $page.nodes | .reviewThreads.pageInfo = $page.pageInfo' "$out_file" > "$out_file.tmp"
+              gh api graphql -f query="$threads_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviewThreads' > "$page_file"
+              jq --slurpfile page "$page_file" '.reviewThreads.nodes += $page[0].nodes | .reviewThreads.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
               mv "$out_file.tmp" "$out_file"
             done
 
             while [[ "$(jq -r '.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
               cursor="$(jq -r '.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.endCursor' "$out_file")"
-              page="$(gh api graphql -f query="$contexts_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts')"
-              jq --argjson page "$page" '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes += $page.nodes | .commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo = $page.pageInfo' "$out_file" > "$out_file.tmp"
+              gh api graphql -f query="$contexts_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts' > "$page_file"
+              jq --slurpfile page "$page_file" '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes += $page[0].nodes | .commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
               mv "$out_file.tmp" "$out_file"
             done
+
+            rm -f "$page_file"
           }
 
           apply_and_verify_labels() {
