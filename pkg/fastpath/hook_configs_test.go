@@ -172,3 +172,124 @@ func TestHookConfigDeepPatternTiming(t *testing.T) {
 		}
 	}
 }
+
+func TestHookConfigSymlinkPrefixAndDestinationGlobs(t *testing.T) {
+	ws := t.TempDir()
+	harnessDir := ".claude"
+	configName := "settings.json"
+	if err := os.MkdirAll(filepath.Join(ws, harnessDir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(ws, harnessDir, configName)
+	if err := os.WriteFile(configPath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkName := "cfglink"
+	if err := os.Symlink(harnessDir, filepath.Join(ws, linkName)); err != nil {
+		t.Skip(err)
+	}
+	mixedLinkName := "CfgLink"
+	if err := os.Symlink(harnessDir, filepath.Join(ws, mixedLinkName)); err != nil && !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	outerLinkName := "outerlink"
+	if err := os.Symlink(linkName, filepath.Join(ws, outerLinkName)); err != nil {
+		t.Fatal(err)
+	}
+
+	verb := "rm -f "
+	globName := "settings.jso?"
+	braceName := "settings.{json,bak}"
+	globstar := "**"
+	enableGlobstar := "shopt -s globstar && "
+
+	cases := []struct {
+		name    string
+		command string
+	}{
+		{"symlink_prefix_glob", verb + linkName + "/" + globName},
+		{"mixed_case_symlink_prefix_glob", verb + mixedLinkName + "/" + globName},
+		{"multihop_symlink_prefix_glob", verb + outerLinkName + "/" + globName},
+		{"symlink_prefix_brace_expansion", verb + linkName + "/" + braceName},
+		{"symlink_prefix_globstar", enableGlobstar + verb + linkName + "/" + globstar + "/" + configName},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command, Cwd: ws})
+		})
+	}
+
+	t.Run("symlink_unrelated_extension", func(t *testing.T) {
+		if got := CheckAntiTampering(&harness.NormalizedToolCall{ToolName: "Bash", Command: verb + linkName + "/*.tmp", Cwd: ws}); got != nil {
+			t.Fatalf("want no verdict, got %+v", got)
+		}
+	})
+
+	if err := os.Remove(configPath); err != nil {
+		t.Fatal(err)
+	}
+	destName := "ordinary.json"
+	destPath := filepath.Join(ws, destName)
+	if err := os.WriteFile(destPath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(destPath, configPath); err != nil {
+		t.Fatal(err)
+	}
+	destCases := []struct {
+		name    string
+		command string
+	}{
+		{"symlinked_destination_glob", verb + "ordinary.jso?"},
+		{"symlinked_destination_globstar", enableGlobstar + verb + globstar + "/" + destName},
+	}
+	for _, tc := range destCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertHookConfigAsk(t, &harness.NormalizedToolCall{ToolName: "Bash", Command: tc.command, Cwd: ws})
+		})
+	}
+}
+
+func TestHookConfigGlobstarPatterns(t *testing.T) {
+	home, ws := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	enableGlobstar := "shopt -s globstar && "
+	verb := "rm -f "
+	globstar := "**"
+
+	askCases := []struct {
+		name    string
+		command string
+	}{
+		{"globstar_infix", enableGlobstar + verb + ".claude/" + globstar + "/settings.json"},
+		{"globstar_prefix", enableGlobstar + verb + globstar + "/.claude/settings.json"},
+		{"globstar_dot_dir_traversal", enableGlobstar + verb + globstar + "/settings.json"},
+		{"globstar_codex_prefix", enableGlobstar + verb + globstar + "/.codex/hooks.json"},
+		{"globstar_agents_prefix", enableGlobstar + verb + globstar + "/.agents/hooks.json"},
+		{"globstar_gemini_user_infix", enableGlobstar + verb + "~/.gemini/config/" + globstar + "/hooks.json"},
+	}
+	for _, tc := range askCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertHookConfigAsk(t, &harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: tc.command, Cwd: ws})
+		})
+	}
+
+	negativeCases := []struct {
+		name    string
+		command string
+	}{
+		{"benign_src_globstar_tmp", verb + "src/" + globstar + "/*.tmp"},
+		{"benign_src_globstar_json", verb + "src/" + globstar + "/*.json"},
+		{"benign_log_glob", verb + "*.log"},
+		{"exact_only_dir_glob", verb + "_agents/*"},
+	}
+	for _, tc := range negativeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckAntiTampering(&harness.NormalizedToolCall{Harness: harness.HarnessClaudeCode, ToolName: "Bash", Command: tc.command, Cwd: ws}); got != nil {
+				t.Fatalf("want no verdict, got %+v", got)
+			}
+		})
+	}
+}
