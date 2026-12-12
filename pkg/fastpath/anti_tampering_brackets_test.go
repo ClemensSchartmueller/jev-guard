@@ -133,6 +133,10 @@ func TestCheckAntiTampering_BracketClassCustomSecurityDirectory(t *testing.T) {
 }
 
 func TestGlobMatch(t *testing.T) {
+	if matched, exact := matchTranslated("[", true, ".jevguard"); !matched || exact {
+		t.Errorf("invalid translated glob: got (%t, %t), want a possible match", matched, exact)
+	}
+
 	for _, tc := range []struct {
 		pattern, name  string
 		matched, exact bool
