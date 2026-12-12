@@ -3,9 +3,18 @@ package fastpath
 import (
 	"reflect"
 	"testing"
+
+	"jev-guard/pkg/harness"
 )
 
 func TestLocalTargetPaths(t *testing.T) {
+	t.Run("MCP decoded control character", func(t *testing.T) {
+		call := &harness.NormalizedToolCall{MCP: &harness.MCPCall{}}
+		if paths, ok := TargetPaths(call, "file:///ws/notes%0Aold.txt"); ok {
+			t.Errorf("MCP accepted a multiline decoded path: %q", paths)
+		}
+	})
+
 	for _, tc := range []struct {
 		target string
 		want   []string
