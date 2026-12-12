@@ -32,3 +32,8 @@ Thumbs.db
 .vscode/
 
 .omc/
+
+# Stitch CLI: local workspace binding, wiki/capture output, installed agent skill
+/.stitch.json
+/.stitch/
+/.claude/skills/stitch/

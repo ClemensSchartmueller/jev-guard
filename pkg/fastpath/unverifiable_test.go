@@ -12,6 +12,13 @@ import (
 // file followed by more components) is unverifiable: a Read of it asks, it is not trusted.
 func TestFastPath_UnresolvablePathAsks(t *testing.T) {
 	t.Parallel()
+	t.Run("missing resolver", func(t *testing.T) {
+		call := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: "notes.txt", NoWorkspaceRoot: true}
+		if reason, err := NewDefaultFilter().checkBoundaryEscape(call, newScopedEvaluation()); err != nil || reason == "" {
+			t.Errorf("rootless target: got reason %q, err %v, want a boundary hold", reason, err)
+		}
+	})
+
 	ws := limitWorkspace(t)
 	if err := os.WriteFile(filepath.Join(ws, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
