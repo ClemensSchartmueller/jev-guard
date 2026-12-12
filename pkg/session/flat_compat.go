@@ -105,7 +105,9 @@ func mergeFlatState(state, flat *SessionState) *SessionState {
 		state.TaintSource = flat.TaintSource
 	}
 	if flat.Aborted {
-		if flat.UpdatedAt.After(state.UpdatedAt) {
+		// The retained abort keeps its own expiry: take the newer timestamp
+		// only when both records hold an abort, never a newer prompt's.
+		if !state.Aborted || flat.UpdatedAt.After(state.UpdatedAt) {
 			state.UpdatedAt = flat.UpdatedAt
 		}
 		state.Aborted = true
@@ -231,12 +233,20 @@ func allMarkersFor(sessionID string) (*sessionMarkers, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(flatMarkers.Paths) == 0 {
-		return dirMarkers, nil
+	return mergeMarkers(dirMarkers, flatMarkers), nil
+}
+
+// mergeMarkers lists dir's markers followed by flat's; either may be nil.
+func mergeMarkers(dir, flat *sessionMarkers) *sessionMarkers {
+	if flat == nil || len(flat.Paths) == 0 {
+		return dir
+	}
+	if dir == nil {
+		return flat
 	}
 	return &sessionMarkers{
-		Paths: append(append([]string{}, dirMarkers.Paths...), flatMarkers.Paths...),
-		taint: append(append([]string{}, dirMarkers.taint...), flatMarkers.taint...),
-		abort: append(append([]string{}, dirMarkers.abort...), flatMarkers.abort...),
-	}, nil
+		Paths: append(append([]string{}, dir.Paths...), flat.Paths...),
+		taint: append(append([]string{}, dir.taint...), flat.taint...),
+		abort: append(append([]string{}, dir.abort...), flat.abort...),
+	}
 }
