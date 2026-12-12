@@ -405,6 +405,7 @@ func TestIsLocalPathVerifiedSensitivePaths(t *testing.T) {
 		`C:\repo\.Git\hooks\post-checkout`,
 		"/repo/CLAUDE.md",
 		"/repo/.mcp.json",
+		"/repo/.husky/pre-commit",
 	}
 	for _, p := range sensitive {
 		call := &harness.NormalizedToolCall{ToolName: "Write", TargetPath: p, RawArgs: map[string]interface{}{"file_path": p}}
