@@ -3,9 +3,11 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -276,19 +278,116 @@ func TestClearAllSessions_ReportsUnremovableSessionFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := SessionDirPath("stuck")
+	// A runner with DAC override (e.g. root) ignores the mode bits, so probe
+	// each denial with a disposable entry and skip only the case it bypasses.
+	probe := filepath.Join(dir, "probe")
+	if err := os.WriteFile(probe, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
-	if err := ClearAllSessions(); err == nil {
-		t.Fatal("ClearAllSessions reported success with the session file still present")
-	}
+	t.Run("unremovable", func(t *testing.T) {
+		if os.Remove(probe) == nil {
+			t.Skip("runner bypasses directory write permission")
+		}
+		if err := ClearAllSessions(); err == nil {
+			t.Fatal("ClearAllSessions reported success with the session file still present")
+		}
+	})
 
 	if err := os.Chmod(dir, 0300); err != nil {
 		t.Fatal(err)
 	}
-	if err := ClearAllSessions(); err == nil {
-		t.Fatal("ClearAllSessions reported success for an unreadable session directory")
+	t.Run("unreadable", func(t *testing.T) {
+		if _, err := os.ReadDir(dir); err == nil {
+			t.Skip("runner bypasses directory read permission")
+		}
+		if err := ClearAllSessions(); err == nil {
+			t.Fatal("ClearAllSessions reported success for an unreadable session directory")
+		}
+	})
+}
+
+func TestClearAllSessions_ReportsSymlinkedSessionEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need extra privileges on Windows")
+	}
+	for _, name := range []string{"abort.e1", sessionStateFileName} {
+		t.Run(name, func(t *testing.T) {
+			setupTestJevguardDir(t)
+			if err := SaveSession(&SessionState{SessionID: "linked", Prompt: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.WriteFile(target, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(SessionDirPath("linked"), name)
+			_ = os.Remove(link)
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := ClearAllSessions(); err == nil {
+				t.Fatal("ClearAllSessions reported success with a symlinked session entry left in place")
+			}
+			if !exists(link) || !exists(target) {
+				t.Fatal("ClearAllSessions followed or removed the symlink")
+			}
+		})
+	}
+	t.Run("top-level", func(t *testing.T) {
+		setupTestJevguardDir(t)
+		if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), filepath.Join(GetSessionsDir(), "linked")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ClearAllSessions(); err == nil {
+			t.Fatal("ClearAllSessions reported success with a symlinked session directory")
+		}
+	})
+}
+
+// A retained flat abort keeps its own expiry instead of inheriting the newer
+// timestamp of the directory state's prompt.
+func TestPromotionKeepsFlatAbortExpiry(t *testing.T) {
+	setupTestJevguardDir(t)
+	now := time.Now().UTC()
+	old := now.Add(-SessionTTL() / 2)
+	if err := SaveSession(&SessionState{SessionID: "exp", UpdatedAt: now, Prompt: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFlatState(t, "exp", SessionState{SessionID: "exp", UpdatedAt: old, Aborted: true})
+	if err := ClearPositiveIntent("exp"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSession("exp")
+	if err != nil || got == nil || !got.Aborted || !got.UpdatedAt.Equal(old) {
+		t.Fatalf("promoted state = %+v, %v; want abort at %v", got, err, old)
+	}
+}
+
+// A storage key present in both layouts is reported once, merged like LoadSession.
+func TestScanSessions_FlatAndDirectorySameKeyOneStatus(t *testing.T) {
+	setupTestJevguardDir(t)
+	if err := SaveSession(&SessionState{SessionID: "dual", Prompt: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFlatState(t, "dual", SessionState{SessionID: "dual", UpdatedAt: time.Now().UTC(), Aborted: true})
+	scan, err := ScanSessions()
+	if err != nil || len(scan.Unreadable) != 0 || len(scan.Active) != 1 || !scan.Active[0].Aborted || scan.Active[0].Prompt != "" {
+		t.Fatalf("scan = %+v, %v; want one aborted session", scan, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(GetSessionsDir(), "dual.json"), []byte("{corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scan, err = ScanSessions()
+	if err != nil || len(scan.Active) != 0 || len(scan.Unreadable) != 1 {
+		t.Fatalf("scan = %+v, %v; want one unreadable session", scan, err)
 	}
 }
 
@@ -307,13 +406,53 @@ func TestSweep_DirectoryInspectionDoesNotSkipUninspectedSessions(t *testing.T) {
 	writeAged(t, stale, nil, ancient)
 	writeAged(t, sessionLockPath("zz-stale"), nil, ancient)
 
+	// List names in sorted order, so the busy directories come before
+	// zz-stale whatever order the filesystem returns.
+	oldRead := sweepReadNames
+	pending := map[*os.File][]string{}
+	sweepReadNames = func(f *os.File, n int) ([]string, error) {
+		names, ok := pending[f]
+		if !ok {
+			all, err := f.Readdirnames(-1)
+			if err != nil {
+				return nil, err
+			}
+			sort.Strings(all)
+			names = all
+		}
+		if len(names) == 0 {
+			delete(pending, f)
+			return nil, io.EOF
+		}
+		if n <= 0 || n > len(names) {
+			n = len(names)
+		}
+		pending[f] = names[n:]
+		return names[:n], nil
+	}
+	t.Cleanup(func() { sweepReadNames = oldRead })
+
 	// A clock that advances on every check makes each filesystem step cost time.
 	clock := time.Now()
 	oldNow := sweepNow
 	sweepNow = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 	t.Cleanup(func() { sweepNow = oldNow })
 
-	cursor := 0
+	names, err := os.ReadDir(GetSessionsDir()) // sorted by name
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalePos := -1
+	for i, e := range names {
+		if e.Name() == "zz-stale" {
+			stalePos = i
+		}
+	}
+
+	_, cursor := sweepFrom(0)
+	if !exists(stale) || cursor <= 0 || cursor > stalePos {
+		t.Fatalf("first run: stale swept = %v, cursor = %d (zz-stale at %d); want a resume cursor before it", !exists(stale), cursor, stalePos)
+	}
 	for run := 0; run < 40 && exists(stale); run++ {
 		_, cursor = sweepFrom(cursor)
 	}
