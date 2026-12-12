@@ -75,6 +75,11 @@ func TestFastPath_TrustedCommandOverLimitFlagValueAsks(t *testing.T) {
 }
 
 func TestFastPath_OverLimitTargetAsks(t *testing.T) {
+	t.Run("checker limit", func(t *testing.T) {
+		filter := NewFilter(&mockBoundaryChecker{err: boundary.ErrResolutionLimit}, nil)
+		assertBoundaryLimitAsk(t, filter.Evaluate(&harness.NormalizedToolCall{ToolName: "Read", TargetPath: "notes.txt"}))
+	})
+
 	ws := limitWorkspace(t)
 	res := NewDefaultFilter().Evaluate(&harness.NormalizedToolCall{
 		ToolName:       "Read",
