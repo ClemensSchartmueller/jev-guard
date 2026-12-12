@@ -180,7 +180,7 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 	dir := GetSessionsDir()
 	for _, entry := range entries {
 		base, kind, ok := parseMarkerName(entry.Name())
-		if !ok || entry.IsDir() || isLegacySessionFile(base) {
+		if !ok || !entry.Type().IsRegular() || isLegacySessionFile(base) {
 			continue
 		}
 		m := groups[base]
@@ -204,7 +204,10 @@ func groupMarkers(entries []os.DirEntry) map[string]*sessionMarkers {
 // sessionMarkers when the session directory does not exist. Symlinks at the
 // session directory or marker paths are rejected (fail closed).
 func markersFor(sessionID string) (*sessionMarkers, error) {
-	dir := SessionDirPath(sessionID)
+	return markersInDir(SessionDirPath(sessionID))
+}
+
+func markersInDir(dir string) (*sessionMarkers, error) {
 	if dir == "" {
 		return nil, errSessionStateUnavailable
 	}

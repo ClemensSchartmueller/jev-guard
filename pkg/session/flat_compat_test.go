@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -195,13 +196,16 @@ func TestFlatAbortBesideNewState_HoldsUntilNextPrompt(t *testing.T) {
 	}
 }
 
-func TestFlatCheckStamp_SticksImmediatelyAndDetectsLateFlatMarker(t *testing.T) {
+func TestFlatCheckStamp_SticksAfterWarmupAndDetectsLateFlatMarker(t *testing.T) {
 	setupTestJevguardDir(t)
 	oldSettle := flatCheckSettle
 	flatCheckSettle = 0
 	t.Cleanup(func() { flatCheckSettle = oldSettle })
 
 	if err := SaveSession(&SessionState{SessionID: "first", Prompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSession("first"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadSession("first"); err != nil {
@@ -315,5 +319,85 @@ func TestSweep_DirectoryInspectionDoesNotSkipUninspectedSessions(t *testing.T) {
 	}
 	if exists(stale) {
 		t.Fatal("stale marker behind busy session directories was never swept")
+	}
+}
+
+func TestPromotionKeepsNewestHolds(t *testing.T) {
+	setupTestJevguardDir(t)
+	now := time.Now().UTC()
+	old := now.Add(-SessionTTL() / 2)
+	if err := SaveSession(&SessionState{SessionID: "both", UpdatedAt: old, Tainted: true, TaintSource: &TaintSource{At: old}}); err != nil {
+		t.Fatal(err)
+	}
+	flat := writeFlatState(t, "both", SessionState{SessionID: "both", UpdatedAt: now, Aborted: true, Tainted: true, TaintSource: &TaintSource{At: now}})
+	if err := ClearPositiveIntent("both"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSession("both")
+	if err != nil || exists(flat) || got == nil || !got.Aborted || !got.UpdatedAt.Equal(now) || !got.Tainted || got.TaintSource == nil || !got.TaintSource.At.Equal(now) {
+		t.Fatalf("promoted state = %+v, %v", got, err)
+	}
+}
+
+func TestFlatReadDuringPromotion(t *testing.T) {
+	for _, scan := range []bool{false, true} {
+		t.Run(map[bool]string{true: "scan", false: "load"}[scan], func(t *testing.T) {
+			setupTestJevguardDir(t)
+			id := "Hashed"
+			flat := writeFlatState(t, id, SessionState{SessionID: id, UpdatedAt: time.Now(), Aborted: true})
+			orig := readFileFunc
+			t.Cleanup(func() { readFileFunc = orig })
+			readFileFunc = func(path string) ([]byte, error) {
+				if path == flat {
+					readFileFunc = orig
+					if err := os.MkdirAll(SessionDirPath(id), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(flat, SessionFilePath(id)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return orig(path)
+			}
+			if scan {
+				got, err := ScanSessions()
+				if err != nil || len(got.Active) != 1 || !got.Active[0].Aborted {
+					t.Fatalf("scan = %+v, %v", got, err)
+				}
+			} else if got, err := LoadSession(id); err != nil || got == nil || !got.Aborted {
+				t.Fatalf("load = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestFirstStampCannotCertifyLaterMarker(t *testing.T) {
+	setupTestJevguardDir(t)
+	root := GetSessionsDir()
+	before := time.Now().Add(-time.Hour)
+	writeFlatMarker(t, "late", abortMarkerKind, "e1", markerRecord{SessionID: "late"})
+	recordFlatCheck(root, filepath.Join(root, flatCheckName), before)
+	got, err := LoadSession("late")
+	if err != nil || got == nil || !got.Aborted {
+		t.Fatalf("late marker = %+v, %v", got, err)
+	}
+}
+
+func TestSweepSlowInspectionReclaimsPartialBatch(t *testing.T) {
+	setupTestJevguardDir(t)
+	dir := SessionDirPath("slow")
+	for i := 0; i < 200; i++ {
+		writeAged(t, filepath.Join(dir, fmt.Sprintf("abort.%d", i)), nil, ancient)
+	}
+	lock := sessionLockPath("slow")
+	writeAged(t, lock, nil, ancient)
+	clock := time.Now()
+	old := sweepNow
+	t.Cleanup(func() { sweepNow = old })
+	sweepNow = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
+	sweepFrom(0)
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) >= 201 || !exists(lock) {
+		t.Fatalf("remaining entries = %d, lock = %v, err = %v", len(left), exists(lock), err)
 	}
 }

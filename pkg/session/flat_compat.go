@@ -99,11 +99,15 @@ func mergeFlatState(state, flat *SessionState) *SessionState {
 	if state == nil {
 		return flat
 	}
-	if flat.Tainted && !state.Tainted {
+	if flat.Tainted && (!state.Tainted || state.TaintSource == nil ||
+		(flat.TaintSource != nil && flat.TaintSource.At.After(state.TaintSource.At))) {
 		state.Tainted = true
 		state.TaintSource = flat.TaintSource
 	}
 	if flat.Aborted {
+		if flat.UpdatedAt.After(state.UpdatedAt) {
+			state.UpdatedAt = flat.UpdatedAt
+		}
 		state.Aborted = true
 		state.Prompt = ""
 	}
@@ -128,7 +132,7 @@ func flatMarkersFor(sessionID string) (*sessionMarkers, error) {
 		return nil, fmt.Errorf("failed to inspect sessions directory: %w", err)
 	}
 	checkPath := filepath.Join(root, flatCheckName)
-	if info, err := os.Lstat(checkPath); err == nil && info.Mode().IsRegular() && !info.ModTime().Before(rootInfo.ModTime()) {
+	if info, err := os.Lstat(checkPath); err == nil && info.Mode().IsRegular() && info.ModTime().Equal(rootInfo.ModTime()) {
 		return m, nil
 	}
 
@@ -196,24 +200,24 @@ func flatMarkersFor(sessionID string) (*sessionMarkers, error) {
 	return m, nil
 }
 
-// recordFlatCheck stamps checkPath with the sessions directory's modification
-// time after confirming no flat markers exist. When creating checkPath for the
-// first time, it re-stats root afterwards so the directory mtime bump caused
-// by creating checkPath does not immediately invalidate the stamp.
+// Only certify the pre-scan timestamp. Publish the first stamp already dated
+// so concurrent readers never trust its creation time. Installing it changes
+// root's mtime, so the first scan may need one more pass to warm the cache.
 func recordFlatCheck(root, checkPath string, rootModTime time.Time) {
-	if info, err := os.Lstat(checkPath); err == nil && info.Mode().IsRegular() {
-		_ = os.Chtimes(checkPath, rootModTime, rootModTime)
+	if info, err := os.Lstat(checkPath); err == nil {
+		if info.Mode().IsRegular() {
+			_ = os.Chtimes(checkPath, rootModTime, rootModTime)
+		}
 		return
 	}
-	f, err := os.OpenFile(checkPath, os.O_CREATE|os.O_WRONLY, 0600)
+	f, err := os.CreateTemp(filepath.Dir(root), ".flat-checked-*")
 	if err != nil {
 		return
 	}
-	_ = f.Close()
-	if after, err := os.Stat(root); err == nil {
-		rootModTime = after.ModTime()
+	defer os.Remove(f.Name())
+	if f.Close() == nil && os.Chtimes(f.Name(), rootModTime, rootModTime) == nil {
+		_ = os.Rename(f.Name(), checkPath)
 	}
-	_ = os.Chtimes(checkPath, rootModTime, rootModTime)
 }
 
 // allMarkersFor returns both per-session directory markers and any pre-upgrade

@@ -350,11 +350,12 @@ func LoadSession(sessionID string) (*SessionState, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := loadSessionFile(sessionID)
+	// Promotion publishes directory state before removing the flat source.
+	flatState, err := readFlatState(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	flatState, err := readFlatState(sessionID)
+	state, err := loadSessionFile(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -817,7 +818,7 @@ func ScanSessions() (*SessionScan, error) {
 						listErr = fmt.Errorf("refusing symlink marker %s", subPath)
 						continue
 					}
-					if sub.IsDir() {
+					if !sub.Type().IsRegular() {
 						continue
 					}
 					m.Paths = append(m.Paths, subPath)
@@ -888,6 +889,16 @@ func ScanSessions() (*SessionScan, error) {
 				continue
 			}
 		}
+		// A promotion may have created the directory after the root listing.
+		// Follow only valid storage keys, including already-hashed IDs.
+		if state == nil && key == tgt.fallbackID+".json" &&
+			safeSessionIDRegex.MatchString(tgt.fallbackID) && targets[tgt.fallbackID+"/"+sessionStateFileName] == nil {
+			state, err = readPromotedSession(sessionsDir, tgt.fallbackID)
+			if err != nil {
+				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: key, Err: err})
+				continue
+			}
+		}
 		if sig := signals[key]; sig != nil {
 			state = sig.apply(state, tgt.fallbackID)
 		}
@@ -896,6 +907,24 @@ func ScanSessions() (*SessionScan, error) {
 		}
 	}
 	return scan, nil
+}
+
+// readPromotedSession uses the storage key directly to avoid hashing it twice.
+func readPromotedSession(root, key string) (*SessionState, error) {
+	dir := filepath.Join(root, key)
+	m, err := markersInDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := m.read()
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := readSessionFile(filepath.Join(dir, sessionStateFileName))
+	if err != nil {
+		return nil, err
+	}
+	return sig.apply(state, key), nil
 }
 
 // IsJevguardPath checks if a given file path is located inside ~/.jevguard or targets the security cache.

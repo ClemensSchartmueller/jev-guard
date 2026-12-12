@@ -515,6 +515,9 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 
 	var d dirInspect
 	seen := 0
+	// Reserve time to reclaim a partial batch on slow filesystems.
+	inspectUntil := budget.deadline.Add(-sweepBudget / 4)
+inspection:
 	for seen < sweepMaxDirNames {
 		want := sweepReadChunk
 		if rem := sweepMaxDirNames - seen; rem < want {
@@ -525,6 +528,10 @@ func inspectSessionDir(sessionDir, name string, first int, staleAge, lockIdle ti
 		}
 		names, err := sweepReadNames(f, want)
 		for _, child := range names {
+			if len(d.staleMarkers) > 0 && !sweepNow().Before(inspectUntil) {
+				d.readTruncated = true
+				break inspection
+			}
 			seen++
 			if !budget.step() {
 				return nil, false
