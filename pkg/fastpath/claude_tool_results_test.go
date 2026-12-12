@@ -171,6 +171,14 @@ func TestClaudeSessionToolResult_RejectsMoreCases(t *testing.T) {
 		}
 	}
 
+	t.Run("alias outside tool-results", func(t *testing.T) {
+		other := filepath.Join(home, "alias.txt")
+		linkOrSkip(t, allowed, other)
+		if isClaudeSessionToolResult(toolResultCall(ws, "Read", other, testToolResultSID)) {
+			t.Fatal("alias outside tool-results received the saved result exemption")
+		}
+	})
+
 	t.Run("directory in tool-results", func(t *testing.T) {
 		dir := filepath.Join(toolResultsDir, "dir")
 		if err := os.Mkdir(dir, 0o755); err != nil {
