@@ -86,6 +86,8 @@ func TestLongerUserTrustedCommandPrefix(t *testing.T) {
 
 	call := &harness.NormalizedToolCall{ToolName: "run_command", Command: "git status --verbose"}
 	assertTrustedAllow(t, filter, call.Command, call)
-	call.Command += " @options"
-	assertDeferred(t, filter, call.Command, call)
+	for _, arg := range []string{"@options", "-o notes.txt"} {
+		call.Command = "git status --verbose " + arg
+		assertDeferred(t, filter, call.Command, call)
+	}
 }
