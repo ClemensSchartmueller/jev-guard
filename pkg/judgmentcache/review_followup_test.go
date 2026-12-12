@@ -196,3 +196,123 @@ func TestInvalidateRetriesFirstStampAfterCleanup(t *testing.T) {
 		t.Fatal("a judgment requested before the invalidation was served")
 	}
 }
+
+// holdInvalidationLock takes .invalidated.lock through a separate file handle,
+// as a stalled writer in another process would.
+func holdInvalidationLock(t *testing.T) func() {
+	t.Helper()
+	if _, err := ensureJudgmentCacheDir(); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fsutil.OpenNoFollowRegularFile(filepath.Join(CacheDir(), session.JudgmentInvalidationLockName))
+	if !ok {
+		t.Fatal("open .invalidated.lock")
+	}
+	if locked, err := fsutil.TryLockFile(f); !locked || err != nil {
+		_ = f.Close()
+		t.Fatalf("lock .invalidated.lock: locked=%t err=%v", locked, err)
+	}
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		_ = fsutil.UnlockFile(f)
+		_ = f.Close()
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// When another process holds .invalidated.lock through both attempts in
+// Invalidate, the stamp cannot advance, so Invalidate writes a lock-free
+// fail-closed fence (.invalidated.fence). An in-flight request that captured
+// the old generation must not publish or be served while the fence is active,
+// and once the lock is released, Clear (or a later Invalidate) advances
+// .invalidated and clears the fence while keeping the old generation rejected.
+func TestInvalidateFencesAcrossProcessesWhenLockHeldThroughBothAttempts(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	origWait := invalidationLockWait
+	invalidationLockWait = 25 * time.Millisecond
+	t.Cleanup(func() { invalidationLockWait = origWait })
+
+	genBefore, ok := CurrentGeneration()
+	if !ok {
+		t.Fatal("expected initial generation")
+	}
+	requestedBefore := time.Now().Add(-time.Second)
+	existingKey := testKey("existing-before-locked-invalidate")
+	if err := Store(existingKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	releaseLock := holdInvalidationLock(t)
+
+	// Hold .invalidated.lock through both stamp attempts in Invalidate.
+	err := Invalidate()
+	if err == nil {
+		t.Fatal("expected Invalidate to report lock contention error")
+	}
+
+	// The lock-free fail-closed fence must exist on disk.
+	fencePath := filepath.Join(CacheDir(), session.JudgmentInvalidationFenceName)
+	if _, err := os.Lstat(fencePath); err != nil {
+		t.Fatalf("expected invalidation fence %s to exist: %v", fencePath, err)
+	}
+
+	// CurrentGeneration must fail closed while the fence is present.
+	if _, ok := CurrentGeneration(); ok {
+		t.Fatal("expected CurrentGeneration to report ok=false while fenced")
+	}
+
+	// An in-flight request that captured genBefore before Invalidate finishes
+	// late and tries to publish: Store must skip it and Lookup must miss.
+	inFlightKey := testKey("in-flight-during-locked-invalidate")
+	if err := Store(inFlightKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(inFlightKey, false, false, time.Hour); ok {
+		t.Fatal("in-flight judgment from old generation must not be served while fenced")
+	}
+	if _, err := os.Lstat(filepath.Join(CacheDir(), inFlightKey[:2], inFlightKey+".json")); !os.IsNotExist(err) {
+		t.Fatalf("in-flight Store should have skipped publication while fenced, lstat err=%v", err)
+	}
+
+	// Even if a file were still on disk, Lookup must miss and Stats must report 0 active.
+	stats, err := Stats(time.Hour)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.ActiveEntries != 0 {
+		t.Fatalf("expected 0 active entries while fenced, got %+v", stats)
+	}
+
+	// Once the stalled holder releases .invalidated.lock, Clear advances
+	// .invalidated and clears the fence so new entries work again, while the
+	// old generation stays permanently rejected.
+	releaseLock()
+	if _, err := Clear(); err != nil {
+		t.Fatalf("Clear after lock release: %v", err)
+	}
+	if _, err := os.Lstat(fencePath); !os.IsNotExist(err) {
+		t.Fatalf("expected fence to be removed after Clear, lstat err=%v", err)
+	}
+	genAfter, ok := CurrentGeneration()
+	if !ok || genAfter != genBefore+1 {
+		t.Fatalf("generation after recovery = %d ok=%t, want %d", genAfter, ok, genBefore+1)
+	}
+	if err := Store(inFlightKey, sampleJudgments(false, false), time.Hour, requestedBefore, genBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(inFlightKey, false, false, time.Hour); ok {
+		t.Fatal("old generation must remain rejected after fence recovery")
+	}
+	freshKey := testKey("fresh-after-recovery")
+	if err := Store(freshKey, sampleJudgments(false, false), time.Hour, time.Now().Add(time.Second), genAfter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Lookup(freshKey, false, false, time.Hour); !ok {
+		t.Fatal("fresh entry in new generation should hit after recovery")
+	}
+}

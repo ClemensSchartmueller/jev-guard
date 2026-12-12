@@ -339,11 +339,20 @@ func Stats(maxTTL time.Duration) (*CacheStats, error) {
 // ~/.jevguard/cache/judgments/ without following symlinks. It returns the
 // number of cache entry files removed, and an error when any file could not be
 // inspected or removed or when the cache directory or a parent is a symlink.
+// If a fail-closed invalidation fence is present, Clear also advances
+// .invalidated and removes the fence so caching can resume safely.
 func Clear() (int, error) {
-	if CacheDir() == "" {
+	dir := CacheDir()
+	if dir == "" {
 		return 0, ErrCacheUnavailable
 	}
-	return session.ClearJudgmentCache()
+	removed, clearErr := session.ClearJudgmentCache()
+	if hasInvalidationFence(dir) {
+		if stampErr := writeInvalidationStamp(cacheNow().UTC()); stampErr != nil {
+			return removed, errors.Join(clearErr, stampErr)
+		}
+	}
+	return removed, clearErr
 }
 
 type wireJudgments struct {

@@ -255,6 +255,7 @@ func isSweepControlFile(name string) bool {
 	case session.JudgmentSweepStampName,
 		session.JudgmentInvalidationStampName,
 		session.JudgmentInvalidationLockName,
+		session.JudgmentInvalidationFenceName,
 		session.JudgmentCommitLockName,
 		sweepStateName:
 		return true

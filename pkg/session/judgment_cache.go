@@ -23,6 +23,11 @@ const (
 	// JudgmentInvalidationLockName serializes updates to JudgmentInvalidationStampName.
 	JudgmentInvalidationLockName = ".invalidated.lock"
 
+	// JudgmentInvalidationFenceName is a lock-free fail-closed marker written
+	// when .invalidated cannot be advanced (e.g. .invalidated.lock is held by
+	// another process). Lookups miss and Store skips publication while it exists.
+	JudgmentInvalidationFenceName = ".invalidated.fence"
+
 	// JudgmentSweepStampName coordinates rate-limited sweep runs.
 	JudgmentSweepStampName = ".sweep"
 
@@ -35,6 +40,7 @@ func isPreservedJudgmentCacheFile(name string) bool {
 	switch name {
 	case JudgmentInvalidationStampName,
 		JudgmentInvalidationLockName,
+		JudgmentInvalidationFenceName,
 		JudgmentSweepStampName,
 		JudgmentCommitLockName:
 		return true

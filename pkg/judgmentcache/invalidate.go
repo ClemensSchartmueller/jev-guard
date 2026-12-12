@@ -1,6 +1,7 @@
 package judgmentcache
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,9 @@ import (
 
 // maxInvalidationStampBytes bounds the invalidation stamp read from disk.
 const maxInvalidationStampBytes = 256
+
+// maxInvalidationFenceBytes bounds the invalidation fence token read from disk.
+const maxInvalidationFenceBytes = 64
 
 // invalidationState is stored as JSON in .invalidated.
 // Generation increments strictly monotonically under .invalidated.lock so
@@ -79,17 +83,33 @@ func CurrentGeneration() (uint64, bool) {
 // No step waits without bound: a stalled holder of .invalidated.lock or of the
 // sweep lock yields an error for the caller to report, never a hang. If the
 // stamp cannot advance before the cleanup (for example because the filesystem
-// is out of inodes), it is retried after the cleanup has freed space, so a
-// request that captured the old generation cannot be served later.
+// is out of inodes or another process holds .invalidated.lock), a lock-free
+// fail-closed fence (.invalidated.fence) is written immediately so lookups miss
+// and in-flight stores are skipped across all processes, and the stamp advance
+// is retried after the cleanup. Once a later invalidation or Clear advances
+// .invalidated, it removes the fence.
 func Invalidate() error {
 	if CacheDir() == "" {
 		return ErrCacheUnavailable
 	}
 	stampErr := writeInvalidationStamp(cacheNow().UTC())
+	if stampErr != nil {
+		// Fail closed across processes immediately while cleanup and the retry
+		// run, so an in-flight request cannot publish under the old generation.
+		if dir, err := ensureJudgmentCacheDir(); err == nil {
+			_ = writeInvalidationFence(dir)
+		}
+	}
 	_, clearErr := session.ClearJudgmentCacheWithin(invalidationClearWait)
 	if stampErr != nil {
 		if retryErr := writeInvalidationStamp(cacheNow().UTC()); retryErr == nil {
 			stampErr = nil
+		} else if dir, err := ensureJudgmentCacheDir(); err == nil {
+			// Ensure the fence is present even if the first attempt failed
+			// before cleanup freed space (e.g. out of inodes).
+			if fenceErr := writeInvalidationFence(dir); fenceErr != nil {
+				stampErr = errors.Join(stampErr, fenceErr)
+			}
 		}
 	}
 	if errors.Is(clearErr, session.ErrJudgmentCacheBusy) && stampErr == nil {
@@ -98,19 +118,29 @@ func Invalidate() error {
 	return errors.Join(stampErr, clearErr)
 }
 
-// writeInvalidationStamp serializes reading, advancing, and atomically
-// replacing .invalidated across processes using .invalidated.lock. The
-// generation always increases by 1 and invalidated_at never moves backward.
-func writeInvalidationStamp(at time.Time) error {
+func ensureJudgmentCacheDir() (string, error) {
 	judgmentsDir := session.GetJudgmentCacheDir()
 	if judgmentsDir == "" {
-		return ErrCacheUnavailable
+		return "", ErrCacheUnavailable
 	}
 	cacheRoot := filepath.Dir(judgmentsDir)
 	for _, dir := range []string{filepath.Dir(cacheRoot), cacheRoot, judgmentsDir} {
 		if err := ensurePrivateDir(dir); err != nil {
-			return err
+			return "", err
 		}
+	}
+	return judgmentsDir, nil
+}
+
+// writeInvalidationStamp serializes reading, advancing, and atomically
+// replacing .invalidated across processes using .invalidated.lock. The
+// generation always increases by 1 and invalidated_at never moves backward.
+// When a fail-closed fence (.invalidated.fence) existed before the stamp was
+// replaced and was not updated concurrently, it is removed after the advance.
+func writeInvalidationStamp(at time.Time) error {
+	judgmentsDir, err := ensureJudgmentCacheDir()
+	if err != nil {
+		return err
 	}
 
 	lockPath := filepath.Join(judgmentsDir, session.JudgmentInvalidationLockName)
@@ -128,13 +158,15 @@ func writeInvalidationStamp(at time.Time) error {
 	}
 	defer func() { _ = fsutil.UnlockFile(lockFile) }()
 
-	existing, ok := readInvalidation(judgmentsDir)
+	existing, ok := readInvalidationStamp(judgmentsDir)
 	if !ok {
 		return errors.New("existing judgment cache invalidation stamp is unreadable or invalid")
 	}
 	if invalidationLockedHook != nil {
 		invalidationLockedHook()
 	}
+
+	fenceBefore, hadFence := readInvalidationFenceToken(judgmentsDir)
 
 	next := invalidationState{
 		Generation: existing.Generation + 1,
@@ -152,18 +184,68 @@ func writeInvalidationStamp(at time.Time) error {
 	stamp := filepath.Join(judgmentsDir, session.JudgmentInvalidationStampName)
 	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", stamp, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
 	replaceErr := replaceStamp(stamp, tempPath, payload)
-	if replaceErr == nil {
-		return nil
+	if replaceErr != nil {
+		// The atomic replacement needs a new inode. Overwriting the existing
+		// stamp in place does not, so the fence still advances on a full
+		// filesystem; a reader that sees a partial write treats the stamp as
+		// invalid and misses.
+		if existing.Generation == 0 {
+			return replaceErr
+		}
+		if err := overwriteStampInPlace(stamp, payload); err != nil {
+			return errors.Join(replaceErr, err)
+		}
 	}
-	// The atomic replacement needs a new inode. Overwriting the existing
-	// stamp in place does not, so the fence still advances on a full
-	// filesystem; a reader that sees a partial write treats the stamp as
-	// invalid and misses.
-	if existing.Generation == 0 {
-		return replaceErr
+	if hadFence {
+		if fenceAfter, ok := readInvalidationFenceToken(judgmentsDir); ok && bytes.Equal(fenceBefore, fenceAfter) {
+			_ = os.Remove(filepath.Join(judgmentsDir, session.JudgmentInvalidationFenceName))
+		}
 	}
-	if err := overwriteStampInPlace(stamp, payload); err != nil {
-		return errors.Join(replaceErr, err)
+	return nil
+}
+
+// hasInvalidationFence reports whether the fail-closed invalidation fence file
+// exists (or cannot be inspected safely).
+func hasInvalidationFence(dir string) bool {
+	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
+	_, err := os.Lstat(fence)
+	if err == nil {
+		return true
+	}
+	return !os.IsNotExist(err)
+}
+
+func readInvalidationFenceToken(dir string) ([]byte, bool) {
+	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
+	info, err := os.Lstat(fence)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxInvalidationFenceBytes {
+		return nil, false
+	}
+	if info.Size() == 0 {
+		return nil, true
+	}
+	data, err := fsutil.ReadFileLimited(fsutil.OpenSharedFile, fence, maxInvalidationFenceBytes)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// writeInvalidationFence records a lock-free fail-closed marker so lookups miss
+// and Store skips publication across all processes when .invalidated could not
+// be advanced.
+func writeInvalidationFence(dir string) error {
+	fence := filepath.Join(dir, session.JudgmentInvalidationFenceName)
+	f, ok := fsutil.OpenNoFollowRegularFile(fence)
+	if !ok {
+		return fmt.Errorf("failed to create judgment cache invalidation fence: %s", fence)
+	}
+	payload := fmt.Sprintf("%d.%d.%d\n", os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
+	_, writeErr := f.WriteAt([]byte(payload), 0)
+	truncErr := f.Truncate(int64(len(payload)))
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, truncErr, closeErr); err != nil {
+		return fmt.Errorf("failed to write judgment cache invalidation fence: %w", err)
 	}
 	return nil
 }
@@ -206,9 +288,17 @@ func overwriteStampInPlace(stamp string, payload []byte) error {
 
 // readInvalidation returns the latest invalidation state recorded in dir. A
 // missing stamp yields generation 0 and the zero time with ok=true. ok is false
-// when the stamp exists but is not a small regular file holding a valid state;
+// when a fail-closed invalidation fence (.invalidated.fence) is present or when
+// the stamp exists but is not a small regular file holding a valid state;
 // callers then treat every entry as unservable.
 func readInvalidation(dir string) (state invalidationState, ok bool) {
+	if hasInvalidationFence(dir) {
+		return invalidationState{}, false
+	}
+	return readInvalidationStamp(dir)
+}
+
+func readInvalidationStamp(dir string) (state invalidationState, ok bool) {
 	stamp := filepath.Join(dir, session.JudgmentInvalidationStampName)
 	info, err := os.Lstat(stamp)
 	if err != nil {
