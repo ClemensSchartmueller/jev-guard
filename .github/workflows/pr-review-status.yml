@@ -20,7 +20,7 @@ on:
     types: [created, completed]
   workflow_run:
     workflows: [CI, Relay PR review event]
-    types: [completed]
+    types: [in_progress, completed]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -39,7 +39,9 @@ jobs:
         github.event.check_run.app.slug == 'coderabbitai') ||
       (github.event_name == 'workflow_run' &&
         ((github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'pull_request') ||
-         (github.event.workflow_run.name == 'Relay PR review event' && github.event.workflow_run.event == 'pull_request_review')))
+         (github.event.workflow_run.name == 'Relay PR review event' &&
+          github.event.workflow_run.event == 'pull_request_review' &&
+          github.event.action == 'completed')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

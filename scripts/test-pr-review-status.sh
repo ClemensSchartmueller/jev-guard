@@ -291,6 +291,18 @@ expect_label "IN_PROGRESS CI CheckRun waits instead of human-approved even if hu
     "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": "CI"}}}
   }]' 'null'
 
+expect_result "successful CI CheckRun rerun IN_PROGRESS strips pr:ready-for-human" \
+  '.labels.nodes = [{"name": "pr:ready-for-human"}]
+   | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
+     "__typename": "CheckRun",
+     "name": "Test (windows-latest)",
+     "status": "IN_PROGRESS",
+     "conclusion": null,
+     "startedAt": "2026-12-12T19:10:00Z",
+     "completedAt": null,
+     "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": "CI"}}}
+   }]' '{"label":null,"add":[],"remove":["pr:ready-for-human"]}'
+
 expect_label "missing CI workflow checks on main waits even when unrelated StatusContext passed" \
   '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= (
     map(select(.name == "CodeRabbit")) + [{
