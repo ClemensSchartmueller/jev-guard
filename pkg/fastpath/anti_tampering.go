@@ -400,7 +400,16 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 // pattern too large to expand is reported as over the limit rather than denied, since a
 // command word need not be a filter.
 func (c *commandCheck) shellPatternTargetsJevguard(pattern string) bool {
-	expanded := expandBraceSequences(expandPatternVariables(pattern))
+	expanded := expandPatternVariables(pattern)
+	if len(c.protectedFiles) > 0 {
+		var ok bool
+		expanded, ok = expandAuditNumbers(expanded)
+		if !ok {
+			c.exceed("a numeric brace sequence exceeds the expansion limit")
+			return false
+		}
+	}
+	expanded = expandBraceSequences(expanded)
 	parts := append([]string{expanded}, strings.FieldsFunc(expanded, func(r rune) bool { return strings.ContainsRune(";|&<>()`=:", r) })...)
 	for _, part := range parts {
 		targets, ok := patternCheck(part)
@@ -646,9 +655,8 @@ func componentSinglesOut(pattern, name string) bool {
 
 // expandBraceSequences rewrites each {x..y} letter sequence as the {a,b,...} alternatives it
 // stands for (stepping by one, which covers every element a larger step could produce), so
-// that expandBraces sees them. A letter sequence has at most 58 elements. A number sequence
-// is replaced by its first number: no protected name holds a digit, so every element matches
-// the same protected names.
+// that expandBraces sees them. A letter sequence has at most 58 elements. Configured audit names have already had their numeric
+// sequences expanded. Other callers only need a representative numeric value.
 func expandBraceSequences(pattern string) string {
 	return shell.BraceSequence.ReplaceAllStringFunc(pattern, func(match string) string {
 		groups := shell.BraceSequence.FindStringSubmatch(match)

@@ -17,9 +17,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"jev-guard/pkg/auditlog"
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
 	"jev-guard/pkg/session"
@@ -485,6 +487,12 @@ func reportLooseMode(report func(level, format string, a ...interface{}), label,
 	}
 }
 
+// Full-path inspection can fail even when directory-relative operations work.
+// A component rejected by the OS within the path limit remains a failure.
+func fullPathTooLong(path string, err error) bool {
+	return errors.Is(err, syscall.ENAMETOOLONG) && boundary.ResolvePathLength(path)+1 >= boundary.MaxResolvePathLength()
+}
+
 // reportAuditLogRotation reports the audit log's size limit, where the limit
 // comes from, and the current size. With a positive limit it also fails when
 // the rotated file or the rotation lock is something rotation refuses to
@@ -508,20 +516,27 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 		report(doctorWarn, "Audit log size: %s; the %s limit (%s) does not apply: rotation is not supported on this platform, so the log grows without bound", size, formatBytes(cfg.AuditLogMaxBytes), source)
 		return
 	}
+	unverified := false
 	// Only a positive limit rotates, so only then does Append touch these.
 	if cfg.AuditLogMaxBytes > 0 {
 		if err := auditlog.CheckRotationDir(path); err != nil {
 			usable = false
 			report(doctorFail, "Audit log: rotation directory unavailable: %v", err)
 		}
-		if state, err := auditlog.Inspect(rotated); err != nil {
+		if state, err := auditlog.Inspect(rotated); fullPathTooLong(rotated, err) {
+			unverified = true
+			report(doctorWarn, "Audit log: cannot inspect %s by full path: %v", rotated, err)
+		} else if err != nil {
 			usable = false
 			report(doctorFail, "Audit log: rotated file %s is unusable, so the log is never rotated: %v", rotated, err)
 		} else {
 			reportLooseMode(report, "Audit log", rotated, state, "the next rotation")
 		}
 		lock := auditlog.LockPath(path)
-		if state, err := auditlog.Inspect(lock); err != nil {
+		if state, err := auditlog.Inspect(lock); fullPathTooLong(lock, err) {
+			unverified = true
+			report(doctorWarn, "Audit log: cannot inspect %s by full path: %v", lock, err)
+		} else if err != nil {
 			usable = false
 			report(doctorFail, "Audit log: rotation lock %s is unusable, so the log is never rotated: %v", lock, err)
 		} else {
@@ -534,6 +549,10 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 	}
 	if !usable {
 		report(doctorWarn, "%s; rotation unavailable", line)
+		return
+	}
+	if unverified {
+		report(doctorWarn, "%s; rotation availability unverified", line)
 		return
 	}
 	if runtime.GOOS == "windows" {

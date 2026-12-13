@@ -551,3 +551,41 @@ func TestConfiguredAuditFilePatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredAuditPatternTraversalAndRanges(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	logs := filepath.Join(ws, "logs")
+	child := filepath.Join(logs, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(logs, "history.jsonl")
+	check := func(cmd string) *harness.EvaluationResult {
+		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: cmd, Cwd: ws}
+		return traceGateEvaluation(call, cfg, true).Final
+	}
+	for _, seq := range []string{"{0..1}", "{1..0}", "{5..1..2}", "{-1..3..2}"} {
+		if got := check("cat logs/history.jsonl." + seq); !fastpath.IsTamperingDenial(got) {
+			t.Errorf("%s: %v", seq, got)
+		}
+	}
+	if got := check("cat logs/history.jsonl.{0..10..2}"); fastpath.IsTamperingDenial(got) {
+		t.Errorf("unmatched step: %v", got)
+	}
+	if got := check("cat logs/history.jsonl.{0..10000}"); got == nil || got.Decision == harness.DecisionAllow {
+		t.Errorf("expected limit: %v", got)
+	}
+	t.Run("symlink parent", func(t *testing.T) {
+		if err := os.Symlink(child, filepath.Join(ws, "link")); err != nil {
+			t.Skip(err)
+		}
+		if got := check("cat l?nk/../history.jsonl"); !fastpath.IsTamperingDenial(got) {
+			t.Errorf("expected protected file: %v", got)
+		}
+		if got := check("cat l?gs/../history.jsonl"); fastpath.IsTamperingDenial(got) {
+			t.Errorf("unrelated directory: %v", got)
+		}
+	})
+}

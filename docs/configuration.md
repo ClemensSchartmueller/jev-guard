@@ -293,7 +293,7 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
 | `hook_event` | The hook event that ran, such as `PreToolUse`. Two identical entries with the same `hook_event` usually mean the hook is registered twice, for example at user and project scope. |
 | `cwd` | The directory the call runs in, as the payload or the tool's own `Cwd`/`workdir` argument gives it. |
 | `mode` | The operating mode: `enforcing` or `audit`. |
-| `applied_decision` | The evaluator’s intended reply when it differs from `decision`. Only audit-mode conversions add this field, with the value `allow`. |
+| `applied_decision` | The reply prepared for the harness when it differs from the evaluator verdict in `decision`. Only audit-mode conversions add this field, with the value `allow`. |
 | `duration_ms` | Milliseconds from the moment the hook payload has been read and parsed to the verdict, with microsecond precision. It includes loading the user and project config and the TypeSafe round trip, and excludes process start-up and reading the payload. |
 
 The fields from `timestamp` to `mcp_policy` keep their names and order. The newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
