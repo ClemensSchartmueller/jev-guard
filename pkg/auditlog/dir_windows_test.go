@@ -88,3 +88,25 @@ func TestInspectLongRotationLock(t *testing.T) {
 		t.Fatalf("lock inspection: %+v, %v", state, err)
 	}
 }
+
+func TestRotationDottedParentNearMaxPath(t *testing.T) {
+	for _, size := range []int{247, 252} {
+		dir := filepath.Join(t.TempDir(), "logs")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if len(dir)+2 >= size {
+			t.Skip("temporary root too long")
+		}
+		base := strings.Repeat("a", size-len(dir)-2)
+		path := filepath.Join(dir+".", base)
+		for _, entry := range []string{"first", "second"} {
+			if err := Append(path, []byte(entry), 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, base+".1")); err != nil || string(got) != "first\n" {
+			t.Fatalf("length %d: %q, %v", size, got, err)
+		}
+	}
+}

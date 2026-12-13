@@ -73,15 +73,25 @@ const (
 	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
 )
 
+type enforcementState struct {
+	checking atomic.Bool
+	denial   atomic.Pointer[hookReply]
+}
+
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gateRunOptions, streams hookStreams) (code int) {
-	var denial atomic.Pointer[hookReply]
+	var state enforcementState
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
-		if reply := denial.Load(); reply != nil {
+		if reply := state.denial.Load(); reply != nil {
 			return *reply
 		}
 		current := protocol.Load().(harness.HarnessType)
+		if current == harness.HarnessAntigravity && ctx.Err() != nil && state.checking.Load() {
+			return formatHookReply(&harness.NormalizedToolCall{Harness: current}, harness.EvaluationResult{
+				Decision: harness.DecisionDeny, Reason: reason, Source: "fatal_error",
+			})
+		}
 		switch current {
 		case postToolUseProtocol:
 			return hookReply{diagnostic: reason}
@@ -101,12 +111,12 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gate
 		}
 	}()
 	reply := awaitHookReply(ctx, failure, func() hookReply {
-		return evaluateHookInput(ctx, streams, opts, &protocol, failure, &denial)
+		return evaluateHookInput(ctx, streams, opts, &protocol, failure, &state)
 	})
 	return deliverHookReply(streams, reply)
 }
 
-func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply, denial *atomic.Pointer[hookReply]) hookReply {
+func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply, state *enforcementState) hookReply {
 	expected := protocol.Load().(harness.HarnessType)
 	input, err := readStandardInput(streams.input)
 	var call *harness.NormalizedToolCall
@@ -159,12 +169,14 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if opts.initialize == nil && opts.loadConfig == nil {
+		state.checking.Store(true)
 		cfg, err = config.LoadHookConfig(call, lookups, false)
 	} else {
 		if opts.initialize != nil {
 			err = opts.initialize()
 		}
 		if err == nil {
+			state.checking.Store(true)
 			cfg = defaultConfigLoader(opts.loadConfig)(call)
 		}
 	}
@@ -172,7 +184,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 		return failure("Cannot initialize user config: " + err.Error())
 	}
 	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start, denial)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start, state)
 }
 
 func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, opts gateRunOptions, stderr io.Writer) hookReply {
@@ -252,7 +264,7 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 
 // evaluateHook decides call and writes its audit entry. start is when the hook
 // payload was parsed; the entry's duration runs from there to the verdict.
-func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time, denial *atomic.Pointer[hookReply]) hookReply {
+func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time, state *enforcementState) hookReply {
 	if lookups == nil {
 		lookups = new(boundary.PathLookups)
 	}
@@ -261,6 +273,11 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 	}
 	e := &fastpath.Evaluation{Paths: lookups}
 	tampering := checkGateTampering(e, call, cfg)
+	// Never downgrade an unfinished check or a pending hard denial to an
+	// approvable timeout. Ordinary evaluation keeps its usual fallback.
+	if ctx.Err() == nil && (cfg.Mode == "audit" || !fastpath.IsTamperingDenial(tampering)) {
+		state.checking.Store(false)
+	}
 	var result *harness.EvaluationResult
 	var model string
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
@@ -278,7 +295,7 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 	// A deadline during audit I/O must never turn a completed denial into a prompt.
 	reply := formatHookReply(call, *result)
 	if result.Decision == harness.DecisionDeny && ctx.Err() == nil {
-		denial.Store(&reply)
+		state.denial.Store(&reply)
 	}
 	var rotateErr *auditlog.RotateError
 	if auditErr := cfg.LogAuditWithContext(ctx, call, result, details); errors.As(auditErr, &rotateErr) || errors.Is(auditErr, auditlog.ErrDeliveryUnknown) {

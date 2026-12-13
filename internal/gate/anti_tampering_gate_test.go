@@ -617,3 +617,20 @@ func TestConfiguredAuditUnicodePatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPAuditFilePattern(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "history.jsonl")
+	for _, key := range []string{"filePattern", "file_patterns", "filenamePattern", "pathPattern"} {
+		input := `{"tool_name":"mcp__fs__search","cwd":` + jsonString(ws) + `,"tool_input":{"` + key + `":"hist?ry.jsonl.1"}}`
+		call, err := harness.ParsePayload([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final) {
+			t.Errorf("%s: expected denial", key)
+		}
+	}
+}

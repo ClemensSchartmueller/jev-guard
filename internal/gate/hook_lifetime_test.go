@@ -281,3 +281,18 @@ func TestDenialSurvivesAuditCancellation(t *testing.T) {
 		t.Fatalf("context=%v reply=%s", ctx.Err(), out.String())
 	}
 }
+
+func TestAntigravityDeadlineDuringConfigCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	opts := gateRunOptions{loadConfig: func(*harness.NormalizedToolCall) *config.Config {
+		cancel()
+		panic("configuration interrupted")
+	}}
+	runGate(ctx, harness.HarnessAntigravity, opts, hookStreams{strings.NewReader(`{"toolCall":{"name":"view_file","args":{}}}`), &out, io.Discard})
+	var reply struct{ Decision string }
+	if json.Unmarshal(out.Bytes(), &reply) != nil || reply.Decision != "deny" {
+		t.Fatalf("reply=%s", out.String())
+	}
+}

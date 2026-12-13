@@ -53,6 +53,11 @@ func rotationInspectionError(path string, err error) error {
 		return err
 	}
 	dir, openErr := pinRotationDir(path)
+	// A missing parent can be created on first append. Without its descriptor
+	// we cannot verify the relative lookup or its filesystem's NAME_MAX.
+	if errors.Is(openErr, syscall.ENOENT) && len(filepath.Base(path)) <= 255 {
+		return fmt.Errorf("%w: %w", ErrInspectionUnverified, err)
+	}
 	if openErr != nil {
 		return openErr
 	}

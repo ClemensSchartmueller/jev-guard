@@ -172,13 +172,19 @@ func IsPatternArgKey(key string) bool {
 }
 
 // isRegexPatternKey reports whether a pattern key may hold a regular expression rather than
-// a glob: "pattern" or "patterns", as the whole key or its last word ("searchPattern").
+// a glob. File and path filters use glob syntax, unlike content search patterns.
 func isRegexPatternKey(key string) bool {
 	words := keyWords(key)
 	if len(words) == 0 {
 		return false
 	}
 	last := words[len(words)-1]
+	for _, word := range words[:len(words)-1] {
+		switch word {
+		case "file", "files", "filename", "path", "paths", "glob", "include", "exclude":
+			return false
+		}
+	}
 	return last == "pattern" || last == "patterns"
 }
 

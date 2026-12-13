@@ -15,6 +15,15 @@ func TestDoctorLongRotationSiblingIsUnverified(t *testing.T) {
 	for n-len(dir) > 250 {
 		dir = filepath.Join(dir, strings.Repeat("d", 200))
 	}
+	t.Run("missing parent", func(t *testing.T) {
+		cfg := doctorConfig(t)
+		cfg.AuditLogPath = filepath.Join(dir, strings.Repeat("a", n-len(dir)-1))
+		var out strings.Builder
+		r := &Runner{Stdout: &out}
+		if code := r.runDoctor(cfg, t.TempDir(), t.TempDir(), true); code != 0 || !strings.Contains(out.String(), "rotation availability unverified") {
+			t.Fatalf("exit %d: %s", code, out.String())
+		}
+	})
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

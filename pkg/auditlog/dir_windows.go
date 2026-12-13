@@ -22,7 +22,13 @@ type rotationDir struct{ handle windows.Handle }
 func pinRotationDir(path string) (rotationDir, error) {
 	// Make the full path absolute first. Normalizing the parent separately
 	// would trim a trailing space from the last directory component.
-	parent, _ := filepath.Split(longPath(path))
+	// Keep the same Win32 namespace as openNoFollow, even near MAX_PATH.
+	// Adding an extended prefix here would make dotted components literal.
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return rotationDir{}, err
+	}
+	parent, _ := filepath.Split(full)
 	name, err := windows.UTF16PtrFromString(parent)
 	if err != nil {
 		return rotationDir{}, err
