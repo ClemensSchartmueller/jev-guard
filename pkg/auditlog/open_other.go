@@ -17,3 +17,7 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 }
 
 func prepareFile(*os.File, os.FileInfo) error { return nil }
+
+// isRemoved cannot tell here; rotation never runs on these platforms (see
+// lock_other.go), so a held file is never removed by it.
+func isRemoved(*os.File) (bool, error) { return false, nil }

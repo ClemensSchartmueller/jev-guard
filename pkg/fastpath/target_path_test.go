@@ -3,10 +3,19 @@ package fastpath
 import (
 	"reflect"
 	"testing"
+
+	"jev-guard/pkg/harness"
 )
 
 func TestLocalTargetPaths(t *testing.T) {
 	t.Parallel()
+	t.Run("MCP decoded control character", func(t *testing.T) {
+		call := &harness.NormalizedToolCall{MCP: &harness.MCPCall{}}
+		if paths, ok := TargetPaths(call, "file:///ws/notes%0Aold.txt"); ok {
+			t.Errorf("MCP accepted a multiline decoded path: %q", paths)
+		}
+	})
+
 	for _, tc := range []struct {
 		target string
 		want   []string
@@ -34,6 +43,10 @@ func TestLocalTargetPaths(t *testing.T) {
 		{"file://localhost:80/x", nil, false},
 		{"file://u@localhost/x", nil, false},
 		{"file:///x?y", nil, false},
+		{"file:///ws/a%2520b.txt", nil, false},
+		{"C:notes.txt", nil, false},
+		{"file:///notes.txt#", nil, false},
+		{"file:///notes.txt?", nil, false},
 		{"file:///x#y", nil, false},
 		{"file:///x%00", nil, false},
 		{"file:///x%zz", nil, false},

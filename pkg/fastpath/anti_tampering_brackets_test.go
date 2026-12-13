@@ -134,6 +134,10 @@ func TestCheckAntiTampering_BracketClassCustomSecurityDirectory(t *testing.T) {
 
 func TestGlobMatch(t *testing.T) {
 	t.Parallel()
+	if matched, exact := matchTranslated("[", true, ".jevguard"); !matched || exact {
+		t.Errorf("invalid translated glob: got (%t, %t), want a possible match", matched, exact)
+	}
+
 	for _, tc := range []struct {
 		pattern, name  string
 		matched, exact bool
@@ -167,6 +171,7 @@ func TestGlobMatch(t *testing.T) {
 		{"[[:nosuchclass:]]", "g", true, false},
 		{"[[.nosuchname.]]", "g", true, false},
 		{"x[[:nosuchclass:]]", "g", false, false},
+		{`[a\-[:alpha:]]`, "a", true, false}, // A literal backslash starts an uncertain range.
 		{"src/[a-c]*.go", "src/b.go", true, true},
 		{`[f-h\]`, "g", true, false}, // ripgrep: a class with "\"; Bash: an unclosed "["
 		{`[f-h\]`, `\`, true, false},

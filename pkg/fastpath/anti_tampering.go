@@ -57,10 +57,11 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 	// and the prefix cache (using e.Paths.Scope when set, or joining the process-wide scope).
 	defer e.beginScope()()
 
+	dirs := callWorkingDirs(call)
 	reason := ""
 	overLimit := ""
-	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
-	if session.IsJevguardPathWithLookups(call.TargetPath, e.Paths) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
+	patternDeny, patternLimit := e.mcpPatternsTargetJevguard(call)
+	if e.targetReachesJevguard(call.TargetPath, dirs) || e.hasJevguardArg(call) || e.searchTargetsAuditFile(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -124,7 +125,7 @@ const maxTamperingPathLookups = 8192
 // call over them is reported in limit, never as clean. A denial found before the budget ran
 // out still counts.
 func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
-	c := &commandCheck{reader: e.reader(), paths: e.Paths, dirs: callWorkingDirs(call), resolved: map[string]bool{}}
+	c := &commandCheck{reader: e.reader(), paths: e.Paths, protectedFiles: e.ProtectedFiles, dirs: callWorkingDirs(call), resolved: map[string]bool{}}
 	c.reader.Deadline = newAntiTamperingDeadline()
 	if home, err := os.UserHomeDir(); err == nil {
 		c.home = home
@@ -197,12 +198,13 @@ func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCal
 
 // commandCheck holds one call's state while its command words are checked.
 type commandCheck struct {
-	reader   *shell.Reader
-	paths    *boundary.PathLookups
-	dirs     []string // working directories relative paths are resolved against
-	home     string
-	resolved map[string]bool
-	limit    string
+	reader         *shell.Reader
+	paths          *boundary.PathLookups
+	protectedFiles []string
+	dirs           []string // working directories relative paths are resolved against
+	home           string
+	resolved       map[string]bool
+	limit          string
 
 	securityDirs     [][]string // the security directory's components, as configured and resolved
 	securityDirsRead bool
@@ -369,7 +371,7 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 		c.exceed("the security directory could not be resolved: " + c.securityHomeErr.Error())
 		return false
 	}
-	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.paths)
+	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.paths, c.protectedFiles...)
 	if errors.Is(err, boundary.ErrOSNameTooLong) {
 		// The OS rejected a name in the path as too long, within the path length limit, so
 		// the command cannot open this path either (common for long non-path words on
@@ -398,7 +400,16 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 // pattern too large to expand is reported as over the limit rather than denied, since a
 // command word need not be a filter.
 func (c *commandCheck) shellPatternTargetsJevguard(pattern string) bool {
-	expanded := expandBraceSequences(expandPatternVariables(pattern))
+	expanded := expandPatternVariables(pattern)
+	if len(c.protectedFiles) > 0 {
+		var ok bool
+		expanded, ok = expandAuditNumbers(expanded)
+		if !ok {
+			c.exceed("a numeric brace sequence exceeds the expansion limit")
+			return false
+		}
+	}
+	expanded = expandBraceSequences(expanded)
 	parts := append([]string{expanded}, strings.FieldsFunc(expanded, func(r rune) bool { return strings.ContainsRune(";|&<>()`=:", r) })...)
 	for _, part := range parts {
 		targets, ok := patternCheck(part)
@@ -417,7 +428,7 @@ func (c *commandCheck) shellPatternTargetsJevguard(pattern string) bool {
 				}
 				continue
 			}
-			if c.patternSinglesOutSecurityDir(alternative) {
+			if c.patternSinglesOutSecurityDir(alternative) || auditPatternMatches(alternative, c.dirs, c.protectedFiles, c.paths, false) {
 				return true
 			}
 		}
@@ -586,7 +597,19 @@ func (c *commandCheck) patternSinglesOutSecurityDir(pattern string) bool {
 // patternSinglesOutSecurityDir). It works in time proportional to the product of the lengths.
 func componentsSingleOut(pattern, dir []string) bool {
 	last := len(dir) - 1
-	// reach[i][j]: pattern[:i] can match dir[:j], for j up to the directory's parent.
+	reach := componentReach(pattern, dir[:last])
+	for i := 0; i < len(pattern); i++ {
+		if reach[i][last] && pattern[i] != "**" && componentMatches(pattern[i], dir[last]) && componentSinglesOut(pattern[i], dir[last]) {
+			return true
+		}
+	}
+	return false
+}
+
+// componentReach records which path prefixes each pattern prefix matches.
+func componentReach(pattern, dir []string) [][]bool {
+	last := len(dir)
+	// reach[i][j]: pattern[:i] can match dir[:j], including the full path.
 	reach := make([][]bool, len(pattern)+1)
 	for i := range reach {
 		reach[i] = make([]bool, last+1)
@@ -609,12 +632,7 @@ func componentsSingleOut(pattern, dir []string) bool {
 			}
 		}
 	}
-	for i := 0; i < len(pattern); i++ {
-		if reach[i][last] && pattern[i] != "**" && componentMatches(pattern[i], dir[last]) && componentSinglesOut(pattern[i], dir[last]) {
-			return true
-		}
-	}
-	return false
+	return reach
 }
 
 func componentMatches(pattern, name string) bool {
@@ -644,9 +662,8 @@ func componentSinglesOut(pattern, name string) bool {
 
 // expandBraceSequences rewrites each {x..y} letter sequence as the {a,b,...} alternatives it
 // stands for (stepping by one, which covers every element a larger step could produce), so
-// that expandBraces sees them. A letter sequence has at most 58 elements. A number sequence
-// is replaced by its first number: no protected name holds a digit, so every element matches
-// the same protected names.
+// that expandBraces sees them. A letter sequence has at most 58 elements. Configured audit names have already had their numeric
+// sequences expanded. Other callers only need a representative numeric value.
 func expandBraceSequences(pattern string) string {
 	return shell.BraceSequence.ReplaceAllStringFunc(pattern, func(match string) string {
 		groups := shell.BraceSequence.FindStringSubmatch(match)
@@ -696,19 +713,36 @@ func (e *Evaluation) patchTargetsJevguard(call *harness.NormalizedToolCall) bool
 		}
 	}
 	for _, target := range targets {
-		if session.IsJevguardPathWithLookups(target, e.Paths) {
+		if e.targetReachesJevguard(target, dirs) {
 			return true
-		}
-		if filepath.IsAbs(target) || strings.HasPrefix(target, "~") {
-			continue
-		}
-		for _, dir := range dirs {
-			if session.IsJevguardPathWithLookups(boundary.JoinPath(dir, target), e.Paths) {
-				return true
-			}
 		}
 	}
 	return false
+}
+
+// targetReachesJevguard checks a target string in its raw form and every decoded
+// path variant, both directly and resolved against each working directory when
+// relative. The spellings are checked together, as one target: a spelling the OS
+// rejects as too long is not a reason to deny when another spelling resolved
+// (see session.IsJevguardSpellingsWithLookups).
+func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
+	if strings.TrimSpace(target) == "" {
+		return false
+	}
+	var spellings []string
+	for _, variant := range pathVariants(target) {
+		if variant == "" {
+			continue
+		}
+		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") || len(dirs) == 0 {
+			spellings = append(spellings, variant)
+			continue
+		}
+		for _, dir := range dirs {
+			spellings = append(spellings, boundary.JoinPath(dir, variant))
+		}
+	}
+	return session.IsJevguardSpellingsWithLookups(spellings, e.Paths, e.ProtectedFiles...)
 }
 
 // fileNamePatternArgKeys are arguments that select files by glob rather than by path,
@@ -721,9 +755,10 @@ var fileNamePatternArgKeys = map[string]bool{"glob": true, "includes": true, "ex
 // glob need not name the file exactly; an MCP call's with mcpPatternsTargetJevguard.
 func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 	args := toolArguments(call)
+	dirs := callWorkingDirs(call)
 	for _, key := range harness.PathArgKeys {
 		for _, value := range stringArgValues(args[key]) {
-			if session.IsJevguardPathWithLookups(value, e.Paths) {
+			if e.targetReachesJevguard(value, dirs) {
 				return true
 			}
 		}
@@ -766,7 +801,7 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 // reported in limit rather than denied, as in a command (see shellPatternTargetsJevguard): a
 // pattern key often holds a regular expression, not a file filter. In a value that may be a
 // regular expression, numeric quantifiers such as {1,3} are not read as brace alternatives.
-func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+func (e *Evaluation) mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
 	if call.MCP == nil {
 		return false, ""
 	}
@@ -776,7 +811,7 @@ func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, lim
 			text = escapeNumericQuantifiers(text)
 		}
 		targets, ok := patternCheck(text)
-		if targets {
+		if targets || (ok && !pattern.Regex && auditPatternMatches(text, targetDirs(call), e.ProtectedFiles, e.Paths, true)) {
 			return true, ""
 		}
 		if !ok && limit == "" {
@@ -852,13 +887,13 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 		}
 		// Check both how the OS reads the path and how a server that cleans or
 		// home-expands the argument may read it.
-		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths) {
+		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths, e.ProtectedFiles...) {
 			return true
 		}
 		for _, dir := range dirs {
 			joined, ok := joinCwd(target, dir)
-			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths) ||
-				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths)) {
+			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths, e.ProtectedFiles...) ||
+				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths, e.ProtectedFiles...)) {
 				return true
 			}
 		}
@@ -872,7 +907,7 @@ func mentionsJevguard(text string) bool {
 }
 
 // protectedFileNames are the file and directory names a file-name pattern must not single out.
-var protectedFileNames = []string{".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log"}
+var protectedFileNames = []string{".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log", ".jevguard.log.1", ".jevguard.log.lock"}
 
 // maxPatternExpansions bounds brace expansion of one file-name pattern.
 const maxPatternExpansions = 64
@@ -943,80 +978,8 @@ func segmentSinglesOutProtected(segment string) bool {
 	return false
 }
 
-// expandBraces expands {a,b} alternatives the way glob libraries do, including nested ones.
-// It reports false when the expansion would exceed limit.
 func expandBraces(pattern string, limit int) ([]string, bool) {
-	open, close, commas := findBraceGroup(pattern)
-	if open < 0 {
-		return []string{pattern}, true
-	}
-	prefix, suffix := pattern[:open], pattern[close+1:]
-	var out []string
-	start := open + 1
-	for _, end := range append(commas, close) {
-		rest, ok := expandBraces(prefix+pattern[start:end]+suffix, limit-len(out))
-		if !ok {
-			return nil, false
-		}
-		out = append(out, rest...)
-		if len(out) > limit {
-			return nil, false
-		}
-		start = end + 1
-	}
-	return out, true
-}
-
-// findBraceGroup finds the first unescaped {...} group with a top-level comma and returns
-// the positions of its braces and commas, or -1 when there is none.
-func findBraceGroup(s string) (int, int, []int) {
-	if !strings.ContainsRune(s, ',') {
-		return -1, -1, nil
-	}
-	type group struct {
-		depth  int
-		commas []int
-	}
-	var smallStack [16]int
-	opens := smallStack[:0]
-	var withCommas []group
-	open, close := -1, -1
-	var commas []int
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++
-		case '{':
-			opens = append(opens, i)
-		case ',':
-			depth := len(opens)
-			if depth != 0 {
-				if n := len(withCommas); n == 0 || withCommas[n-1].depth != depth {
-					withCommas = append(withCommas, group{depth: depth})
-				}
-				last := &withCommas[len(withCommas)-1]
-				last.commas = append(last.commas, i)
-			}
-		case '}':
-			depth := len(opens)
-			if depth == 0 {
-				continue
-			}
-			if n := len(withCommas); n > 0 && withCommas[n-1].depth == depth {
-				// An enclosing group wins if it closes and has its own comma.
-				// A nested group can still win when its outer brace never closes.
-				if start := opens[depth-1]; open < 0 || start < open {
-					open, close, commas = start, i, withCommas[n-1].commas
-				}
-				withCommas = withCommas[:n-1]
-			}
-			opens = opens[:depth-1]
-			if open >= 0 && len(opens) == 0 {
-				return open, close, commas
-			}
-		}
-	}
-	return open, close, commas
+	return shell.ExpandBraces(pattern, limit)
 }
 
 // stringArgValues returns the string values of a raw argument: the value itself, or
