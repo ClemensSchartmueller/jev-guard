@@ -16,8 +16,10 @@ import (
 type rotationDir struct{ handle windows.Handle }
 
 func pinRotationDir(path string) (rotationDir, error) {
-	parent := filepath.Dir(path)
-	name, err := windows.UTF16PtrFromString(longPath(parent))
+	// Make the full path absolute first. Normalizing the parent separately
+	// would trim a trailing space from the last directory component.
+	parent, _ := filepath.Split(longPath(path))
+	name, err := windows.UTF16PtrFromString(parent)
 	if err != nil {
 		return rotationDir{}, err
 	}

@@ -963,3 +963,21 @@ func TestDoctorRotationNeedsWritableDirectory(t *testing.T) {
 		t.Fatalf("unexpected unlimited report, exit %d: %s", code, out)
 	}
 }
+
+func TestDoctorWindowsExistingAuditLogAppendAccess(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows ACLs")
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
+	if err := os.WriteFile(cfg.AuditLogPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int64{1, -1} {
+		cfg.AuditLogMaxBytes = limit
+		out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+		if code != 0 || !strings.Contains(out, "[WARN] Audit log: append access to "+cfg.AuditLogPath+" unverified") {
+			t.Fatalf("limit %d, exit %d: %s", limit, code, out)
+		}
+	}
+}

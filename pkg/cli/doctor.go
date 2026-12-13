@@ -186,6 +186,9 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorFail, "Audit log: %s not writable: %v", cfg.AuditLogPath, err)
 	} else {
 		reportLooseMode(report, "Audit log", cfg.AuditLogPath, state, "the next audit write")
+		if runtime.GOOS == "windows" && state.Exists {
+			report(doctorWarn, "Audit log: append access to %s unverified (Windows ACLs)", cfg.AuditLogPath)
+		}
 		dir, _ := filepath.Split(cfg.AuditLogPath)
 		if dir == "" {
 			dir = "."

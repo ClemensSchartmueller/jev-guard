@@ -37,3 +37,31 @@ func TestRotationBasePreservesLiteralNames(t *testing.T) {
 		}
 	}
 }
+
+func TestRotationPreservesTrailingSpaceInParent(t *testing.T) {
+	root := t.TempDir()
+	plain := filepath.Join(root, "logs")
+	if err := os.Mkdir(plain, 0700); err != nil {
+		t.Fatal(err)
+	}
+	spaced := plain + " "
+	literal := `\\?\` + spaced
+	if err := os.Mkdir(literal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(literal)
+	live := filepath.Join(spaced, "audit.jsonl")
+	for _, entry := range []string{"first", "second"} {
+		if err := Append(live, []byte(entry), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"audit.jsonl": "second\n", "audit.jsonl.1": "first\n"} {
+		if got, err := os.ReadFile(filepath.Join(literal, name)); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
+	}
+	if entries, err := os.ReadDir(plain); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected writes in unspaced directory: %v, %v", entries, err)
+	}
+}

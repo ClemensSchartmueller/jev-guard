@@ -345,9 +345,15 @@ func applySessionContext(call *harness.NormalizedToolCall, cfg *config.Config, s
 func checkGateTampering(e *fastpath.Evaluation, call *harness.NormalizedToolCall, cfg *config.Config) *harness.EvaluationResult {
 	if cfg != nil && cfg.AuditLogPath != "" {
 		path := cfg.AuditLogPath
-		for _, file := range []string{auditlog.LivePath(path), auditlog.RotatedPath(path), auditlog.LockPath(path)} {
+		live := auditlog.LivePath(path)
+		for _, file := range []string{live, auditlog.RotatedPath(path), auditlog.LockPath(path)} {
 			e.ProtectedFiles = append(e.ProtectedFiles, file)
 			canonical, err := e.Paths.CanonicalizePath(file)
+			// A valid live name can exceed the filesystem component limit once
+			// suffixed. Doctor and rotation report this separately from tool access.
+			if file != live && errors.Is(err, boundary.ErrOSNameTooLong) {
+				continue
+			}
 			if errors.Is(err, boundary.ErrResolutionLimit) {
 				return &harness.EvaluationResult{Decision: harness.DecisionDeny, Source: "fastpath_tampering", Reason: "Cannot verify the configured audit log path", Confidence: 1}
 			}
