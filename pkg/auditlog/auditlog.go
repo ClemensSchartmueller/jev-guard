@@ -35,7 +35,7 @@ var errRemoved = errors.New("was removed while it was being opened")
 const openRetries = 5
 
 func openAppend(path string) (*os.File, os.FileInfo, error) {
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
+	if dir, _ := filepath.Split(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, nil, err
 		}
@@ -97,6 +97,8 @@ func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err err
 		// file to go to. If rotation renamed it, a write to f lands in .1.
 		fresh, err := rotate(path, maxBytes, info)
 		switch {
+		case errors.Is(err, errRotationSkipped):
+		// Keep writing to the original handle when the pathname has changed.
 		case errors.Is(err, errLockBusy):
 			// Another process is rotating; it re-checks the size itself.
 		case err != nil:

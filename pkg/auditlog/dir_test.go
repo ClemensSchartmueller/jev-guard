@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package auditlog
 
@@ -22,7 +22,12 @@ func TestRotationKeepsOpenedParent(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
+	original, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := original.Stat()
+	original.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,5 +57,38 @@ func TestRotationKeepsOpenedParent(t *testing.T) {
 	}
 	if _, err := os.Stat(LockPath(path)); !os.IsNotExist(err) {
 		t.Fatalf("unexpected lock in new parent: %v", err)
+	}
+}
+
+func TestRotationSkipsChangedSource(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("no rotation")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := original.Stat()
+	original.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range []bool{true, false} {
+		if !missing {
+			if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if f, err := rotate(path, 1, info); f != nil || err != errRotationSkipped {
+			t.Fatalf("missing=%t: got %v, %v; want skipped rotation", missing, f, err)
+		}
 	}
 }

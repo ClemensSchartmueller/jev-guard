@@ -142,8 +142,8 @@ func TestGateAuditEntryRecordsHarnessContext(t *testing.T) {
 			if entry["decision"] == "allow" {
 				t.Errorf("decision = allow for a sensitive read in enforcing mode")
 			}
-			if _, ok := entry["original_decision"]; ok {
-				t.Errorf("original_decision = %v in enforcing mode", entry["original_decision"])
+			if _, ok := entry["applied_decision"]; ok {
+				t.Errorf("applied_decision = %v in enforcing mode", entry["applied_decision"])
 			}
 		})
 	}
@@ -239,8 +239,7 @@ func TestGateAuditLogRefusesSymlink(t *testing.T) {
 	}
 }
 
-// In audit mode, decision is what the harness was told and original_decision is the
-// verdict audit mode converted, for fast-path verdicts and for holds alike.
+// Audit mode keeps the original verdict and records the reply separately.
 func TestGateAuditModeEntryRecordsOriginalDecision(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -269,8 +268,8 @@ func TestGateAuditModeEntryRecordsOriginalDecision(t *testing.T) {
 			original, _ := enforced["decision"].(string)
 
 			entry := gateAuditEntry(t, "audit", payload)
-			if entry["decision"] != "allow" || entry["original_decision"] != original || original == "allow" {
-				t.Errorf("decision = %v, original_decision = %v; want allow and %s", entry["decision"], entry["original_decision"], original)
+			if entry["decision"] != original || entry["applied_decision"] != "allow" || original == "allow" {
+				t.Errorf("decision = %v, applied_decision = %v; want %s and allow", entry["decision"], entry["applied_decision"], original)
 			}
 			if entry["source"] != c.source {
 				t.Errorf("source = %v, want %s", entry["source"], c.source)
@@ -352,8 +351,8 @@ func TestGateAuditModeEntryRecordsOriginalJudgeDecision(t *testing.T) {
 		t.Fatalf("enforcing entry = %v, want a judge ask", enforced)
 	}
 	entry := entryIn("audit")
-	if entry["decision"] != "allow" || entry["original_decision"] != "ask" || entry["source"] != enforced["source"] {
-		t.Errorf("audit entry = %v, want allow with original_decision ask from %v", entry, enforced["source"])
+	if entry["decision"] != "ask" || entry["applied_decision"] != "allow" || entry["source"] != enforced["source"] {
+		t.Errorf("audit entry = %v, want ask with applied_decision allow from %v", entry, enforced["source"])
 	}
 	if reason, _ := entry["reason"].(string); !strings.HasPrefix(reason, "[AUDIT-MODE: ask] ") {
 		t.Errorf("reason = %q, want the [AUDIT-MODE: ask] prefix", reason)

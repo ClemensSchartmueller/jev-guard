@@ -59,3 +59,17 @@ func CheckDir(dir string) error {
 	}
 	return dirWritable(dir)
 }
+
+// CheckRotationDir tries the same read-only directory open as rotation.
+// Missing parents are created on the first append.
+func CheckRotationDir(path string) error {
+	dir, err := pinRotationDir(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	dir.close()
+	return nil
+}

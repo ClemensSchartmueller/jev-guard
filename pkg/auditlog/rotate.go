@@ -31,6 +31,8 @@ func RotatedPath(path string) string { return path + ".1" }
 // LockPath is the lock file that serialises rotation of the log at path.
 func LockPath(path string) string { return path + ".lock" }
 
+var errRotationSkipped = errors.New("log no longer requires rotation")
+
 // errLockBusy means another process holds the rotation lock.
 var errLockBusy = errors.New("rotation lock is held by another process")
 
@@ -69,23 +71,23 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo)
 
 	// Check again by path: the log this process opened may already have been
 	// rotated by another process, and a fresh log must not be rotated again.
-	f, info, err := dir.open(path, false)
+	f, info, err := dir.openSource(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return errRotationSkipped
 	}
 	if err != nil {
 		return err
 	}
-	f.Close()
+	defer f.Close()
 	if !os.SameFile(original, info) || info.Size() < maxBytes {
-		return nil
+		return errRotationSkipped
 	}
 
 	rotated := RotatedPath(path)
 	if err := dir.checkRotated(rotated); err != nil {
 		return err
 	}
-	if err := dir.renameLog(path, rotated); err != nil {
+	if err := dir.renameLog(f, path, rotated); err != nil {
 		return fmt.Errorf("rename to %s: %w", rotated, err)
 	}
 	return nil

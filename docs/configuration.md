@@ -180,7 +180,7 @@ Claude Code and Codex calls with absent or null `tool_input` go to the judge und
 - Per-agent responses to each verdict are listed in the [behavior per agent table](security-model.md#behavior-per-agent).
 - **`audit`** is a dry run for trying `jev-guard` without interrupting your agents.
   - Every call goes through the fast path and TypeSafe AI as usual. Results are written to the audit log only if `audit_log_path` is set.
-  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`, including session holds and anti-tampering denials. Rewritten entries log `"decision": "allow"`, keep the converted verdict in `original_decision`, and carry an `[AUDIT-MODE: <decision>]` prefix in their reason.
+  - Every `DENY`, `ASK`, and `force_ask` is converted to `ALLOW`, including session holds and anti-tampering denials. The log keeps the original verdict in `decision`, records `"applied_decision": "allow"` and prefixes the reason with `[AUDIT-MODE: <decision>]`.
 
 Set `mode` to `audit` only when you intend blocking results to become `ALLOW`.
 
@@ -279,7 +279,7 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
 | `tool_name` | The tool the agent called. |
 | `command` | The shell command, when the call has one. |
 | `target_path` | The file or URL the call acts on, when it has one. |
-| `decision` | The decision that was applied: what the agent was told (`allow`, `ask`, `force_ask` or `deny`). In `audit` mode this is `allow` for every call. |
+| `decision` | The verdict before audit mode is applied (`allow`, `ask`, `force_ask` or `deny`). |
 | `reason` | Why. In `audit` mode a converted verdict's reason starts with `[AUDIT-MODE: <original decision>]`. |
 | `source` | The stage that decided, for example `fastpath_sensitive`, `fastpath_tampering`, `session_aborted` or a `policy_jev_*` source. |
 | `confidence` | The confidence of the deciding stage, from 0 to 1. |
@@ -293,12 +293,12 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
 | `hook_event` | The hook event that ran, such as `PreToolUse`. Two identical entries with the same `hook_event` usually mean the hook is registered twice, for example at user and project scope. |
 | `cwd` | The directory the call runs in, as the payload or the tool's own `Cwd`/`workdir` argument gives it. |
 | `mode` | The operating mode: `enforcing` or `audit`. |
-| `original_decision` | Present only when `audit` mode converted the verdict to `allow`: the verdict it replaced. It never appears in `enforcing` mode. |
+| `applied_decision` | The reply sent to the harness when it differs from `decision`. Only audit-mode conversions add this field, with the value `allow`. |
 | `duration_ms` | Milliseconds from the moment the hook payload has been read and parsed to the verdict, with microsecond precision. It includes loading the user and project config and the TypeSafe round trip, and excludes process start-up and reading the payload. |
 
-The fields from `timestamp` to `mcp_policy` keep their names, order and meaning from earlier versions, so readers of older logs keep working; the newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
+The fields from `timestamp` to `mcp_policy` keep their names and order. The newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
 
-A session hold (an abort/stop signal, or session state that cannot be read) and an anti-tampering denial stop the call before the other stages run. They are logged like every other verdict: in `audit` mode as `"decision": "allow"` with `original_decision` set to the hold's verdict and the `[AUDIT-MODE: ...]` prefix.
+A session hold (an abort/stop signal, or session state that cannot be read) and an anti-tampering denial stop the call before the other stages run. In audit mode a hold can log `"decision": "force_ask"` and a denial can log `"decision": "deny"`. Both include `"applied_decision": "allow"`.
 
 `session_id` and `cwd` identify your sessions and projects. Each is written when available and omitted otherwise.
 
@@ -335,7 +335,7 @@ Rotation keeps whole entries and never rewrites a file in place:
 
 - Several hook processes can write at once. A rotation is serialised by a lock on the sibling file `<log>.lock` (`flock` on Linux and macOS, `LockFileEx` on Windows). A process that finds the lock held skips rotation rather than waiting, and the process holding it checks the size again before renaming, so a log is never rotated twice. A process that opened the log just before a rotation may still write its entry into `<log>.1`.
 - If rotation fails, for example because another program holds the log open on Windows without sharing delete access, the entry is still written to the current log, the hook's decision is unchanged, and the hook prints a warning. The next write tries again.
-- On Unix, rotation opens the parent directory for reading and uses that handle for the lock, file checks, rename and fresh log. Use a trusted directory. This keeps rotation in the same directory if an ancestor changes after opening, but does not prevent changes to entries inside it.
+- On Unix and Windows, rotation uses one directory handle for the lock, file checks, rename and fresh log. Unix rotation requires read access to that directory, which `doctor` checks when a positive limit applies. Use a trusted directory because other writers can still change its entries.
 - Reserve `<log>.1` and `<log>.lock` exclusively for this log. Stop hooks using the old path before reassigning these names. An old hook can overwrite a new log at `<log>.1`.
 - On Windows, restrict the folder’s inherited permissions before enabling rotation. A fresh log inherits the folder’s ACL and can be readable by users who could not read the previous log.
 - If the rename succeeds but a new log cannot be created, the current hook can still write to `<log>.1`. Later hooks warn and lose entries until the directory allows file creation again.

@@ -54,7 +54,7 @@ func TestStressAppender(t *testing.T) {
 		// re-checked and skipped, and every appender opens the log with
 		// FILE_SHARE_DELETE on Windows, so a failed rename there is a bug.
 		// That assumes a filesystem with POSIX-semantics rename (NTFS, as on
-		// CI); elsewhere renameLog falls back to os.Rename, which cannot
+		// CI); elsewhere renameLog falls back to a standard rename, which cannot
 		// replace a .1 that an appender still holds, and this test fails.
 		err := auditlog.Append(path, []byte(stressLine(writer, i)), limit)
 		var rotateErr *auditlog.RotateError

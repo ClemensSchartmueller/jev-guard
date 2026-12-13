@@ -55,8 +55,12 @@ func (dir rotationDir) open(path string, create bool) (*os.File, os.FileInfo, er
 	return validateOpened(path, os.NewFile(uintptr(fd), path))
 }
 
-func (dir rotationDir) renameLog(src, dst string) error {
+func (dir rotationDir) renameLog(_ *os.File, src, dst string) error {
 	_, from := filepath.Split(src)
 	_, to := filepath.Split(dst)
 	return unix.Renameat(dir.fd, from, dir.fd, to)
+}
+
+func (dir rotationDir) openSource(path string) (*os.File, os.FileInfo, error) {
+	return dir.open(path, false)
 }

@@ -872,3 +872,36 @@ func TestDoctorWindowsAuditPermissionsUnverified(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 }
+
+func TestDoctorRotationNeedsReadableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || !auditRotationSupported {
+		t.Skip("Unix rotation")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0300); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if f, err := os.Open(dir); err == nil {
+		f.Close()
+		t.Skip("can read mode 0300")
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(dir, "audit.jsonl")
+	// The usual snapshot helper needs to list this deliberately unreadable directory.
+	run := func() (string, int) {
+		var out strings.Builder
+		r := &Runner{Stdout: &out}
+		code := r.runDoctor(cfg, t.TempDir(), t.TempDir(), true)
+		return out.String(), code
+	}
+	out, code := run()
+	if code != 1 || !strings.Contains(out, "rotation directory unavailable") || strings.Contains(out, "at the limit the log moves") {
+		t.Fatalf("expected rotation failure, exit %d: %s", code, out)
+	}
+	cfg.AuditLogMaxBytes = -1
+	out, code = run()
+	if code != 0 || strings.Contains(out, "rotation directory unavailable") {
+		t.Fatalf("unlimited log should pass, exit %d: %s", code, out)
+	}
+}

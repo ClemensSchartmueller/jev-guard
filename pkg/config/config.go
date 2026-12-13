@@ -1250,7 +1250,7 @@ func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
 // the reason audit logging is off.
 func anchorAuditLogPath(targetPath, configDir string) (path, offReason string) {
 	if filepath.IsAbs(targetPath) {
-		return filepath.Clean(targetPath), ""
+		return targetPath, ""
 	}
 	if !filepath.IsAbs(configDir) {
 		return "", fmt.Sprintf("audit_log_path %q is relative and the user config directory %q is not absolute", targetPath, configDir)
@@ -1476,9 +1476,8 @@ type AuditEntry struct {
 	Cwd       string              `json:"cwd,omitempty"`
 	// Mode is the operating mode the call was evaluated in.
 	Mode string `json:"mode,omitempty"`
-	// OriginalDecision is the verdict before audit mode converted it to allow.
-	// Decision is always the decision that was applied.
-	OriginalDecision harness.Decision `json:"original_decision,omitempty"`
+	// AppliedDecision records what the harness received when it differs from Decision.
+	AppliedDecision harness.Decision `json:"applied_decision,omitempty"`
 	// DurationMS is the time from the parsed hook payload to the verdict.
 	DurationMS *float64 `json:"duration_ms,omitempty"`
 }
@@ -1540,7 +1539,10 @@ func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.Eva
 		entry.Confidence = res.Confidence
 		entry.Taint = res.TaintNote
 		entry.MCPPolicy = res.MCPPolicyNote
-		entry.OriginalDecision = res.OriginalDecision
+		if res.OriginalDecision != "" && res.OriginalDecision != res.Decision {
+			entry.Decision = res.OriginalDecision
+			entry.AppliedDecision = res.Decision
+		}
 	}
 
 	data, err := json.Marshal(entry)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -781,5 +782,31 @@ func TestConfig_LogAuditWith_RecordsModel(t *testing.T) {
 	}
 	if _, ok := withoutModel["model"]; ok {
 		t.Errorf("entry without a semantic model should omit model: %s", lines[1])
+	}
+}
+
+func TestAbsoluteAuditPathPreservesParentTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix path resolution")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "real", "nested")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	path := root + "/link/../audit.jsonl"
+	got, reason := anchorAuditLogPath(path, root)
+	if got != path || reason != "" {
+		t.Fatalf("got %q, %q", got, reason)
+	}
+	cfg := Config{AuditLogPath: got, AuditLogMaxBytes: -1}
+	if err := cfg.LogAudit(nil, &harness.EvaluationResult{Decision: harness.DecisionAllow}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "real", "audit.jsonl")); err != nil {
+		t.Fatal(err)
 	}
 }

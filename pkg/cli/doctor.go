@@ -184,7 +184,10 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		report(doctorFail, "Audit log: %s not writable: %v", cfg.AuditLogPath, err)
 	} else {
 		reportLooseMode(report, "Audit log", cfg.AuditLogPath, state, "the next audit write")
-		dir := filepath.Dir(cfg.AuditLogPath)
+		dir, _ := filepath.Split(cfg.AuditLogPath)
+		if dir == "" {
+			dir = "."
+		}
 		ancestor := nearestExistingDir(dir)
 		switch err := auditlog.CheckDir(ancestor); {
 		case errors.Is(err, auditlog.ErrCreateUnverified):
@@ -502,6 +505,10 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 	usable := true
 	// Only a positive limit rotates, so only then does Append touch these.
 	if cfg.AuditLogMaxBytes > 0 {
+		if err := auditlog.CheckRotationDir(path); err != nil {
+			usable = false
+			report(doctorFail, "Audit log: rotation directory unavailable: %v", err)
+		}
 		if state, err := auditlog.Inspect(rotated); err != nil {
 			usable = false
 			report(doctorFail, "Audit log: rotated file %s is unusable, so the log is never rotated: %v", rotated, err)
@@ -549,7 +556,7 @@ func formatBytes(n int64) string {
 
 // nearestExistingDir returns dir or its closest ancestor that exists.
 func nearestExistingDir(dir string) string {
-	curr := filepath.Clean(dir)
+	curr := dir
 	for {
 		if _, err := os.Stat(curr); !os.IsNotExist(err) {
 			return curr
