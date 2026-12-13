@@ -3,10 +3,29 @@
 package auditlog
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
 )
+
+// createRetries bounds how often a create-open that failed with ENOENT is
+// tried again. On macOS, open(2) with O_CREAT can fail with ENOENT while
+// another process is creating the same name, although the parent directory
+// exists: CI saw it on the rotation lock file, which is never removed. Every
+// appender creates the log, the fresh log and the lock file this way at once.
+const createRetries = 10
+
+// retryCreate runs open until it stops failing with ENOENT, at most
+// createRetries times. Without create, ENOENT is final.
+func retryCreate[T any](create bool, open func() (T, error)) (T, error) {
+	for attempt := 1; ; attempt++ {
+		v, err := open()
+		if !create || !errors.Is(err, syscall.ENOENT) || attempt == createRetries {
+			return v, err
+		}
+	}
+}
 
 // openNoFollow opens path with O_NOFOLLOW, so a symbolic link in the final
 // component fails instead of being followed. O_NONBLOCK keeps a FIFO from
@@ -16,7 +35,7 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 	if create {
 		flag |= os.O_CREATE
 	}
-	return os.OpenFile(path, flag, 0600)
+	return retryCreate(create, func() (*os.File, error) { return os.OpenFile(path, flag, 0600) })
 }
 
 // prepareFile checks the opened file's link count before changing its mode.

@@ -48,7 +48,7 @@ func (dir rotationDir) open(path string, create bool) (*os.File, os.FileInfo, er
 	if create {
 		flags |= unix.O_CREAT
 	}
-	fd, err := unix.Openat(dir.fd, name, flags, 0600)
+	fd, err := retryCreate(create, func() (int, error) { return unix.Openat(dir.fd, name, flags, 0600) })
 	if err != nil {
 		return nil, nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}

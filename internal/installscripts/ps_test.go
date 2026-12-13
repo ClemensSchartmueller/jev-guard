@@ -1,6 +1,7 @@
 package installscripts_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,7 +124,24 @@ func (p *psInstaller) asset() string { return "jev-guard-windows-amd64.exe" }
 // executable is false: Windows runs .exe files by name, and pwsh elsewhere is only a test host.
 func (p *psInstaller) executable() bool { return false }
 
+// hostCrashRetries bounds how often a run is repeated because the PowerShell
+// host itself crashed. pwsh on macOS CI runners occasionally dies with
+// SIGSEGV before or while running the script; no script error causes that.
+const hostCrashRetries = 2
+
 func (p *psInstaller) run(t *testing.T, sc scenario) result {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		res := p.runOnce(t, sc)
+		var exitErr *exec.ExitError
+		if attempt == hostCrashRetries || !errors.As(res.err, &exitErr) || exitErr.ProcessState.String() != "signal: segmentation fault" {
+			return res
+		}
+		t.Logf("%s crashed (%v); running the scenario again in a fresh directory:\n%s", p.exe, res.err, res.output)
+	}
+}
+
+func (p *psInstaller) runOnce(t *testing.T, sc scenario) result {
 	t.Helper()
 	base := t.TempDir()
 	fixtures := filepath.Join(base, "fixtures")
