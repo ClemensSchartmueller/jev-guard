@@ -293,10 +293,12 @@ When `audit_log_path` is set, every tool evaluation produces a JSONL entry:
 | `hook_event` | The hook event that ran, such as `PreToolUse`. Two identical entries with the same `hook_event` usually mean the hook is registered twice, for example at user and project scope. |
 | `cwd` | The directory the call runs in, as the payload or the tool's own `Cwd`/`workdir` argument gives it. |
 | `mode` | The operating mode: `enforcing` or `audit`. |
-| `applied_decision` | The reply sent to the harness when it differs from `decision`. Only audit-mode conversions add this field, with the value `allow`. |
+| `applied_decision` | The evaluator’s intended reply when it differs from `decision`. Only audit-mode conversions add this field, with the value `allow`. |
 | `duration_ms` | Milliseconds from the moment the hook payload has been read and parsed to the verdict, with microsecond precision. It includes loading the user and project config and the TypeSafe round trip, and excludes process start-up and reading the payload. |
 
 The fields from `timestamp` to `mcp_policy` keep their names and order. The newer fields follow them. `command`, `target_path` and every field after `confidence` are omitted when they have no value.
+
+The worker writes the audit entry before the supervisor checks the deadline and sends the reply. A timeout can therefore produce a fallback even when the log records an intended `allow`. The log cannot confirm delivery.
 
 A session hold (an abort/stop signal, or session state that cannot be read) and an anti-tampering denial stop the call before the other stages run. In audit mode a hold can log `"decision": "force_ask"` and a denial can log `"decision": "deny"`. Both include `"applied_decision": "allow"`.
 
@@ -338,7 +340,7 @@ Rotation keeps whole entries and never rewrites a file in place:
 - On Unix and Windows, rotation uses one directory handle for the lock, file checks, rename and fresh log. Unix rotation requires read access to that directory, which `doctor` checks when a positive limit applies. Use a trusted directory because other writers can still change its entries.
 - Reserve `<log>.1` and `<log>.lock` exclusively for this log. Stop hooks using the old path before reassigning these names. An old hook can overwrite a new log at `<log>.1`.
 - On Windows, restrict the folder’s inherited permissions before enabling rotation. A fresh log inherits the folder’s ACL and can be readable by users who could not read the previous log.
-- If the rename succeeds but a new log cannot be created, the current hook can still write to `<log>.1`. Later hooks warn and lose entries until the directory allows file creation again.
+- If creating the fresh log fails, the hook tries to restore the previous log without replacing a concurrently created file. It writes the current entry through the original handle. If recovery also fails and the live path stays absent, later entries can be lost until creation succeeds.
 - On Windows, an ACL can allow appending to the log but deny the delete or rename that rotation needs. Every hook then warns `audit log <log> not rotated: ...` and the log grows past `audit_log_max_bytes`. `jev-guard doctor` is read-only and checks only the read-only attribute, so it cannot detect such an ACL. It warns that creation permission and rotation lock write access are unverified. To fix it, grant delete rights on the log's folder, or set `"audit_log_max_bytes": -1` (no limit).
 - `<log>.1` and `<log>.lock` get the same protections as the log: mode `0600` on Unix and never followed if they are a link. If anything but a regular file sits at `<log>.1` (a symbolic link, a junction, a directory) or at `<log>.lock`, rotation is refused and `jev-guard doctor` reports it as `[FAIL]`. `<log>.lock` is empty and stays in place.
 

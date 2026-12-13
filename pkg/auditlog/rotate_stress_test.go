@@ -70,6 +70,9 @@ func TestStressAppender(t *testing.T) {
 // limit and waits for all of them.
 func runStressWriters(t *testing.T, path string, limit int64) {
 	t.Helper()
+	if !auditlog.RotationSupported {
+		t.Skip("rotation unsupported")
+	}
 	var wg sync.WaitGroup
 	errs := make([]error, stressWriters)
 	outs := make([][]byte, stressWriters)

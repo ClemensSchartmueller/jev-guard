@@ -47,9 +47,10 @@ func rotate(path string, maxBytes int64, original os.FileInfo) (*os.File, error)
 		return nil, err
 	}
 	defer dir.close()
-	if err := dir.rotate(path, maxBytes, original); err != nil {
-		return nil, err
-	}
+	return dir.rotate(path, maxBytes, original, dir.openFresh)
+}
+
+func (dir rotationDir) openFresh(path string) (*os.File, error) {
 	for attempt := 1; ; attempt++ {
 		fresh, _, err := dir.open(path, true)
 		if errors.Is(err, errRemoved) && attempt < openRetries {
@@ -62,10 +63,10 @@ func rotate(path string, maxBytes int64, original os.FileInfo) (*os.File, error)
 	}
 }
 
-func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo) error {
+func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo, openFresh func(string) (*os.File, error)) (*os.File, error) {
 	unlock, err := dir.lockRotation(LockPath(path))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
 
@@ -73,24 +74,33 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo)
 	// rotated by another process, and a fresh log must not be rotated again.
 	f, info, err := dir.openSource(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return errRotationSkipped
+		return nil, errRotationSkipped
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	if !os.SameFile(original, info) || info.Size() < maxBytes {
-		return errRotationSkipped
+		return nil, errRotationSkipped
 	}
 
 	rotated := RotatedPath(path)
 	if err := dir.checkRotated(rotated); err != nil {
-		return err
+		return nil, err
 	}
 	if err := dir.renameLog(f, path, rotated); err != nil {
-		return fmt.Errorf("rename to %s: %w", rotated, err)
+		return nil, fmt.Errorf("rename to %s: %w", rotated, err)
 	}
-	return nil
+	// Hold the lock through creation and recovery. Another appender can still
+	// create the live file, so recovery must never replace an existing name.
+	fresh, err := openFresh(path)
+	if err != nil {
+		if restoreErr := dir.restoreLog(f, rotated, path); restoreErr != nil && !errors.Is(restoreErr, fs.ErrExist) {
+			return nil, errors.Join(err, fmt.Errorf("restore live log: %w", restoreErr))
+		}
+		return nil, err
+	}
+	return fresh, nil
 }
 
 // checkRotated validates an existing file at the rotated path the way the log

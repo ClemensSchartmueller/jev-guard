@@ -1476,7 +1476,8 @@ type AuditEntry struct {
 	Cwd       string              `json:"cwd,omitempty"`
 	// Mode is the operating mode the call was evaluated in.
 	Mode string `json:"mode,omitempty"`
-	// AppliedDecision records what the harness received when it differs from Decision.
+	// AppliedDecision records the evaluator’s intended reply when it differs from Decision.
+	// The supervisor may still return a deadline fallback.
 	AppliedDecision harness.Decision `json:"applied_decision,omitempty"`
 	// DurationMS is the time from the parsed hook payload to the verdict.
 	DurationMS *float64 `json:"duration_ms,omitempty"`

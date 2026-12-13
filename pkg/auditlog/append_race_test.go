@@ -14,6 +14,9 @@ import (
 // appender rotates twice holds a file that rotation has since removed. Its
 // entry must still reach the log, not vanish into the removed file.
 func TestAppendAfterTwoRotationsBetweenOpenAndWriteKeepsEntry(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("rotation unsupported")
+	}
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	const limit = 12 // two 6-byte lines
 	t.Cleanup(func() { beforeWrite = nil })
@@ -51,6 +54,9 @@ func TestAppendAfterTwoRotationsBetweenOpenAndWriteKeepsEntry(t *testing.T) {
 // If the log is rotated away under every attempt, Append reports that the
 // entry was not written, and not as a RotateError, so the gate warns.
 func TestAppendReportsEntryLostWhenEveryWriteIsRotatedAway(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("rotation unsupported")
+	}
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	const limit = 12
 	t.Cleanup(func() { beforeWrite = nil })

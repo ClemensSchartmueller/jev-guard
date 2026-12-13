@@ -91,6 +91,14 @@ type fileRenameInfo struct {
 }
 
 func (dir rotationDir) renameLog(source *os.File, _ string, dst string) error {
+	return dir.renameRelative(source, dst, true)
+}
+
+func (dir rotationDir) restoreLog(source *os.File, _ string, dst string) error {
+	return dir.renameRelative(source, dst, false)
+}
+
+func (dir rotationDir) renameRelative(source *os.File, dst string, replace bool) error {
 	_, base := filepath.Split(dst)
 	name, err := windows.UTF16FromString(base)
 	if err != nil {
@@ -107,6 +115,13 @@ func (dir rotationDir) renameLog(source *os.File, _ string, dst string) error {
 	rename := func(class, flags uint32) error {
 		info.Flags = flags
 		return windows.NtSetInformationFile(windows.Handle(source.Fd()), &status, (*byte)(unsafe.Pointer(info)), uint32(size), class)
+	}
+	if !replace {
+		err := rename(windows.FileRenameInformation, 0)
+		if err == windows.STATUS_OBJECT_NAME_COLLISION {
+			return os.ErrExist
+		}
+		return err
 	}
 	// POSIX replacement permits concurrent appenders to hold the old generation.
 	const fileRenameInformationEx = 65

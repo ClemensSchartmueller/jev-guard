@@ -27,6 +27,9 @@ func readLines(t *testing.T, path string) []string {
 }
 
 func appendAll(t *testing.T, path string, maxBytes int64, entries ...string) {
+	if maxBytes > 0 && !auditlog.RotationSupported {
+		t.Skip("rotation unsupported")
+	}
 	t.Helper()
 	for _, e := range entries {
 		if err := auditlog.Append(path, []byte(e), maxBytes); err != nil {
@@ -172,5 +175,22 @@ func TestRotatedAndLockFilesArePrivate(t *testing.T) {
 		if info, err := os.Lstat(p); err != nil || info.Mode() != 0600 {
 			t.Fatalf("%s mode = %v (err %v), want regular 0600", p, info.Mode(), err)
 		}
+	}
+}
+
+func TestUnsupportedRotationStillAppends(t *testing.T) {
+	if auditlog.RotationSupported {
+		t.Skip("requires unsupported rotation")
+	}
+	path := filepath.Join(t.TempDir(), "audit")
+	if err := auditlog.Append(path, []byte("first"), 1); err != nil {
+		t.Fatal(err)
+	}
+	var rotationErr *auditlog.RotateError
+	if err := auditlog.Append(path, []byte("second"), 1); !errors.As(err, &rotationErr) {
+		t.Fatalf("expected rotation warning, got %v", err)
+	}
+	if got := strings.Join(readLines(t, path), ","); got != "first,second" {
+		t.Fatalf("entries = %q", got)
 	}
 }

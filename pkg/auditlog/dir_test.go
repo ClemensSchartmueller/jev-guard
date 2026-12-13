@@ -3,6 +3,7 @@
 package auditlog
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,9 +48,11 @@ func TestRotationKeepsOpenedParent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := dir.rotate(path, 1, info); err != nil {
+	fresh, err := dir.rotate(path, 1, info, dir.openFresh)
+	if err != nil {
 		t.Fatal(err)
 	}
+	fresh.Close()
 	for p, want := range map[string]string{path: "other", RotatedPath(path): "other", filepath.Join(moved, "audit.1"): "original"} {
 		if got, err := os.ReadFile(p); err != nil || string(got) != want {
 			t.Fatalf("%s = %q, %v", p, got, err)
@@ -89,6 +92,56 @@ func TestRotationSkipsChangedSource(t *testing.T) {
 		}
 		if f, err := rotate(path, 1, info); f != nil || err != errRotationSkipped {
 			t.Fatalf("missing=%t: got %v, %v; want skipped rotation", missing, f, err)
+		}
+	}
+}
+
+func TestFreshOpenFailurePreservesLiveLog(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("no rotation")
+	}
+	for _, concurrent := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "audit")
+		if err := os.WriteFile(path, []byte("original\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, info, err := openAppend(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		dir, err := pinRotationDir(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.close()
+		failed := errors.New("creation quota exhausted")
+		_, err = dir.rotate(path, 1, info, func(path string) (*os.File, error) {
+			if concurrent {
+				if err := os.WriteFile(path, []byte("other\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil, failed
+		})
+		if !errors.Is(err, failed) {
+			t.Fatalf("rotation error: %v", err)
+		}
+		if _, err := f.WriteString("current\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Append(path, []byte("later"), -1); err != nil {
+			t.Fatal(err)
+		}
+		want := "original\ncurrent\nlater\n"
+		if concurrent {
+			want = "other\nlater\n"
+			if got, err := os.ReadFile(RotatedPath(path)); err != nil || string(got) != "original\ncurrent\n" {
+				t.Fatalf("rotated log %q, %v", got, err)
+			}
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("live log %q, %v, want %q", got, err, want)
 		}
 	}
 }
