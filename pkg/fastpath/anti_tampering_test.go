@@ -129,6 +129,8 @@ func TestPatternTargetsJevguard(t *testing.T) {
 		{"*jev[g]uard*", true},
 		{"*jev?uard*", true},
 		{".jev*", true},
+		{".jev*.log.1", true},
+		{".jev*.log.lock", true},
 		{"**/.jev*guard*", true},
 		{"*uard.log", true},
 		{".{jev,x}guard.json", true},

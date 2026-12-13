@@ -483,3 +483,154 @@ func TestSelfInvocationHookConfigPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredAuditFilesAreProtected(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "history.jsonl")
+	check := func(target string) {
+		t.Helper()
+		call := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: target, Cwd: ws}
+		if got := traceGateEvaluation(call, cfg, true).Final; !fastpath.IsTamperingDenial(got) {
+			t.Fatalf("expected protected audit file %q, got %+v", target, got)
+		}
+	}
+	for _, suffix := range []string{"", ".1", ".lock"} {
+		path := cfg.AuditLogPath + suffix
+		check(path)
+		check(filepath.Base(path))
+		command := &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat " + filepath.Base(path), Cwd: ws}
+		if !fastpath.IsTamperingDenial(traceGateEvaluation(command, cfg, true).Final) {
+			t.Fatalf("expected protected command target %q", path)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(ws, "alias"+suffix)
+		if err := os.Symlink(path, alias); err == nil {
+			check(alias)
+		}
+	}
+	parentAlias := filepath.Join(t.TempDir(), "logs")
+	if err := os.Symlink(ws, parentAlias); err == nil {
+		cfg.AuditLogPath = filepath.Join(parentAlias, "history.jsonl")
+		check(filepath.Join(ws, "history.jsonl.1"))
+	}
+	other := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: filepath.Join(t.TempDir(), "history.jsonl"), Cwd: ws}
+	if fastpath.IsTamperingDenial(traceGateEvaluation(other, cfg, true).Final) {
+		t.Fatal("unrelated log name denied")
+	}
+}
+
+func TestConfiguredAuditFilePatterns(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	logs := filepath.Join(ws, "logs")
+	if err := os.Mkdir(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(logs, "history.jsonl")
+	for _, tc := range []struct {
+		base, pattern string
+		deny          bool
+	}{
+		{logs, "history.jsonl", true}, {ws, "history.jsonl.1", true}, {ws, "logs/hist?ry.jsonl.lock", true},
+		{ws, "**/histor*.jsonl", true}, {ws, "*.jsonl", false}, {logs, "*", false}, {ws, "other/history.jsonl", false}, {t.TempDir(), "history.jsonl", false},
+	} {
+		call := &harness.NormalizedToolCall{ToolName: "Grep", Cwd: ws, TargetPath: tc.base, RawArgs: map[string]interface{}{"path": tc.base, "glob": tc.pattern, "pattern": "text"}}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != tc.deny {
+			t.Errorf("%s in %s: deny=%t", tc.pattern, tc.base, got)
+		}
+	}
+	for pattern, want := range map[string]bool{"hist?ry.jsonl.1": true, "hist*.jsonl.lock": true, "*.jsonl": false, "*.jsonl.1": false, "other*.jsonl": false} {
+		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat " + pattern, Cwd: logs}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != want {
+			t.Errorf("shell %s: deny=%t", pattern, got)
+		}
+	}
+}
+
+func TestConfiguredAuditPatternTraversalAndRanges(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	logs := filepath.Join(ws, "logs")
+	child := filepath.Join(logs, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(logs, "history.jsonl")
+	check := func(cmd string) *harness.EvaluationResult {
+		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: cmd, Cwd: ws}
+		return traceGateEvaluation(call, cfg, true).Final
+	}
+	for _, seq := range []string{"{0..1}", "{1..0}", "{5..1..2}", "{-1..3..2}"} {
+		if got := check("cat logs/history.jsonl." + seq); !fastpath.IsTamperingDenial(got) {
+			t.Errorf("%s: %v", seq, got)
+		}
+	}
+	if got := check("cat logs/history.jsonl.{0..10..2}"); fastpath.IsTamperingDenial(got) {
+		t.Errorf("unmatched step: %v", got)
+	}
+	if got := check("cat logs/history.jsonl.{0..10000}"); got == nil || got.Decision == harness.DecisionAllow {
+		t.Errorf("expected limit: %v", got)
+	}
+	t.Run("symlink parent", func(t *testing.T) {
+		if err := os.Symlink(child, filepath.Join(ws, "link")); err != nil {
+			t.Skip(err)
+		}
+		if got := check("cat l?nk/../history.jsonl"); !fastpath.IsTamperingDenial(got) {
+			t.Errorf("expected protected file: %v", got)
+		}
+		if got := check("cat l?gs/../history.jsonl"); fastpath.IsTamperingDenial(got) {
+			t.Errorf("unrelated directory: %v", got)
+		}
+	})
+}
+
+func TestAuditTargetUsesCallDirectory(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	process, other := t.TempDir(), t.TempDir()
+	chdirForTest(t, process)
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(process, "history.jsonl")
+	for _, dir := range []string{process, other} {
+		call := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: "history.jsonl", Cwd: dir}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != (dir == process) {
+			t.Fatalf("dir %s: denied=%t", dir, got)
+		}
+	}
+}
+
+func TestConfiguredAuditUnicodePatterns(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "履歴.jsonl")
+	cfg.AuditLogMaxBytes = 1024
+	for pattern, want := range map[string]bool{"履歴.*": true, "履歴.*.1": true, "履歴.*.lock": true, "*.jsonl": false, "other/履歴.*": false} {
+		call := &harness.NormalizedToolCall{ToolName: "Grep", Cwd: ws, TargetPath: ws, RawArgs: map[string]any{"path": ws, "glob": pattern, "pattern": "text"}}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != want {
+			t.Errorf("%s: deny=%t", pattern, got)
+		}
+	}
+}
+
+func TestMCPAuditFilePattern(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "history.jsonl")
+	for _, key := range []string{"filePattern", "file_patterns", "filenamePattern", "pathPattern"} {
+		input := `{"tool_name":"mcp__fs__search","cwd":` + jsonString(ws) + `,"tool_input":{"` + key + `":"hist?ry.jsonl.1"}}`
+		call, err := harness.ParsePayload([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final) {
+			t.Errorf("%s: expected denial", key)
+		}
+	}
+}

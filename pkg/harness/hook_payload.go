@@ -325,6 +325,7 @@ func (p *hookPayload) normalize(expected HarnessType) (*NormalizedToolCall, erro
 			return nil, fmt.Errorf("invalid antigravity payload structure: %w", err)
 		}
 		call := normalizeAntigravityPayload(&payload)
+		call.HookEvent = p.stringField("hookEventName")
 		call.MCP.setServerProvenance(p.mcpServer())
 		return call, nil
 	}
