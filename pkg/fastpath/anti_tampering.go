@@ -891,7 +891,7 @@ func mentionsJevguard(text string) bool {
 }
 
 // protectedFileNames are the file and directory names a file-name pattern must not single out.
-var protectedFileNames = []string{".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log"}
+var protectedFileNames = []string{".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log", ".jevguard.log.1", ".jevguard.log.lock"}
 
 // maxPatternExpansions bounds brace expansion of one file-name pattern.
 const maxPatternExpansions = 64

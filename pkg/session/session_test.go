@@ -250,7 +250,7 @@ func TestIsJevguardPath(t *testing.T) {
 	}
 
 	// Configuration and log files
-	for _, cfgFile := range []string{".jevguard.json", "jevguard.json", ".jevguard.log", "sub/.jevguard.json"} {
+	for _, cfgFile := range []string{".jevguard.json", "jevguard.json", ".jevguard.log", ".jevguard.log.1", ".jevguard.log.lock", "sub/.jevguard.json"} {
 		if !IsJevguardPath(cfgFile) {
 			t.Errorf("expected config file %s to be recognized as jevguard path", cfgFile)
 		}

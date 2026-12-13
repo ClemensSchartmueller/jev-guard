@@ -77,3 +77,38 @@ func TestAppendReportsEntryLostWhenEveryWriteIsRotatedAway(t *testing.T) {
 		t.Fatalf("Append error = %v, want an error saying the entry was not written", err)
 	}
 }
+
+func TestRetryPreservesRotationWarning(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("rotation unsupported")
+	}
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	const limit = 12
+	if err := os.WriteFile(path, []byte("line1\nline2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Refuse the first rotation, then allow a second writer to rotate twice.
+	if err := os.Mkdir(LockPath(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { beforeWrite = nil })
+	beforeWrite = func() {
+		beforeWrite = nil
+		if err := os.Remove(LockPath(path)); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{"line3", "line4", "line5"} {
+			if err := Append(path, []byte(entry), limit); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	err := Append(path, []byte("retry"), limit)
+	var warning *RotateError
+	if !errors.As(err, &warning) || !strings.Contains(err.Error(), "open rotation lock") {
+		t.Fatalf("expected original lock warning, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "line5\nretry\n" {
+		t.Fatalf("live log = %q, %v", got, err)
+	}
+}

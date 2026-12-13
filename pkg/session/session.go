@@ -825,7 +825,8 @@ func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLooku
 	// Check if the path lexically contains .jevguard directory or configuration segment
 	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(candidate)))
 	for _, segment := range strings.Split(normalized, "/") {
-		if segment == ".jevguard" || segment == ".jevguard.json" || segment == "jevguard.json" || segment == ".jevguard.log" {
+		switch segment {
+		case ".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log", ".jevguard.log.1", ".jevguard.log.lock":
 			return true, nil
 		}
 	}

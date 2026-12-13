@@ -197,6 +197,8 @@ func DefaultSensitiveFiles() []string {
 		".jevguard.json",
 		"jevguard.json",
 		".jevguard.log",
+		".jevguard.log.1",
+		".jevguard.log.lock",
 	}
 }
 

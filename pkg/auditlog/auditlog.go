@@ -74,10 +74,21 @@ func Append(path string, entry []byte, maxBytes int64) error {
 // The append itself remains best effort, and filesystem calls cannot be canceled.
 func AppendContext(ctx context.Context, path string, entry []byte, maxBytes int64) error {
 	line := append(entry, '\n')
+	var warning error
 	for attempt := 1; ; attempt++ {
-		removed, err := appendOnce(ctx, path, line, maxBytes)
+		removed, rotationErr, err := appendOnce(ctx, path, line, maxBytes)
+		if rotationErr != nil {
+			warning = errors.Join(warning, rotationErr)
+		}
 		if !removed {
-			return err
+			// A RotateError promises delivery, so never attach it to a failed write.
+			if err != nil {
+				return err
+			}
+			if warning != nil {
+				return &RotateError{Path: path, Err: warning}
+			}
+			return nil
 		}
 		if attempt == appendRetries {
 			return fmt.Errorf("audit log %s: entry not written: the log was rotated away under each of %d writes", path, appendRetries)
@@ -92,12 +103,11 @@ const appendRetries = 5
 // appendOnce opens the log, rotates it if due, and writes line. It reports
 // removed when the write went to a file that rotation has since removed, in
 // which case the entry was lost and must be written again.
-func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (removed bool, err error) {
+func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (removed bool, rotateErr, err error) {
 	f, info, err := openAppend(path)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	var rotateErr error
 	if maxBytes > 0 && info.Size() >= maxBytes {
 		// f stays open until the fresh log is open, so the entry always has a
 		// file to go to. If rotation renamed it, a write to f lands in .1.
@@ -108,7 +118,7 @@ func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (
 		case errors.Is(err, errLockBusy):
 			// Another process is rotating; it re-checks the size itself.
 		case err != nil:
-			rotateErr = &RotateError{Path: path, Err: err}
+			rotateErr = err
 		default:
 			f.Close()
 			f = fresh
@@ -124,10 +134,7 @@ func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil || removed {
-		return removed, err
-	}
-	return false, rotateErr
+	return removed, rotateErr, err
 }
 
 // beforeWrite, when set by a test, runs between opening the log and writing.
