@@ -125,7 +125,7 @@ const maxTamperingPathLookups = 8192
 // call over them is reported in limit, never as clean. A denial found before the budget ran
 // out still counts.
 func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
-	c := &commandCheck{reader: e.reader(), paths: e.Paths, dirs: callWorkingDirs(call), resolved: map[string]bool{}}
+	c := &commandCheck{reader: e.reader(), paths: e.Paths, protectedFiles: e.ProtectedFiles, dirs: callWorkingDirs(call), resolved: map[string]bool{}}
 	c.reader.Deadline = newAntiTamperingDeadline()
 	if home, err := os.UserHomeDir(); err == nil {
 		c.home = home
@@ -198,12 +198,13 @@ func (e *Evaluation) commandWordsMentionJevguard(call *harness.NormalizedToolCal
 
 // commandCheck holds one call's state while its command words are checked.
 type commandCheck struct {
-	reader   *shell.Reader
-	paths    *boundary.PathLookups
-	dirs     []string // working directories relative paths are resolved against
-	home     string
-	resolved map[string]bool
-	limit    string
+	reader         *shell.Reader
+	paths          *boundary.PathLookups
+	protectedFiles []string
+	dirs           []string // working directories relative paths are resolved against
+	home           string
+	resolved       map[string]bool
+	limit          string
 
 	securityDirs     [][]string // the security directory's components, as configured and resolved
 	securityDirsRead bool
@@ -370,7 +371,7 @@ func (c *commandCheck) isSecurityPath(path string) bool {
 		c.exceed("the security directory could not be resolved: " + c.securityHomeErr.Error())
 		return false
 	}
-	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.paths)
+	in, err := session.IsJevguardPathInWithLookups(c.securityHome, path, c.paths, c.protectedFiles...)
 	if errors.Is(err, boundary.ErrOSNameTooLong) {
 		// The OS rejected a name in the path as too long, within the path length limit, so
 		// the command cannot open this path either (common for long non-path words on
@@ -726,7 +727,7 @@ func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
 			spellings = append(spellings, boundary.JoinPath(dir, variant))
 		}
 	}
-	return session.IsJevguardSpellingsWithLookups(spellings, e.Paths)
+	return session.IsJevguardSpellingsWithLookups(spellings, e.Paths, e.ProtectedFiles...)
 }
 
 // fileNamePatternArgKeys are arguments that select files by glob rather than by path,
@@ -871,13 +872,13 @@ func (e *Evaluation) mcpArgumentsTargetJevguard(call *harness.NormalizedToolCall
 		}
 		// Check both how the OS reads the path and how a server that cleans or
 		// home-expands the argument may read it.
-		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths) {
+		if home := expandHome(target); home != target && session.IsJevguardPathWithLookups(home, e.Paths, e.ProtectedFiles...) {
 			return true
 		}
 		for _, dir := range dirs {
 			joined, ok := joinCwd(target, dir)
-			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths) ||
-				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths)) {
+			if ok && (session.IsJevguardPathWithLookups(joined, e.Paths, e.ProtectedFiles...) ||
+				session.IsJevguardPathWithLookups(filepath.Clean(joined), e.Paths, e.ProtectedFiles...)) {
 				return true
 			}
 		}

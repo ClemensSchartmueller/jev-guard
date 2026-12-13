@@ -26,6 +26,9 @@ import (
 // DefaultMaxBytes is the audit log size limit when the user config sets none.
 const DefaultMaxBytes int64 = 25 << 20
 
+// LivePath returns the effective log name, including Win32 filename normalization.
+func LivePath(path string) string { return rotationStem(path) }
+
 // RotatedPath is where the log at path is moved when it is rotated.
 func RotatedPath(path string) string { return rotationStem(path) + ".1" }
 

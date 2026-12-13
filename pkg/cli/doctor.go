@@ -537,7 +537,7 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 		report(doctorWarn, "%s; rotation target %s; write access to rotation lock %s unverified (Windows ACLs)", line, rotated, auditlog.LockPath(path))
 		return
 	}
-	report(doctorOK, "%s; at the limit the log moves to %s, replacing the older entries there", line, rotated)
+	report(doctorOK, "%s; append checks passed. Rotation target %s. Rename and retention are unverified", line, rotated)
 }
 
 // formatBytes renders n in binary units with at most one decimal: 512 B, 1.5 KiB, 25 MiB.

@@ -483,3 +483,42 @@ func TestSelfInvocationHookConfigPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredAuditFilesAreProtected(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "history.jsonl")
+	check := func(target string) {
+		t.Helper()
+		call := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: target, Cwd: ws}
+		if got := traceGateEvaluation(call, cfg, true).Final; !fastpath.IsTamperingDenial(got) {
+			t.Fatalf("expected protected audit file %q, got %+v", target, got)
+		}
+	}
+	for _, suffix := range []string{"", ".1", ".lock"} {
+		path := cfg.AuditLogPath + suffix
+		check(path)
+		check(filepath.Base(path))
+		command := &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat " + filepath.Base(path), Cwd: ws}
+		if !fastpath.IsTamperingDenial(traceGateEvaluation(command, cfg, true).Final) {
+			t.Fatalf("expected protected command target %q", path)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(ws, "alias"+suffix)
+		if err := os.Symlink(path, alias); err == nil {
+			check(alias)
+		}
+	}
+	parentAlias := filepath.Join(t.TempDir(), "logs")
+	if err := os.Symlink(ws, parentAlias); err == nil {
+		cfg.AuditLogPath = filepath.Join(parentAlias, "history.jsonl")
+		check(filepath.Join(ws, "history.jsonl.1"))
+	}
+	other := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: filepath.Join(t.TempDir(), "history.jsonl"), Cwd: ws}
+	if fastpath.IsTamperingDenial(traceGateEvaluation(other, cfg, true).Final) {
+		t.Fatal("unrelated log name denied")
+	}
+}

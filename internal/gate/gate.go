@@ -256,7 +256,7 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 		lookups.Scope = boundary.NewScope()
 	}
 	e := &fastpath.Evaluation{Paths: lookups}
-	tampering := e.CheckAntiTampering(call)
+	tampering := checkGateTampering(e, call, cfg)
 	var result *harness.EvaluationResult
 	var model string
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
@@ -340,12 +340,32 @@ func applySessionContext(call *harness.NormalizedToolCall, cfg *config.Config, s
 	return nil
 }
 
+// Resolve the configured audit files once per call, within the same lookup
+// budget as the tool targets. Keep the names reserved between rotations.
+func checkGateTampering(e *fastpath.Evaluation, call *harness.NormalizedToolCall, cfg *config.Config) *harness.EvaluationResult {
+	if cfg != nil && cfg.AuditLogPath != "" {
+		path := cfg.AuditLogPath
+		for _, file := range []string{auditlog.LivePath(path), auditlog.RotatedPath(path), auditlog.LockPath(path)} {
+			e.ProtectedFiles = append(e.ProtectedFiles, file)
+			canonical, err := e.Paths.CanonicalizePath(file)
+			if errors.Is(err, boundary.ErrResolutionLimit) {
+				return &harness.EvaluationResult{Decision: harness.DecisionDeny, Source: "fastpath_tampering", Reason: "Cannot verify the configured audit log path", Confidence: 1}
+			}
+			if err == nil && canonical != "" && canonical != file {
+				e.ProtectedFiles = append(e.ProtectedFiles, canonical)
+			}
+		}
+	}
+	return e.CheckAntiTampering(call)
+}
+
 // gateHold returns a verdict that stops the call before the gate runs. Anti-tampering
 // comes first: its DENY is stronger than any session hold and must not be downgraded
 // to a hold the user could approve. Its ASK for limits, read-only self-invocation, or hook-config changes is not a
 // hold: traceGateEvaluation applies it as a floor.
 func gateHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer) *harness.EvaluationResult {
-	return sessionHold(call, cfg, stderr, fastpath.CheckAntiTampering(call))
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
+	return sessionHold(call, cfg, stderr, checkGateTampering(e, call, cfg))
 }
 
 func sessionHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer, tampering *harness.EvaluationResult) *harness.EvaluationResult {
@@ -474,7 +494,7 @@ func traceGateEvaluation(call *harness.NormalizedToolCall, cfg *config.Config, o
 
 func traceGateEvaluationWithContext(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool) *gateTrace {
 	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
-	return traceAfterTampering(ctx, call, cfg, offline, e.CheckAntiTampering(call), e)
+	return traceAfterTampering(ctx, call, cfg, offline, checkGateTampering(e, call, cfg), e)
 }
 
 func traceAfterTampering(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, tampering *harness.EvaluationResult, e *fastpath.Evaluation) *gateTrace {

@@ -676,6 +676,9 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	prefix := "[OK]   "
+	if runtime.GOOS != "windows" && auditRotationSupported && !strings.Contains(out, "Rename and retention are unverified") {
+		t.Fatalf("missing rotation qualification: %s", out)
+	}
 	if runtime.GOOS == "windows" {
 		prefix = "[WARN] "
 	}
