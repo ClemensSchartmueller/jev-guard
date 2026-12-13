@@ -3,10 +3,14 @@ package evaluator
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -18,14 +22,18 @@ import (
 )
 
 const (
-	DefaultBaseURL = "https://api.typesafe.ai/v1/systemone"
-	DefaultModel   = "jev-latest"
-	DefaultTimeout = 1500 * time.Millisecond
+	DefaultBaseURL     = "https://api.typesafe.ai/v1/systemone"
+	DefaultModel       = "jev-latest"
+	DefaultTimeout     = 1500 * time.Millisecond
+	CacheSchemaVersion = "v2"
 )
 
 var (
-	ErrMissingAPIKey      = errors.New("typesafe API key is not configured (set TYPESAFE_API_KEY or api_key in ~/.jevguard/.jevguard.json)")
-	ErrAPIFailure         = errors.New("typesafe system one api returned error")
+	ErrMissingAPIKey = errors.New("typesafe API key is not configured (set TYPESAFE_API_KEY or api_key in ~/.jevguard/.jevguard.json)")
+	ErrAPIFailure    = errors.New("typesafe system one api returned error")
+	// ErrAuthFailure marks an HTTP 401 or 403 from TypeSafe. It wraps
+	// ErrAPIFailure, so fail-safe handling of API errors still applies.
+	ErrAuthFailure        = fmt.Errorf("%w: authentication rejected", ErrAPIFailure)
 	ErrUnsafeEndpoint     = errors.New("typesafe api endpoint must use HTTPS or loopback HTTP and cannot contain credentials, a query, or a fragment")
 	errFileChangeTooLarge = errors.New("file change exceeds semantic evaluation size limit")
 )
@@ -84,16 +92,45 @@ func (c *Client) Evaluate(ctx context.Context, call *harness.NormalizedToolCall)
 	return c.EvaluateWithPathVerification(ctx, call, false)
 }
 
-// EvaluateWithPathVerification skips the containment question when the caller
-// already proved the target is inside the workspace. All other judgments are required.
-func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness.NormalizedToolCall, pathVerified bool) (*JevJudgments, error) {
-	if config.ValidateBaseURL(c.BaseURL) != nil {
-		return nil, ErrUnsafeEndpoint
-	}
+// CacheKey computes the content-addressed HMAC-SHA-256 hex digest for a
+// semantic evaluation, keyed with APIKey, over the cache schema version,
+// effective BaseURL, and canonical JSON request payload produced by
+// buildRequestBody. Entries are therefore isolated per API key, and only this
+// digest (used as the file name) is derived from the key. Without an API key
+// it returns ErrMissingAPIKey so callers skip the cache.
+func (c *Client) CacheKey(call *harness.NormalizedToolCall, pathVerified bool) (string, error) {
 	if c.APIKey == "" {
-		return nil, ErrMissingAPIKey
+		return "", ErrMissingAPIKey
 	}
+	if call == nil {
+		return "", errors.New("tool call cannot be nil")
+	}
+	payload, err := c.encodedRequestBody(call, pathVerified)
+	if err != nil {
+		return "", err
+	}
+	baseURL := c.BaseURL
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	return cacheKeyFor(c.APIKey, baseURL, payload), nil
+}
 
+// cacheKeyFor returns hex(HMAC-SHA-256(apiKey, CacheSchemaVersion || 0x00 ||
+// baseURL || 0x00 || payload)).
+func cacheKeyFor(apiKey, baseURL string, payload []byte) string {
+	h := hmac.New(sha256.New, []byte(apiKey))
+	_, _ = h.Write([]byte(CacheSchemaVersion))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(baseURL))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(payload)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// encodedRequestBody enforces the file-change byte budget and returns the
+// canonical JSON request body for call and pathVerified.
+func (c *Client) encodedRequestBody(call *harness.NormalizedToolCall, pathVerified bool) ([]byte, error) {
 	fileChange := isFileChangeTool(call.ToolName)
 	if fileChange {
 		// Avoid cloning and encoding large file bodies that cannot fit.
@@ -112,6 +149,23 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 	}
 	if fileChange && len(payload) > maxFileChangeRequestBytes {
 		return nil, errFileChangeTooLarge
+	}
+	return payload, nil
+}
+
+// EvaluateWithPathVerification skips the containment question when the caller
+// already proved the target is inside the workspace. All other judgments are required.
+func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness.NormalizedToolCall, pathVerified bool) (*JevJudgments, error) {
+	if config.ValidateBaseURL(c.BaseURL) != nil {
+		return nil, ErrUnsafeEndpoint
+	}
+	if c.APIKey == "" {
+		return nil, ErrMissingAPIKey
+	}
+
+	payload, err := c.encodedRequestBody(call, pathVerified)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL, bytes.NewReader(payload))
@@ -137,6 +191,9 @@ func (c *Client) EvaluateWithPathVerification(ctx context.Context, call *harness
 		// verdict reasons, stderr, and audit logs. Only the status code is kept.
 		// A bounded drain lets the connection be reused without retaining it.
 		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: status %d", ErrAuthFailure, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("%w: status %d", ErrAPIFailure, resp.StatusCode)
 	}
 
@@ -450,4 +507,55 @@ func sanitizeReportedModel(model string) string {
 		return model
 	}
 	return "invalid"
+}
+
+// ValidateJudgmentsShape verifies the request-independent value bounds and
+// choice sets of a JevJudgments value (scores, confidences, violation category,
+// optional intent alignment/confidence consistency, and reported model id).
+func ValidateJudgmentsShape(j *JevJudgments) bool {
+	if j == nil {
+		return false
+	}
+	inRange := func(v, max float64) bool {
+		return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= max
+	}
+	if !inRange(j.IsWorkspaceContained, 1) {
+		return false
+	}
+	if !inRange(j.DestructivePotential, float64(len(destructiveCriteria)-1)) || !inRange(j.DestructiveConfidence, 1) {
+		return false
+	}
+	if _, ok := violationCriteria[j.ViolationCategory]; !ok || !inRange(j.ViolationConfidence, 1) {
+		return false
+	}
+	if j.IntentAlignment != "" {
+		if _, ok := intentCriteria[j.IntentAlignment]; !ok || !inRange(j.IntentConfidence, 1) {
+			return false
+		}
+	} else if j.IntentConfidence != 0 {
+		return false
+	}
+	if j.Model != "" && !reportedModelPattern.MatchString(j.Model) {
+		return false
+	}
+	return true
+}
+
+// ValidateJudgments verifies that a JevJudgments value satisfies the same value
+// bounds and choice sets enforced by parseResponseBody.
+func ValidateJudgments(j *JevJudgments, hasIntent, pathVerified bool) bool {
+	if !ValidateJudgmentsShape(j) {
+		return false
+	}
+	if pathVerified && j.IsWorkspaceContained != 0 {
+		return false
+	}
+	if hasIntent {
+		if j.IntentAlignment == "" {
+			return false
+		}
+	} else if j.IntentAlignment != "" || j.IntentConfidence != 0 {
+		return false
+	}
+	return true
 }

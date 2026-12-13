@@ -138,6 +138,16 @@ func GetSessionsDir() string {
 	return filepath.Join(dir, "sessions")
 }
 
+// GetJudgmentCacheDir returns the directory where cached semantic judgments reside,
+// or "" when the account home is unavailable.
+func GetJudgmentCacheDir() string {
+	dir := GetJevguardDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "cache", "judgments")
+}
+
 var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
 
 // hashedSessionPrefix starts the directory name of every session ID that is not stored
@@ -634,8 +644,23 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 }
 
 // ClearAllSessions deletes all cached session files and markers across
-// per-session directories as well as legacy flat files from prior versions.
+// per-session directories, legacy flat files from prior versions, and cached
+// judgments. Session files and cached judgments are cleared independently,
+// and each failure is reported under its own heading, so a failure of one
+// never hides or masks the result of the other.
 func ClearAllSessions() error {
+	var errs []error
+	if err := clearSessionFiles(); err != nil {
+		errs = append(errs, fmt.Errorf("failed to clear session files: %w", err))
+	}
+	// Judgments live separately and can outlast the sessions directory.
+	if _, err := ClearJudgmentCache(); err != nil {
+		errs = append(errs, fmt.Errorf("failed to clear judgment cache: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+func clearSessionFiles() error {
 	sessionsDir := GetSessionsDir()
 	if sessionsDir == "" {
 		return errSessionStateUnavailable

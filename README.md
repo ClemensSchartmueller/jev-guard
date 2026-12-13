@@ -146,6 +146,7 @@ The full rules, including the list of protected files, tool-output taint, the in
 | Test a decision without a network call | `jev-guard eval --cmd "cat .env" --offline` |
 | Check my installation | `jev-guard doctor` |
 | See the effective configuration | `jev-guard config show` |
+| Inspect or clear the judgment cache | `jev-guard cache stats` / `jev-guard cache clear --judgments` |
 | Try jev-guard without blocking anything | Set `"mode": "audit"` in `~/.jevguard/.jevguard.json` |
 | Add hooks to another project | `jev-guard init` (inside that project) |
 
@@ -173,6 +174,7 @@ The most common changes:
 - **`trusted_commands`**: command prefixes eligible for the fast path. Built-in prefixes accept only supported inspection options.
 - **`audit_log_path`**: write every decision to a JSONL log. Windows leaves the log unbounded unless you set a positive `audit_log_max_bytes`. Check inherited folder permissions before enabling rotation. Other supported platforms rotate at 25 MiB by default. Set `audit_log_max_bytes` to `-1` to keep every entry, or to `0` to turn the audit log off.
 - **`taint_mode`**: `"off"`, `"audit"` (default) or `"enforce"`, for sessions that read web or MCP output.
+- **`judgment_cache_*`**: user-config-only controls for the cross-session semantic judgment disk cache (`judgment_cache_enabled`, `judgment_cache_ttl_seconds`, `judgment_cache_max_entries`, `judgment_cache_max_bytes`; enabled by default with a 300 s TTL, 512 entries, and 4 MiB cap).
 
 Every setting, the project-config trust model, and the audit log format are described in [docs/configuration.md](docs/configuration.md).
 

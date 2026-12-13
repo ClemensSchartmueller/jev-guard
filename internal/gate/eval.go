@@ -60,6 +60,7 @@ type evalReport struct {
 	FastpathDecision string `json:"fastpath_decision,omitempty"`
 	FastpathReason   string `json:"fastpath_reason,omitempty"`
 	TypeSafeRan      bool   `json:"typesafe_ran"`
+	JudgmentCacheHit bool   `json:"judgment_cache_hit,omitempty"`
 	Judgments        any    `json:"typesafe_judgments,omitempty"`
 	TypeSafeModel    string `json:"typesafe_model,omitempty"`
 	TypeSafeError    string `json:"typesafe_error,omitempty"`
@@ -290,6 +291,9 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer, runOpts
 	} else {
 		trace = traceAfterTampering(context.Background(), call, cfg, o.offline, tampering, e)
 	}
+	if trace.CacheWarning != "" {
+		fmt.Fprintf(stderr, "jev-guard eval: warning: %s\n", trace.CacheWarning)
+	}
 	rep := buildEvalReport(call, cfg, trace, o.offline)
 	rep.Intent, rep.IntentApplied, rep.IntentNote = o.intent, intent.Applied, intent.Note
 
@@ -350,6 +354,7 @@ func buildEvalReport(call *harness.NormalizedToolCall, cfg *config.Config, t *ga
 		TamperingDenied:             fastpath.IsTamperingDenial(t.Tampering),
 		FastpathRan:                 t.FastpathRan,
 		TypeSafeRan:                 t.SemanticRan,
+		JudgmentCacheHit:            t.CacheHit,
 		WouldSendToJudge:            t.WouldSendToJudge,
 		BoundaryStatus:              boundaryStatus(call, t),
 		AntigravityTranscriptIntent: cfg.IsAntigravityTranscriptIntentEnabled(),
@@ -523,6 +528,9 @@ func printExplain(w io.Writer, call *harness.NormalizedToolCall, cfg *config.Con
 		model := rep.TypeSafeModel
 		if model == "" {
 			model = "not reported"
+		}
+		if t.CacheHit {
+			fmt.Fprintf(w, "    source:    judgment cache hit\n")
 		}
 		fmt.Fprintf(w, "    model:     %s\n", model)
 		b, _ := json.MarshalIndent(t.Judgments, "    ", "  ")
