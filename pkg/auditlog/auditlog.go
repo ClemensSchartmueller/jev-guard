@@ -58,7 +58,8 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 // although config never passes it, since 0 turns audit logging off at load.
 // If rotation fails, the entry is still written to the log that was open, and
 // Append returns a *RotateError. A failed fresh open can occur after the
-// previous generation was replaced. Any other error means the entry was not written.
+// previous generation was replaced. ErrDeliveryUnknown means a write completed
+// but could not be verified. Retrying it may duplicate the entry.
 //
 // Between opening the log and writing, other processes may rotate it twice,
 // so the file this process holds is renamed to .1 and then replaced, and the
@@ -127,14 +128,27 @@ func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (
 	if beforeWrite != nil {
 		beforeWrite()
 	}
-	_, err = f.Write(line)
-	if err == nil {
-		removed, err = isRemoved(f)
+	if _, err = f.Write(line); err != nil {
+		f.Close()
+		return false, rotateErr, err
 	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
+	removed, err = finishAppend(f)
 	return removed, rotateErr, err
+}
+
+// ErrDeliveryUnknown means the write succeeded but the final check or close failed.
+var ErrDeliveryUnknown = errors.New("audit entry delivery unconfirmed; retrying may duplicate the entry")
+
+func finishAppend(f *os.File) (bool, error) {
+	removed, checkErr := isRemoved(f)
+	closeErr := f.Close()
+	if removed {
+		return true, nil
+	}
+	if err := errors.Join(checkErr, closeErr); err != nil {
+		return false, fmt.Errorf("%w: %s: %w", ErrDeliveryUnknown, f.Name(), err)
+	}
+	return false, nil
 }
 
 // beforeWrite, when set by a test, runs between opening the log and writing.

@@ -930,3 +930,33 @@ func TestDoctorRequiresUserConfigObject(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorRotationNeedsWritableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || !auditRotationSupported {
+		t.Skip("Unix rotation")
+	}
+	dir := t.TempDir()
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(dir, "audit.jsonl")
+	for _, suffix := range []string{"", ".1", ".lock"} {
+		if err := os.WriteFile(cfg.AuditLogPath+suffix, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if os.Geteuid() == 0 {
+		t.Skip("root can write mode 0500")
+	}
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "rotation unavailable") || strings.Contains(out, "at the limit the log moves") {
+		t.Fatalf("expected rotation failure, exit %d: %s", code, out)
+	}
+	cfg.AuditLogMaxBytes = -1
+	out, code = doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 1 || !strings.Contains(out, "no limit") || strings.Contains(out, "rotation unavailable") {
+		t.Fatalf("unexpected unlimited report, exit %d: %s", code, out)
+	}
+}

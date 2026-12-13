@@ -173,6 +173,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 
 	// 6. Audit log target and directory.
+	auditTargetUsable := true
 	if cfg.AuditLogPath == "" && cfg.AuditLogOffReason == config.AuditLogOffByMaxBytes {
 		// The user turned the log off; that is a choice, not a fault.
 		report(doctorOK, "Audit log: off (%s)", cfg.AuditLogOffReason)
@@ -181,6 +182,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	} else if cfg.AuditLogPath == "" {
 		report(doctorOK, "Audit log: not configured")
 	} else if state, err := auditlog.Inspect(cfg.AuditLogPath); err != nil {
+		auditTargetUsable = false
 		report(doctorFail, "Audit log: %s not writable: %v", cfg.AuditLogPath, err)
 	} else {
 		reportLooseMode(report, "Audit log", cfg.AuditLogPath, state, "the next audit write")
@@ -193,6 +195,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 		case errors.Is(err, auditlog.ErrCreateUnverified):
 			report(doctorWarn, "Audit log: creation permission unverified in %s for %s", ancestor, cfg.AuditLogPath)
 		case err != nil:
+			auditTargetUsable = false
 			report(doctorFail, "Audit log: directory for %s not writable: %v", cfg.AuditLogPath, err)
 		case ancestor != dir:
 			report(doctorOK, "Audit log: directory for %s will be created on first write", cfg.AuditLogPath)
@@ -202,7 +205,7 @@ func (r *Runner) runDoctor(cfg *config.Config, cwd, home string, offline bool) i
 	}
 	if cfg.AuditLogPath != "" && cfg.AuditLogMaxBytes != 0 {
 		// 0 means no audit log at all, not a log without a limit.
-		reportAuditLogRotation(cfg, report)
+		reportAuditLogRotation(cfg, auditTargetUsable, report)
 	}
 
 	// 7. Hooks.
@@ -484,7 +487,7 @@ func reportLooseMode(report func(level, format string, a ...interface{}), label,
 // the rotated file or the rotation lock is something rotation refuses to
 // touch, such as a link; with no limit Append never touches either. Doctor
 // only inspects them: nothing is opened for writing, created or changed.
-func reportAuditLogRotation(cfg *config.Config, report func(level, format string, a ...interface{})) {
+func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, format string, a ...interface{})) {
 	path := cfg.AuditLogPath
 	rotated := auditlog.RotatedPath(path)
 	size := "size unknown"
@@ -502,7 +505,6 @@ func reportAuditLogRotation(cfg *config.Config, report func(level, format string
 		report(doctorWarn, "Audit log size: %s; the %s limit (%s) does not apply: rotation is not supported on this platform, so the log grows without bound", size, formatBytes(cfg.AuditLogMaxBytes), source)
 		return
 	}
-	usable := true
 	// Only a positive limit rotates, so only then does Append touch these.
 	if cfg.AuditLogMaxBytes > 0 {
 		if err := auditlog.CheckRotationDir(path); err != nil {

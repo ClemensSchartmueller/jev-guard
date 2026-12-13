@@ -1559,8 +1559,8 @@ func (c *Config) LogAuditWithContext(ctx context.Context, call *harness.Normaliz
 	}
 	if err := auditlog.AppendContext(ctx, c.AuditLogPath, data, c.AuditLogMaxBytes); err != nil {
 		var rotateErr *auditlog.RotateError
-		if errors.As(err, &rotateErr) {
-			return err // the entry was written; only rotation failed
+		if errors.As(err, &rotateErr) || errors.Is(err, auditlog.ErrDeliveryUnknown) {
+			return err
 		}
 		return fmt.Errorf("failed to write audit log file %s: %w", c.AuditLogPath, err)
 	}

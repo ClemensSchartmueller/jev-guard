@@ -272,8 +272,7 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 	// A zero Duration means "not measured" to LogAuditWith, so keep a measured one above it.
 	details := config.AuditDetails{Model: model, Duration: max(time.Since(start), time.Microsecond)}
 	var rotateErr *auditlog.RotateError
-	if auditErr := cfg.LogAuditWithContext(ctx, call, result, details); errors.As(auditErr, &rotateErr) {
-		// The entry was written; a later call retries the rotation.
+	if auditErr := cfg.LogAuditWithContext(ctx, call, result, details); errors.As(auditErr, &rotateErr) || errors.Is(auditErr, auditlog.ErrDeliveryUnknown) {
 		fmt.Fprintf(stderr, "Warning: %v\n", auditErr)
 	} else if auditErr != nil {
 		fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)

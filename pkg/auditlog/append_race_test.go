@@ -112,3 +112,25 @@ func TestRetryPreservesRotationWarning(t *testing.T) {
 		t.Fatalf("live log = %q, %v", got, err)
 	}
 }
+
+func TestPostWriteCheckFailureLeavesDeliveryUnknown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit")
+	f, err := OpenAppend(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("recorded\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Invalidate the handle after the successful write and before verification.
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := finishAppend(f)
+	if removed || !errors.Is(err, ErrDeliveryUnknown) {
+		t.Fatalf("removed=%v, error=%v", removed, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "recorded\n" {
+		t.Fatalf("log = %q, %v", got, err)
+	}
+}
