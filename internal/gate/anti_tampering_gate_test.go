@@ -603,3 +603,17 @@ func TestAuditTargetUsesCallDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredAuditUnicodePatterns(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(ws, "履歴.jsonl")
+	cfg.AuditLogMaxBytes = 1024
+	for pattern, want := range map[string]bool{"履歴.*": true, "履歴.*.1": true, "履歴.*.lock": true, "*.jsonl": false, "other/履歴.*": false} {
+		call := &harness.NormalizedToolCall{ToolName: "Grep", Cwd: ws, TargetPath: ws, RawArgs: map[string]any{"path": ws, "glob": pattern, "pattern": "text"}}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != want {
+			t.Errorf("%s: deny=%t", pattern, got)
+		}
+	}
+}

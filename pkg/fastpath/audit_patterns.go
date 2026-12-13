@@ -110,7 +110,8 @@ func auditGlobMatches(pattern string, dirs, files []string, paths *boundary.Path
 			}
 			candidate := escapePattern(auditPatternCase(filepath.ToSlash(canonical))) + "/" + rest
 			parts := pathComponents(candidate)
-			if paths.ChargeWork(len(parts)*len(target)) != nil || componentsSingleOut(parts, target) {
+			// targetsAuditName already checked specificity, including Unicode stems.
+			if paths.ChargeWork(len(parts)*len(target)) != nil || componentReach(parts, target)[len(parts)][len(target)] {
 				return true
 			}
 		}

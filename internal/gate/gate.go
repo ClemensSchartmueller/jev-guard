@@ -74,9 +74,13 @@ const (
 )
 
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gateRunOptions, streams hookStreams) (code int) {
+	var denial atomic.Pointer[hookReply]
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
+		if reply := denial.Load(); reply != nil {
+			return *reply
+		}
 		current := protocol.Load().(harness.HarnessType)
 		switch current {
 		case postToolUseProtocol:
@@ -97,12 +101,12 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gate
 		}
 	}()
 	reply := awaitHookReply(ctx, failure, func() hookReply {
-		return evaluateHookInput(ctx, streams, opts, &protocol, failure)
+		return evaluateHookInput(ctx, streams, opts, &protocol, failure, &denial)
 	})
 	return deliverHookReply(streams, reply)
 }
 
-func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply) hookReply {
+func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply, denial *atomic.Pointer[hookReply]) hookReply {
 	expected := protocol.Load().(harness.HarnessType)
 	input, err := readStandardInput(streams.input)
 	var call *harness.NormalizedToolCall
@@ -168,7 +172,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 		return failure("Cannot initialize user config: " + err.Error())
 	}
 	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start, denial)
 }
 
 func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, opts gateRunOptions, stderr io.Writer) hookReply {
@@ -248,7 +252,7 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 
 // evaluateHook decides call and writes its audit entry. start is when the hook
 // payload was parsed; the entry's duration runs from there to the verdict.
-func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time) hookReply {
+func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time, denial *atomic.Pointer[hookReply]) hookReply {
 	if lookups == nil {
 		lookups = new(boundary.PathLookups)
 	}
@@ -271,13 +275,18 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 	// The Windows clock can tick slower than a fast verdict, which then measures as zero.
 	// A zero Duration means "not measured" to LogAuditWith, so keep a measured one above it.
 	details := config.AuditDetails{Model: model, Duration: max(time.Since(start), time.Microsecond)}
+	// A deadline during audit I/O must never turn a completed denial into a prompt.
+	reply := formatHookReply(call, *result)
+	if result.Decision == harness.DecisionDeny && ctx.Err() == nil {
+		denial.Store(&reply)
+	}
 	var rotateErr *auditlog.RotateError
 	if auditErr := cfg.LogAuditWithContext(ctx, call, result, details); errors.As(auditErr, &rotateErr) || errors.Is(auditErr, auditlog.ErrDeliveryUnknown) {
 		fmt.Fprintf(stderr, "Warning: %v\n", auditErr)
 	} else if auditErr != nil {
 		fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
 	}
-	return formatHookReply(call, *result)
+	return reply
 }
 
 // Session hold sources reported when context awareness stops a tool call

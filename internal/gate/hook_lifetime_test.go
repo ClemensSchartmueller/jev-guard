@@ -255,3 +255,29 @@ func (w *panicOnceWriter) Write(data []byte) (int, error) {
 	}
 	return w.Writer.Write(data)
 }
+
+type cancelOnAuditWarning struct{ cancel context.CancelFunc }
+
+func (w cancelOnAuditWarning) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("failed to write audit entry")) {
+		w.cancel()
+	}
+	return len(data), nil
+}
+
+func TestDenialSurvivesAuditCancellation(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Mode = "enforcing"
+	cfg.AuditLogPath = t.TempDir() // A directory forces an audit warning.
+	input := `{"toolCall":{"name":"view_file","args":{"AbsolutePath":` + jsonString(cfg.AuditLogPath) + `}},"workspacePaths":[` + jsonString(ws) + `]}`
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	runGate(ctx, harness.HarnessAntigravity, gateRunOptions{loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg }}, hookStreams{strings.NewReader(input), &out, cancelOnAuditWarning{cancel}})
+	var reply struct{ Decision string }
+	if ctx.Err() == nil || json.Unmarshal(out.Bytes(), &reply) != nil || reply.Decision != "deny" {
+		t.Fatalf("context=%v reply=%s", ctx.Err(), out.String())
+	}
+}

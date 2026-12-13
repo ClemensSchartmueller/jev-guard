@@ -597,7 +597,19 @@ func (c *commandCheck) patternSinglesOutSecurityDir(pattern string) bool {
 // patternSinglesOutSecurityDir). It works in time proportional to the product of the lengths.
 func componentsSingleOut(pattern, dir []string) bool {
 	last := len(dir) - 1
-	// reach[i][j]: pattern[:i] can match dir[:j], for j up to the directory's parent.
+	reach := componentReach(pattern, dir[:last])
+	for i := 0; i < len(pattern); i++ {
+		if reach[i][last] && pattern[i] != "**" && componentMatches(pattern[i], dir[last]) && componentSinglesOut(pattern[i], dir[last]) {
+			return true
+		}
+	}
+	return false
+}
+
+// componentReach records which path prefixes each pattern prefix matches.
+func componentReach(pattern, dir []string) [][]bool {
+	last := len(dir)
+	// reach[i][j]: pattern[:i] can match dir[:j], including the full path.
 	reach := make([][]bool, len(pattern)+1)
 	for i := range reach {
 		reach[i] = make([]bool, last+1)
@@ -620,12 +632,7 @@ func componentsSingleOut(pattern, dir []string) bool {
 			}
 		}
 	}
-	for i := 0; i < len(pattern); i++ {
-		if reach[i][last] && pattern[i] != "**" && componentMatches(pattern[i], dir[last]) && componentSinglesOut(pattern[i], dir[last]) {
-			return true
-		}
-	}
-	return false
+	return reach
 }
 
 func componentMatches(pattern, name string) bool {
