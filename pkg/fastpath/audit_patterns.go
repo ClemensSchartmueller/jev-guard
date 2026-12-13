@@ -3,6 +3,7 @@ package fastpath
 import (
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"jev-guard/pkg/boundary"
@@ -53,6 +54,14 @@ func auditPatternMatches(pattern string, dirs, files []string, paths *boundary.P
 	return false
 }
 
+// Match the platform policy used for direct protected-file checks.
+func auditPatternCase(s string) string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
 func auditGlobMatches(pattern string, dirs, files []string, paths *boundary.PathLookups, recursive bool) bool {
 	pattern = filepath.ToSlash(expandHome(pattern))
 	if recursive && !strings.Contains(pattern, "/") {
@@ -68,12 +77,12 @@ func auditGlobMatches(pattern string, dirs, files []string, paths *boundary.Path
 	if len(dirs) == 0 {
 		dirs = []string{""}
 	}
-	rest := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(pattern, prefix), "/"))
+	rest := auditPatternCase(strings.TrimPrefix(strings.TrimPrefix(pattern, prefix), "/"))
 	for _, file := range files {
-		if !targetsAuditName(strings.ToLower(leaf), strings.ToLower(filepath.Base(file))) {
+		if !targetsAuditName(auditPatternCase(leaf), auditPatternCase(filepath.Base(file))) {
 			continue
 		}
-		target := pathComponents(strings.ToLower(filepath.ToSlash(file)))
+		target := pathComponents(auditPatternCase(filepath.ToSlash(file)))
 		if len(target) == 0 {
 			continue
 		}
@@ -87,7 +96,7 @@ func auditGlobMatches(pattern string, dirs, files []string, paths *boundary.Path
 			if err != nil {
 				return true
 			}
-			candidate := escapePattern(strings.ToLower(filepath.ToSlash(canonical))) + "/" + rest
+			candidate := escapePattern(auditPatternCase(filepath.ToSlash(canonical))) + "/" + rest
 			parts := pathComponents(candidate)
 			if paths.ChargeWork(len(parts)*len(target)) != nil || componentsSingleOut(parts, target) {
 				return true

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/harness"
 )
 
@@ -141,6 +142,9 @@ func TestAuditLogMaxBytesIgnoredInProjectConfig(t *testing.T) {
 
 // LogAudit trims the log at the configured limit.
 func TestLogAuditRotatesAtConfiguredLimit(t *testing.T) {
+	if !auditlog.RotationSupported {
+		t.Skip("rotation unsupported")
+	}
 	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 	cfg := DefaultConfig()
 	cfg.AuditLogPath = logPath
