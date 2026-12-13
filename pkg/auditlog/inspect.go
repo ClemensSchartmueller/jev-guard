@@ -16,7 +16,7 @@ type FileState struct {
 	Size int64
 	// LooseMode, when not zero, is the file's Unix permissions, which allow
 	// more than owner read and write. Opening the file for an append or a
-	// rotation restricts them to 0600.
+	// rotation requires restricting them to at most 0600.
 	LooseMode fs.FileMode
 }
 
@@ -72,4 +72,18 @@ func CheckRotationDir(path string) error {
 	}
 	dir.close()
 	return nil
+}
+
+// ErrInspectionUnverified indicates that a full path could not be inspected
+// even though rotation can look up its last component relative to the parent.
+var ErrInspectionUnverified = errors.New("rotation sibling inspection unverified")
+
+// InspectRotationSibling distinguishes failures of the full-path diagnostic
+// from failures the writer will also encounter in its pinned directory.
+func InspectRotationSibling(path string) (FileState, error) {
+	state, err := Inspect(path)
+	if err != nil {
+		err = rotationInspectionError(path, err)
+	}
+	return state, err
 }

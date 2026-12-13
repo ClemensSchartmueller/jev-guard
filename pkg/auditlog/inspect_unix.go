@@ -3,9 +3,13 @@
 package auditlog
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Access modes for syscall.Access; POSIX fixes their values.
@@ -42,4 +46,23 @@ func dirWritable(dir string) error {
 
 func canRestrict(mode os.FileMode, owner uint32, euid int) bool {
 	return mode.Perm()&^0600 == 0 || euid == 0 || uint32(euid) == owner
+}
+
+func rotationInspectionError(path string, err error) error {
+	if !errors.Is(err, syscall.ENAMETOOLONG) {
+		return err
+	}
+	dir, openErr := pinRotationDir(path)
+	if openErr != nil {
+		return openErr
+	}
+	defer dir.close()
+	_, name := filepath.Split(path)
+	var st unix.Stat_t
+	lookupErr := unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if lookupErr != nil && !errors.Is(lookupErr, syscall.ENOENT) {
+		return &os.PathError{Op: "stat rotation sibling", Path: path, Err: lookupErr}
+	}
+	// The name fits, but full-path access and ownership checks did not run.
+	return fmt.Errorf("%w: %w", ErrInspectionUnverified, err)
 }

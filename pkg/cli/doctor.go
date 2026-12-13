@@ -17,11 +17,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"jev-guard/pkg/auditlog"
-	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
 	"jev-guard/pkg/session"
@@ -479,18 +477,11 @@ func doctorGitRoot(start string) string {
 }
 
 // reportLooseMode warns when a file audit logging opens has Unix permissions
-// wider than 0600. Doctor only reports it; the writer restricts them when it
-// next opens the file.
+// wider than 0600. Doctor does not attempt the mode change.
 func reportLooseMode(report func(level, format string, a ...interface{}), label, path string, state auditlog.FileState, when string) {
 	if state.LooseMode != 0 {
-		report(doctorWarn, "%s: %s has mode %#o; %s restricts it to 0600", label, path, state.LooseMode, when)
+		report(doctorWarn, "%s: %s has mode %#o; %s will try to restrict it to 0600. Permission repair is unverified and failure prevents writing to this file", label, path, state.LooseMode, when)
 	}
-}
-
-// Full-path inspection can fail even when directory-relative operations work.
-// A component rejected by the OS within the path limit remains a failure.
-func fullPathTooLong(path string, err error) bool {
-	return errors.Is(err, syscall.ENAMETOOLONG) && boundary.ResolvePathLength(path)+1 >= boundary.MaxResolvePathLength()
 }
 
 // reportAuditLogRotation reports the audit log's size limit, where the limit
@@ -523,7 +514,7 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 			usable = false
 			report(doctorFail, "Audit log: rotation directory unavailable: %v", err)
 		}
-		if state, err := auditlog.Inspect(rotated); fullPathTooLong(rotated, err) {
+		if state, err := auditlog.InspectRotationSibling(rotated); errors.Is(err, auditlog.ErrInspectionUnverified) {
 			unverified = true
 			report(doctorWarn, "Audit log: cannot inspect %s by full path: %v", rotated, err)
 		} else if err != nil {
@@ -533,7 +524,7 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 			reportLooseMode(report, "Audit log", rotated, state, "the next rotation")
 		}
 		lock := auditlog.LockPath(path)
-		if state, err := auditlog.Inspect(lock); fullPathTooLong(lock, err) {
+		if state, err := auditlog.InspectRotationSibling(lock); errors.Is(err, auditlog.ErrInspectionUnverified) {
 			unverified = true
 			report(doctorWarn, "Audit log: cannot inspect %s by full path: %v", lock, err)
 		} else if err != nil {

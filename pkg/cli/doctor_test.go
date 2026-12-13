@@ -474,7 +474,7 @@ func TestDoctorAuditTargetReportsLoosePermissions(t *testing.T) {
 	cfg := doctorConfig(t)
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	want := "[WARN] Audit log: " + path + " has mode 0664; the next audit write restricts it to 0600"
+	want := "[WARN] Audit log: " + path + " has mode 0664; the next audit write will try to restrict it to 0600. Permission repair is unverified"
 	if code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "[OK]   Audit log: directory for") {
 		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 	}
@@ -504,7 +504,7 @@ func TestDoctorAuditLogReportsLooseRotationSiblings(t *testing.T) {
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	for _, p := range []string{path + ".1", path + ".lock"} {
-		want := "[WARN] Audit log: " + p + " has mode 0644; the next rotation restricts it to 0600"
+		want := "[WARN] Audit log: " + p + " has mode 0644; the next rotation will try to restrict it to 0600. Permission repair is unverified"
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 		}
