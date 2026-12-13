@@ -8,18 +8,18 @@ name: Sync PR review status
 # decision filter below is tested by scripts/test-pr-review-status.sh, which
 # extracts it from this file.
 #
-# pull_request_target, check_run, workflow_run, and workflow_dispatch
-# workflows run from the default branch's copy of this file. Review events
-# arrive via the zero-permission Relay PR review event workflow so this job
-# never executes from a PR merge ref.
+# check_run, workflow_run, and workflow_dispatch workflows run from the
+# default branch's copy of this file. Pull request and review events arrive
+# via the zero-permission Relay PR event workflow (pr-review-relay.yml), so
+# this job never executes from a PR merge ref. Do not add pull_request_target
+# here: GitHub's default Actions event policy blocks it in public
+# repositories, so such runs end in startup_failure.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
   check_run:
     types: [created, completed]
   workflow_run:
-    workflows: [CI, Relay PR review event]
+    workflows: [CI, Relay PR event]
     types: [in_progress, completed]
   workflow_dispatch:
     inputs:
@@ -33,16 +33,16 @@ jobs:
     name: Resolve PR targets
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request_target' &&
-        (github.event.action != 'edited' || github.event.changes.base != null)) ||
       (github.event_name == 'check_run' &&
         github.event.check_run.name == 'CodeRabbit' &&
         github.event.check_run.app.slug == 'coderabbitai') ||
       (github.event_name == 'workflow_run' &&
         ((github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'pull_request') ||
-         (github.event.workflow_run.name == 'Relay PR review event' &&
-          github.event.workflow_run.event == 'pull_request_review' &&
-          github.event.action == 'completed')))
+         (github.event.workflow_run.name == 'Relay PR event' &&
+          (github.event.workflow_run.event == 'pull_request' ||
+           github.event.workflow_run.event == 'pull_request_review') &&
+          github.event.action == 'completed' &&
+          github.event.workflow_run.conclusion == 'success')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -56,7 +56,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           CHECK_RUN_PRS: ${{ toJSON(github.event.check_run.pull_requests) }}
           CHECK_RUN_SHA: ${{ github.event.check_run.head_sha }}
           WORKFLOW_RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
@@ -100,11 +99,6 @@ jobs:
           resolve_target_prs() {
             local prs=""
             case "$EVENT_NAME" in
-              pull_request_target)
-                if [[ -n "${PR_NUMBER:-}" ]]; then
-                  printf '%s\n' "$PR_NUMBER"
-                fi
-                ;;
               check_run)
                 prs="$(jq -r '.[].number // empty' <<< "${CHECK_RUN_PRS:-[]}")"
                 if [[ -n "$prs" ]]; then
@@ -207,7 +201,7 @@ jobs:
             def is_self_context:
               .__typename == "CheckRun"
               and (.checkSuite.app.slug // "") == "github-actions"
-              and ((.checkSuite.workflowRun.workflow.name // "") | IN("Sync PR review status", "Relay PR review event"));
+              and ((.checkSuite.workflowRun.workflow.name // "") | IN("Sync PR review status", "Relay PR event", "Relay PR review event"));
 
             def is_ci_workflow_context:
               .__typename == "CheckRun"

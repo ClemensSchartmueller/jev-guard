@@ -16,7 +16,7 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 ## PR review status labels
 
-Pull requests use four mutually exclusive `pr:*` labels managed automatically by `.github/workflows/pr-review-status.yml` (with `.github/workflows/pr-review-relay.yml` relaying review events including fork PRs, and `.coderabbit.yaml` configuring `review_progress`, `fail_commit_status`, and `auto_approvals`):
+Pull requests use four mutually exclusive `pr:*` labels managed automatically by `.github/workflows/pr-review-status.yml` (with `.github/workflows/pr-review-relay.yml` relaying pull request and review events, including fork PRs, and `.coderabbit.yaml` configuring `review_progress`, `fail_commit_status`, and `auto_approvals`):
 
 | Label                | Meaning                                                                             |
 | -------------------- | ----------------------------------------------------------------------------------- |
