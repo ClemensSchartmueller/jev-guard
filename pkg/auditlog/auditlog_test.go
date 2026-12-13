@@ -61,3 +61,17 @@ func TestOpenRejectsMultipleLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestAppendPreservesCallerBuffer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit")
+	buf := []byte("{}X")
+	if err := auditlog.Append(path, buf[:2], -1); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "{}X" {
+		t.Fatalf("caller buffer changed to %q", buf)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "{}\n" {
+		t.Fatalf("log = %q, %v", got, err)
+	}
+}

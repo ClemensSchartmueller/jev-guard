@@ -27,10 +27,10 @@ import (
 const DefaultMaxBytes int64 = 25 << 20
 
 // RotatedPath is where the log at path is moved when it is rotated.
-func RotatedPath(path string) string { return path + ".1" }
+func RotatedPath(path string) string { return rotationStem(path) + ".1" }
 
 // LockPath is the lock file that serialises rotation of the log at path.
-func LockPath(path string) string { return path + ".lock" }
+func LockPath(path string) string { return rotationStem(path) + ".lock" }
 
 var errRotationSkipped = errors.New("log no longer requires rotation")
 

@@ -30,6 +30,12 @@ func pinRotationDir(path string) (rotationDir, error) {
 
 func (dir rotationDir) close() { _ = windows.CloseHandle(dir.handle) }
 
+// Both sibling names must use the same live name as the initial append.
+func rotationStem(path string) string {
+	dir, _ := filepath.Split(path)
+	return dir + rotationBase(path)
+}
+
 // Native relative opens and renames bypass the Win32 name normalization
 // used by CreateFile for the initial append. Extended paths are literal.
 func rotationBase(path string) string {

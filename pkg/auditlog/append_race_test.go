@@ -134,3 +134,14 @@ func TestPostWriteCheckFailureLeavesDeliveryUnknown(t *testing.T) {
 		t.Fatalf("log = %q, %v", got, err)
 	}
 }
+
+func TestAppendResultPreservesConcurrentFailures(t *testing.T) {
+	history := errors.New("previous audit history replaced")
+	for _, delivery := range []error{errors.New("write failed"), ErrDeliveryUnknown} {
+		err := appendResult("audit", history, delivery)
+		var warning *RotateError
+		if !errors.Is(err, history) || !errors.Is(err, delivery) || errors.As(err, &warning) {
+			t.Fatalf("expected both failures without confirming delivery, got %v", err)
+		}
+	}
+}

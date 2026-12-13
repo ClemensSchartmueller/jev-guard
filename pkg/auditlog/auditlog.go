@@ -74,7 +74,9 @@ func Append(path string, entry []byte, maxBytes int64) error {
 // AppendContext skips rotation if the caller has canceled before the rename.
 // The append itself remains best effort, and filesystem calls cannot be canceled.
 func AppendContext(ctx context.Context, path string, entry []byte, maxBytes int64) error {
-	line := append(entry, '\n')
+	line := make([]byte, len(entry)+1)
+	copy(line, entry)
+	line[len(entry)] = '\n'
 	var warning error
 	for attempt := 1; ; attempt++ {
 		removed, rotationErr, err := appendOnce(ctx, path, line, maxBytes)
@@ -82,19 +84,24 @@ func AppendContext(ctx context.Context, path string, entry []byte, maxBytes int6
 			warning = errors.Join(warning, rotationErr)
 		}
 		if !removed {
-			// A RotateError promises delivery, so never attach it to a failed write.
-			if err != nil {
-				return err
-			}
-			if warning != nil {
-				return &RotateError{Path: path, Err: warning}
-			}
-			return nil
+			return appendResult(path, warning, err)
 		}
 		if attempt == appendRetries {
-			return fmt.Errorf("audit log %s: entry not written: the log was rotated away under each of %d writes", path, appendRetries)
+			return appendResult(path, warning, fmt.Errorf("audit log %s: entry not written: the log was rotated away under each of %d writes", path, appendRetries))
 		}
 	}
+}
+
+// Only a confirmed write may return a RotateError. Preserve the underlying
+// rotation diagnostic alongside a failed or unconfirmed write.
+func appendResult(path string, rotationErr, writeErr error) error {
+	if rotationErr == nil {
+		return writeErr
+	}
+	if writeErr != nil {
+		return errors.Join(writeErr, fmt.Errorf("audit log %s rotation failed: %w", path, rotationErr))
+	}
+	return &RotateError{Path: path, Err: rotationErr}
 }
 
 // appendRetries bounds how often Append writes an entry again after finding
