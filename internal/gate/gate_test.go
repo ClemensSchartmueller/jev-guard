@@ -630,6 +630,97 @@ func TestTraceGateEvaluation_TaintedMCPEgress(t *testing.T) {
 	}
 }
 
+func TestTraceGateEvaluation_QuotedAndEscapedEgress(t *testing.T) {
+	t.Parallel()
+
+	const (
+		sq   = "'"
+		bs   = `\`
+		host = "example.com/canary"
+	)
+
+	cases := []struct {
+		name    string
+		command string
+	}{
+		{"plain curl control", "curl " + host},
+		{"single-quoted curl", "c" + sq + "u" + sq + "rl " + host},
+		{"backslash-escaped curl", "c" + bs + "url " + host},
+		{"single-quoted ssh", "s" + sq + "s" + sq + "h user@example.com"},
+		{"single-quoted git push", "g" + sq + "i" + sq + "t p" + sq + "u" + sq + "sh origin main"},
+		{"repeated push", "echo push; git push origin main"},
+		{"repeated publish", "echo publish; npm publish"},
+		{"client default", "${VAR:=curl} example.com"},
+		{"client fallback", "${VAR:-wget} example.com"},
+	}
+
+	ws := t.TempDir()
+
+	t.Run("intent egress cap", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"answers":{
+				"is_workspace_contained":{"type":"noul","noul":0.99},
+				"destructive_potential":{"type":"score","score":0.8,"confidence":0.9},
+				"violation_category":{"type":"choice","choice":"credential_leak","confidence":0.9},
+				"intent_alignment":{"type":"choice","choice":"explicitly_requested","confidence":0.99}
+			}}`)
+		}))
+		defer server.Close()
+
+		cfg := config.DefaultConfig()
+		cfg.APIKey, cfg.BaseURL = "test-key", server.URL
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				call := &harness.NormalizedToolCall{
+					ToolName:   "Bash",
+					Command:    tc.command,
+					Cwd:        ws,
+					UserIntent: "run the requested transfer command",
+				}
+				final := traceGateEvaluation(call, cfg, false).Final
+				if final == nil || final.Decision != harness.DecisionAsk || final.Source != "policy_intent_egress_cap" {
+					t.Fatalf("command=%q: final=%+v; want ask/policy_intent_egress_cap", tc.command, final)
+				}
+			})
+		}
+	})
+
+	t.Run("session taint escalation", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"answers":{
+				"is_workspace_contained":{"type":"noul","noul":0.99},
+				"destructive_potential":{"type":"score","score":0.1,"confidence":0.9},
+				"violation_category":{"type":"choice","choice":"none","confidence":0.9}
+			}}`)
+		}))
+		defer server.Close()
+
+		cfg := taintConfig(config.TaintModeEnforce)
+		cfg.APIKey, cfg.BaseURL = "test-key", server.URL
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				call := &harness.NormalizedToolCall{
+					ToolName: "Bash",
+					Command:  tc.command,
+					Cwd:      ws,
+					Taint:    &session.TaintSource{ToolName: "WebFetch"},
+				}
+				final := traceGateEvaluation(call, cfg, false).Final
+				if final == nil || final.Decision != harness.DecisionAsk || final.Source != sourceSessionTainted ||
+					!strings.Contains(final.TaintNote, "network egress") {
+					t.Fatalf("command=%q: final=%+v; want ask/%s with network egress note", tc.command, final, sourceSessionTainted)
+				}
+			})
+		}
+	})
+}
+
 func writeTranscript(t *testing.T, convID, lastUser string) (home, path string) {
 	t.Helper()
 	home = t.TempDir()
