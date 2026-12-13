@@ -408,7 +408,12 @@ func TestReplacementInvalidatesCountedShard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeSweepState(CacheDir(), sweepCycleState{NextShard: "01", Buckets: []sweepBucket{{Expiry: now.Add(time.Hour).Unix(), Entries: 2}}})
+	writeSweepState(CacheDir(), sweepCycleState{NextShard: "01", Width: 1, Buckets: []sweepBucket{{Expiry: now.Add(time.Hour).Unix(), Entries: 2}}})
+	if seeded := readSweepState(CacheDir(), now); seeded.NextShard != "01" {
+		t.Fatalf("seeded sweep state did not load: %+v", seeded)
+	} else if n, _ := seeded.totals(); n != 2 {
+		t.Fatalf("seeded sweep state counts %d entries, want 2", n)
+	}
 	if err := Store(keys[0], sampleJudgments(false, false), time.Second, now, 0); err != nil {
 		t.Fatal(err)
 	}
