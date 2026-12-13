@@ -294,6 +294,17 @@ func (r *Reader) CommandPayloads(words []string) []string {
 	for i, word := range words {
 		name := ProgramName(word)
 		rest := words[i+1:]
+		// PowerShell also runs a parenthesized argument: iex('git push') reads as the one
+		// word iex(git push).
+		if open := strings.IndexByte(word, '('); open > 0 {
+			if callee := ProgramName(word[:open]); callee == "iex" || callee == "invoke-expression" {
+				inner := strings.TrimSuffix(word[open+1:], ")")
+				if !add(len(inner)+1+joinedSize(i+1), func() string { return strings.TrimSpace(inner + " " + strings.Join(rest, " ")) }) {
+					return payloads
+				}
+				continue
+			}
+		}
 		switch {
 		case name == "eval" || name == "iex" || name == "invoke-expression":
 			if !add(joinedSize(i+1), func() string { return strings.Join(rest, " ") }) {

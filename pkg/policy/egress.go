@@ -43,9 +43,10 @@ var egressSubcommands = map[string][]string{
 // Recognize literal default words without evaluating shell variables.
 var parameterDefault = regexp.MustCompile(`\$\{[a-zA-Z_][a-zA-Z_0-9]*:?[=-]([^{}[:space:]]+)\}`)
 
-// Recognize shell parameter expansions (${...}, $NAME, $@, $*) where unquoted
-// field splitting can separate adjacent command words (e.g. curl${IFS}-T).
-var parameterExpansion = regexp.MustCompile(`\$\{[^{}]*\}|\$(?:[a-zA-Z_][a-zA-Z_0-9]*|[@*])`)
+// Recognize shell parameter expansions (${...}, $NAME, and the positional and special
+// parameters $1, $@, $*, $#, $?, $$, $!, $-) where unquoted field splitting can separate
+// adjacent command words (e.g. curl${IFS}-T or, after set -- ' ', curl$1-T).
+var parameterExpansion = regexp.MustCompile(`\$\{[^{}]*\}|\$(?:[a-zA-Z_][a-zA-Z_0-9]*|[0-9@*#?$!-])`)
 
 // egressMarkers are substrings that indicate a network endpoint or an inline
 // network client (interpreter one-liners, PowerShell .NET clients, bash /dev/tcp).
