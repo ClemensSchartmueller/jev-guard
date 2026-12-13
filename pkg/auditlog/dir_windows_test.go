@@ -3,6 +3,7 @@ package auditlog
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,27 @@ func TestRotationPreservesTrailingSpaceInParent(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(plain); err != nil || len(entries) != 0 {
 		t.Fatalf("unexpected writes in unspaced directory: %v, %v", entries, err)
+	}
+}
+
+func TestInspectLongRotationLock(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) < 100 {
+		dir = filepath.Join(dir, "long-directory")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if len(dir) >= 255 {
+		t.Skip("temporary root already exceeds fixture length")
+	}
+	live := filepath.Join(dir, strings.Repeat("a", 256-len(dir)-1))
+	lock := LockPath(live)
+	if err := os.WriteFile(longPath(lock), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := InspectRotationSibling(lock)
+	if err != nil || !state.Exists {
+		t.Fatalf("lock inspection: %+v, %v", state, err)
 	}
 }

@@ -589,3 +589,17 @@ func TestConfiguredAuditPatternTraversalAndRanges(t *testing.T) {
 		}
 	})
 }
+
+func TestAuditTargetUsesCallDirectory(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	process, other := t.TempDir(), t.TempDir()
+	chdirForTest(t, process)
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(process, "history.jsonl")
+	for _, dir := range []string{process, other} {
+		call := &harness.NormalizedToolCall{ToolName: "Read", TargetPath: "history.jsonl", Cwd: dir}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != (dir == process) {
+			t.Fatalf("dir %s: denied=%t", dir, got)
+		}
+	}
+}

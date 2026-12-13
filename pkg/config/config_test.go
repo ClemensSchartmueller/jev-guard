@@ -810,3 +810,29 @@ func TestAbsoluteAuditPathPreservesParentTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAuditLogRejectsActiveConfig(t *testing.T) {
+	for _, name := range []string{".jevguard.json", "history.1", "history.lock"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			target := "history"
+			if name == ".jevguard.json" {
+				target = name
+			}
+			data := `{"audit_log_path":"` + target + `"}`
+			writeConfig(t, path, data)
+			for _, cfg := range []*Config{LoadConfigWithPaths(nil, path, ""), loadConfigForCallWithPaths(nil, path, "")} {
+				if cfg.AuditLogPath != "" || !strings.Contains(cfg.AuditLogOffReason, "active user config") {
+					t.Fatalf("path %q, reason %q", cfg.AuditLogPath, cfg.AuditLogOffReason)
+				}
+				if err := cfg.LogAudit(nil, &harness.EvaluationResult{Decision: harness.DecisionAllow}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != data {
+				t.Fatalf("changed user config: %v", err)
+			}
+		})
+	}
+}

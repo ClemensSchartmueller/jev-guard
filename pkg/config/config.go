@@ -1158,6 +1158,7 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.Sources["audit_log_path"] = "user config"
 	}
 	applyAuditLogMaxBytes(cfg, fileCfg.AuditLogMaxBytesRaw)
+	rejectAuditConfigCollision(cfg)
 	if fileCfg.FastpathEnabled != nil {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
@@ -1243,6 +1244,31 @@ func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
 	if limit == 0 {
 		cfg.AuditLogPath = ""
 		cfg.AuditLogOffReason = AuditLogOffByMaxBytes
+	}
+}
+
+// A relative log is now anchored beside the user config. Never let the
+// writer append to, rename over, or use that policy file as a lock.
+func rejectAuditConfigCollision(cfg *Config) {
+	if cfg.AuditLogPath == "" || cfg.UserConfigPath == "" {
+		return
+	}
+	user, _ := os.Stat(cfg.UserConfigPath)
+	paths := &boundary.PathLookups{Scope: boundary.NewScope()}
+	configPath, _ := paths.CanonicalizePath(cfg.UserConfigPath)
+	names := []string{auditlog.LivePath(cfg.AuditLogPath)}
+	if cfg.AuditLogMaxBytes > 0 {
+		names = append(names, auditlog.RotatedPath(cfg.AuditLogPath), auditlog.LockPath(cfg.AuditLogPath))
+	}
+	for _, name := range names {
+		info, _ := os.Stat(name)
+		canonical, _ := paths.CanonicalizePath(name)
+		if name == cfg.UserConfigPath || (configPath != "" && canonical == configPath) || (user != nil && info != nil && os.SameFile(user, info)) {
+			cfg.AuditLogPath = ""
+			cfg.AuditLogOffReason = "audit log destination conflicts with the active user config; choose a dedicated audit_log_path"
+			cfg.Diagnostics = append(cfg.Diagnostics, cfg.AuditLogOffReason)
+			return
+		}
 	}
 }
 

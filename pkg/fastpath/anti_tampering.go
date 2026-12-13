@@ -727,8 +727,8 @@ func (e *Evaluation) targetReachesJevguard(target string, dirs []string) bool {
 		if variant == "" {
 			continue
 		}
-		spellings = append(spellings, variant)
-		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") {
+		if filepath.IsAbs(variant) || strings.HasPrefix(variant, "~") || len(dirs) == 0 {
+			spellings = append(spellings, variant)
 			continue
 		}
 		for _, dir := range dirs {

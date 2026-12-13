@@ -71,3 +71,18 @@ func TestTraceGateEvaluation_DeepPathsShareOneResolutionScope(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditPathHasIndependentResolutionBudget(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "history.jsonl")
+	for _, limit := range []int64{1, -1} {
+		cfg.AuditLogMaxBytes = limit
+		e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
+		if got := checkGateTampering(e, nil, cfg); got != nil {
+			t.Fatalf("audit lookup supplied a verdict: %+v", got)
+		}
+		if err := e.Paths.ChargeWork(boundary.WorkBudget); err != nil {
+			t.Fatalf("limit %d: audit lookups consumed tool budget: %v", limit, err)
+		}
+	}
+}

@@ -20,7 +20,7 @@ const looseModeApplies = false
 // attribute, which makes the write open fail. Access control lists are not
 // evaluated.
 func inspectFile(path string, info os.FileInfo) error {
-	name, err := syscall.UTF16PtrFromString(path)
+	name, err := syscall.UTF16PtrFromString(longPath(path))
 	if err != nil {
 		return &os.PathError{Op: "open", Path: path, Err: err}
 	}

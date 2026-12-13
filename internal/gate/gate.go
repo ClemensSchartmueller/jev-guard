@@ -340,15 +340,27 @@ func applySessionContext(call *harness.NormalizedToolCall, cfg *config.Config, s
 	return nil
 }
 
-// Resolve the configured audit files once per call, within the same lookup
-// budget as the tool targets. Keep the names reserved between rotations.
+// Resolve the configured audit files once per call, with a separate lookup
+// budget so that resolving policy cannot consume the tool target budget. Keep the names reserved between rotations.
 func checkGateTampering(e *fastpath.Evaluation, call *harness.NormalizedToolCall, cfg *config.Config) *harness.EvaluationResult {
 	if cfg != nil && cfg.AuditLogPath != "" {
 		path := cfg.AuditLogPath
 		live := auditlog.LivePath(path)
+		auditPaths := &boundary.PathLookups{Scope: boundary.NewScope()}
 		for _, file := range []string{live, auditlog.RotatedPath(path), auditlog.LockPath(path)} {
 			e.ProtectedFiles = append(e.ProtectedFiles, file)
-			canonical, err := e.Paths.CanonicalizePath(file)
+			canonical, err := auditPaths.CanonicalizePath(file)
+			if errors.Is(err, boundary.ErrWorkBudgetExhausted) {
+				// A deep configured path can exhaust even its own scope. Resolve
+				// existing aliases directly, including parents of missing siblings.
+				canonical, err = filepath.EvalSymlinks(file)
+				if os.IsNotExist(err) {
+					parent, base := filepath.Split(file)
+					if resolved, parentErr := filepath.EvalSymlinks(parent); parentErr == nil {
+						canonical, err = filepath.Join(resolved, base), nil
+					}
+				}
+			}
 			// A valid live path can exceed a component or whole-path limit once
 			// suffixed. Doctor and rotation report this separately from tool access.
 			if file != live && errors.Is(err, boundary.ErrPathTooLong) {
