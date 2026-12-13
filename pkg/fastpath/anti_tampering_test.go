@@ -535,6 +535,7 @@ func TestCheckAntiTampering_VariableQuoting(t *testing.T) {
 // budget runs out the result is the anti_tampering_limit ASK floor, never clean and never a
 // denial for words that only might be paths.
 func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
+	useRealAntiTamperingDeadline(t) // the first cases keep the real deadline
 	stateDir := t.TempDir()
 	testprofile.UseStateDir(t, stateDir)
 	// Leave room for "/f2047" below the deepest directory.
