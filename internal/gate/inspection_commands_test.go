@@ -150,14 +150,14 @@ func TestRunGate_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.MkdirAll(session.GetSessionsDir(), 0o700); err != nil {
+			if err := os.MkdirAll(session.SessionDirPath(fullID), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(session.SessionFilePath(fullID), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if freshMarker {
-				if err := os.WriteFile(session.SessionFilePath(fullID)+".abort.test", nil, 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(session.SessionDirPath(fullID), "abort.test"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

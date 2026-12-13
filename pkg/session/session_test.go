@@ -524,12 +524,22 @@ func TestSaveSession_RetriesThenCleansUp(t *testing.T) {
 	}
 }
 
-// entriesExceptLocks lists dir without the persistent session lock files.
+// entriesExceptLocks lists dir without persistent session lock files or
+// per-session directories that contain only session.lock.
 func entriesExceptLocks(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, _ := os.ReadDir(dir)
 	var names []string
 	for _, e := range entries {
+		if e.IsDir() {
+			subs, _ := os.ReadDir(filepath.Join(dir, e.Name()))
+			for _, sub := range subs {
+				if sub.Name() != sessionLockFileName {
+					names = append(names, filepath.Join(e.Name(), sub.Name()))
+				}
+			}
+			continue
+		}
 		if !strings.HasSuffix(e.Name(), ".lock") {
 			names = append(names, e.Name())
 		}
@@ -555,6 +565,9 @@ func TestSaveSession_PermanentRenameErrorNotRetried(t *testing.T) {
 
 func TestLoadSession_PermanentReadErrorNotRetried(t *testing.T) {
 	setupTestJevguardDir(t)
+	if err := SaveSession(&SessionState{SessionID: "perm", Prompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
 	oldRead, oldSleep := readFileFunc, retrySleep
 	defer func() { readFileFunc, retrySleep = oldRead, oldSleep }()
 	calls, sleeps := 0, 0
@@ -624,10 +637,10 @@ func TestLoadSession_ExhaustedTransientRetriesReturnError(t *testing.T) {
 
 func TestLoadSession_CorruptFileReturnsError(t *testing.T) {
 	setupTestJevguardDir(t)
-	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+	path := SessionFilePath("corrupt")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	path := SessionFilePath("corrupt")
 	if err := os.WriteFile(path, []byte("{not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -780,11 +793,14 @@ func TestScanSessions_ReportsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	corruptPath := SessionFilePath("corrupt")
+	if err := os.MkdirAll(filepath.Dir(corruptPath), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(corruptPath, []byte("{not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	dirPath := SessionFilePath("dir")
-	if err := os.Mkdir(dirPath, 0700); err != nil {
+	if err := os.MkdirAll(dirPath, 0700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -801,7 +817,7 @@ func TestScanSessions_ReportsUnreadable(t *testing.T) {
 	}
 	names := []string{scan.Unreadable[0].FileName, scan.Unreadable[1].FileName}
 	sort.Strings(names)
-	if names[0] != "corrupt.json" || names[1] != "dir.json" {
+	if names[0] != "corrupt/state.json" || names[1] != "dir/state.json" {
 		t.Fatalf("unexpected unreadable file names %v", names)
 	}
 	for _, u := range scan.Unreadable {

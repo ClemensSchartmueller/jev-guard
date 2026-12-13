@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -149,16 +150,20 @@ func GetJudgmentCacheDir() string {
 
 var errSessionStateUnavailable = errors.New("session state unavailable: cannot resolve the OS account home")
 
-// hashedSessionPrefix starts the file name of every session ID that is not stored
+// hashedSessionPrefix starts the directory name of every session ID that is not stored
 // under its own name.
-const hashedSessionPrefix = "h_"
+const (
+	hashedSessionPrefix  = "h_"
+	sessionStateFileName = "state.json"
+	sessionLockFileName  = "session.lock"
+)
 
-// SafeSessionFileName generates a sanitized filename for a session ID. A lowercase ID
+// SafeSessionDirName generates a sanitized directory name for a session ID. A lowercase ID
 // of letters, digits, '_' and '-' (at most 64 bytes) is used directly unless it is
 // a Windows device name, starts with the hash prefix, or looks like a legacy bare
-// hash. Every other ID maps to h_<32 lowercase hex>.json, the first 16 bytes of
+// hash. Every other ID maps to h_<32 lowercase hex>, the first 16 bytes of
 // its SHA-256, so IDs that differ only by case stay distinct on disk.
-func SafeSessionFileName(sessionID string) string {
+func SafeSessionDirName(sessionID string) string {
 	cleaned := strings.TrimSpace(sessionID)
 	if cleaned == "" {
 		cleaned = "default"
@@ -166,22 +171,39 @@ func SafeSessionFileName(sessionID string) string {
 
 	if len(cleaned) <= 64 && safeSessionIDRegex.MatchString(cleaned) && !isReservedWindowsName(cleaned) &&
 		!strings.HasPrefix(cleaned, hashedSessionPrefix) && !legacySessionHash.MatchString(cleaned) {
-		return cleaned + ".json"
+		return cleaned
 	}
 
 	// Hashing also prevents path traversal and Windows reserved device names.
 	h := sha256.Sum256([]byte(cleaned))
-	return hashedSessionPrefix + hex.EncodeToString(h[:16]) + ".json"
+	return hashedSessionPrefix + hex.EncodeToString(h[:16])
 }
 
-// SessionFilePath returns the absolute file path for a session's cache file,
+// SafeSessionFileName generates a sanitized filename for a session ID.
+// Retained for compatibility; new session storage uses SafeSessionDirName
+// with state.json inside each per-session directory.
+func SafeSessionFileName(sessionID string) string {
+	return SafeSessionDirName(sessionID) + ".json"
+}
+
+// SessionDirPath returns the absolute directory path for a session,
 // or "" when the account home is unavailable.
-func SessionFilePath(sessionID string) string {
+func SessionDirPath(sessionID string) string {
 	dir := GetSessionsDir()
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, SafeSessionFileName(sessionID))
+	return filepath.Join(dir, SafeSessionDirName(sessionID))
+}
+
+// SessionFilePath returns the absolute file path for a session's state file
+// (~/.jevguard/sessions/<session-key>/state.json), or "" when the account home is unavailable.
+func SessionFilePath(sessionID string) string {
+	dir := SessionDirPath(sessionID)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, sessionStateFileName)
 }
 
 // IsNegativeIntent checks if a prompt expresses an explicit command to abort, cancel, or stop.
@@ -201,14 +223,14 @@ func SaveSession(state *SessionState) error {
 	}
 	abort := state.Aborted || IsNegativeIntent(state.Prompt)
 	err := withSessionLock(state.SessionID, func() error {
-		markers, err := markersFor(state.SessionID)
+		markers, err := allMarkersFor(state.SessionID)
 		if err != nil {
 			return err
 		}
 		if err := saveSessionLocked(state); err != nil {
 			return err
 		}
-		return markers.retire(state)
+		return errors.Join(markers.retire(state), removeFlatState(state.SessionID))
 	})
 	if err != nil && abort {
 		path := abortMarkerPath(state.SessionID)
@@ -221,9 +243,12 @@ func SaveSession(state *SessionState) error {
 }
 
 func saveSessionLocked(state *SessionState) error {
-	sessionsDir := GetSessionsDir()
-	if err := os.MkdirAll(sessionsDir, 0700); err != nil {
-		return fmt.Errorf("failed to create sessions directory: %w", err)
+	targetPath := SessionFilePath(state.SessionID)
+	if targetPath == "" {
+		return errSessionStateUnavailable
+	}
+	if err := makeSessionDir(filepath.Dir(targetPath)); err != nil {
+		return err
 	}
 
 	if state.UpdatedAt.IsZero() {
@@ -241,7 +266,6 @@ func saveSessionLocked(state *SessionState) error {
 		return fmt.Errorf("failed to serialize session state: %w", err)
 	}
 
-	targetPath := SessionFilePath(state.SessionID)
 	tempPath := fmt.Sprintf("%s.tmp.%d.%d.%d", targetPath, os.Getpid(), time.Now().UnixNano(), tempSeq.Add(1))
 
 	if err := os.WriteFile(tempPath, data, 0600); err != nil {
@@ -329,7 +353,7 @@ func readFileWithRetry(path string) ([]byte, error) {
 // An expired session is removed, under the session lock and only if it is
 // still expired, so a concurrent ingest is never deleted.
 func LoadSession(sessionID string) (*SessionState, error) {
-	markers, err := markersFor(sessionID)
+	markers, err := allMarkersFor(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -337,10 +361,16 @@ func LoadSession(sessionID string) (*SessionState, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Promotion publishes directory state before removing the flat source.
+	flatState, err := readFlatState(sessionID)
+	if err != nil {
+		return nil, err
+	}
 	state, err := loadSessionFile(sessionID)
 	if err != nil {
 		return nil, err
 	}
+	state = mergeFlatState(state, flatState)
 	return signals.apply(state, sessionID), nil
 }
 
@@ -349,7 +379,7 @@ func loadSessionFile(sessionID string) (*SessionState, error) {
 	if err != nil || !expired {
 		return state, err
 	}
-	return reapExpiredSession(SessionFilePath(sessionID))
+	return reapExpiredSession(SessionFilePath(sessionID), sessionLockPath(sessionID))
 }
 
 // reapExpiredSession handles a session file that a lock-free read found
@@ -357,8 +387,8 @@ func loadSessionFile(sessionID string) (*SessionState, error) {
 // it is still expired under the session lock, and then returns whatever is
 // there now. That way a fresh abort saved after the first read is neither
 // deleted nor missed. If the lock is unavailable, the file stays in place.
-func reapExpiredSession(path string) (*SessionState, error) {
-	_ = withLockFile(path+".lock", func() error {
+func reapExpiredSession(path, lockPath string) (*SessionState, error) {
+	_ = withLockFile(lockPath, func() error {
 		if _, stillExpired, err := readSessionFile(path); err == nil && stillExpired {
 			_ = os.Remove(path)
 		}
@@ -375,7 +405,25 @@ func readSession(sessionID string) (*SessionState, bool, error) {
 }
 
 // readSessionFile reads and decodes the session file at path, like readSession.
+// A symlink or non-regular file (a FIFO, a directory) at path is unreadable
+// state, never followed or opened; an absent path is no state.
 func readSessionFile(path string) (*SessionState, bool, error) {
+	if path == "" {
+		return nil, false, errSessionStateUnavailable
+	}
+	info, err := statWithRetry(os.Lstat, path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to inspect session file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, false, fmt.Errorf("refusing symlink session file %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("session path is not a regular file: %s", path)
+	}
 	data, err := readFileWithRetry(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -437,15 +485,29 @@ func ClearPositiveIntent(sessionID string) error {
 	}
 	return withSessionLock(sessionID, func() error {
 		state, _, err := readSession(sessionID)
-		if err != nil || state == nil {
+		if err != nil {
 			return err
 		}
-		if state.Prompt == "" && state.TurnID == 0 && state.TurnKey == "" {
+		flatState, err := readFlatState(sessionID)
+		if err != nil {
+			return err
+		}
+		state = mergeFlatState(state, flatState)
+		if state == nil {
+			return nil
+		}
+		if flatState == nil && state.Prompt == "" && state.TurnID == 0 && state.TurnKey == "" {
 			return nil
 		}
 		state.SessionID = sessionID
 		state.Prompt, state.TurnID, state.TurnKey = "", 0, ""
-		return saveSessionLocked(state)
+		if err := saveSessionLocked(state); err != nil {
+			return err
+		}
+		if flatState != nil {
+			return removeFlatState(sessionID)
+		}
+		return nil
 	})
 }
 
@@ -502,6 +564,11 @@ func mergeTaint(sessionID string, src TaintSource, marker string) error {
 		if err != nil {
 			return err
 		}
+		flatState, err := readFlatState(sessionID)
+		if err != nil {
+			return err
+		}
+		state = mergeFlatState(state, flatState)
 		if state == nil {
 			state = &SessionState{SessionID: sessionID}
 		}
@@ -511,6 +578,9 @@ func mergeTaint(sessionID string, src TaintSource, marker string) error {
 		}
 		if err := saveSessionLocked(state); err != nil {
 			return err
+		}
+		if flatState != nil {
+			_ = removeFlatState(sessionID)
 		}
 		if marker != "" {
 			_ = removeMarker(marker)
@@ -529,7 +599,11 @@ func EndTurn(sessionID string) (aborted bool, err error) {
 		if err != nil {
 			return err
 		}
-		markers, err := markersFor(sessionID)
+		flatState, err := readFlatState(sessionID)
+		if err != nil {
+			return err
+		}
+		markers, err := allMarkersFor(sessionID)
 		if err != nil {
 			return err
 		}
@@ -537,23 +611,24 @@ func EndTurn(sessionID string) (aborted bool, err error) {
 		if err != nil {
 			return err
 		}
-		if (state != nil && state.Aborted) || markerAbort {
+		if (state != nil && state.Aborted) || (flatState != nil && flatState.Aborted) || markerAbort {
 			aborted = true
 			return nil
 		}
-		return removeSessionFile(sessionID, markers)
+		return errors.Join(removeSessionFile(sessionID, markers), removeFlatState(sessionID))
 	})
 	return aborted, err
 }
 
-// ClearSession deletes the session cache file and markers for a specific session ID.
+// ClearSession deletes the session cache file and markers for a specific
+// session ID, including any pre-upgrade flat state file and flat markers.
 func ClearSession(sessionID string) error {
 	return withSessionLock(sessionID, func() error {
-		markers, err := markersFor(sessionID)
+		markers, err := allMarkersFor(sessionID)
 		if err != nil {
 			return err
 		}
-		return removeSessionFile(sessionID, markers)
+		return errors.Join(removeSessionFile(sessionID, markers), removeFlatState(sessionID))
 	})
 }
 
@@ -568,10 +643,11 @@ func removeSessionFile(sessionID string, markers *sessionMarkers) error {
 	return removeMarkers(markers.Paths)
 }
 
-// ClearAllSessions deletes all cached session files, including legacy files and markers.
-// Session files and cached judgments are cleared independently, and each
-// failure is reported under its own heading, so a failure of one never hides
-// or masks the result of the other.
+// ClearAllSessions deletes all cached session files and markers across
+// per-session directories, legacy flat files from prior versions, and cached
+// judgments. Session files and cached judgments are cleared independently,
+// and each failure is reported under its own heading, so a failure of one
+// never hides or masks the result of the other.
 func ClearAllSessions() error {
 	var errs []error
 	if err := clearSessionFiles(); err != nil {
@@ -598,24 +674,155 @@ func clearSessionFiles() error {
 	}
 
 	var errs []error
+	remove := func(path string) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
+		}
+	}
+	// Pre-upgrade flat files, grouped by storage key so each key's flat files
+	// are removed under that session's lock (see clearFlatSession).
+	flat := map[string][]string{}
+	var flatKeys []string
 	for _, entry := range entries {
 		name := entry.Name()
-		_, _, isMarker := parseMarkerName(name)
-		if !entry.IsDir() && (strings.HasSuffix(name, ".json") || isMarker || strings.Contains(name, ".tmp.")) {
-			path := filepath.Join(sessionsDir, name)
+		fullPath := filepath.Join(sessionsDir, name)
+		if entry.Type()&os.ModeSymlink != 0 {
+			// Never followed, but a symlink the gate would resolve as a session
+			// still holds it, so report it instead of claiming success.
+			_, _, isFlatMarker := parseMarkerName(name)
+			if !isLegacySessionFile(name) && (safeSessionIDRegex.MatchString(name) || strings.HasSuffix(name, ".json") || isFlatMarker) {
+				errs = append(errs, fmt.Errorf("refusing symlink session entry %s", fullPath))
+			}
+			continue
+		}
+		if entry.IsDir() {
+			if legacySessionHash.MatchString(name) {
+				continue
+			}
+			errs = append(errs, clearSessionDir(fullPath)...)
+			continue
+		}
+		if isSessionKeyName(name) {
+			// A non-directory at a session's directory path: the gate holds
+			// that session and this command does not remove it.
+			errs = append(errs, fmt.Errorf("session directory path is not a directory: %s", fullPath))
+			continue
+		}
+		if strings.Contains(name, ".tmp.") {
+			remove(fullPath)
+			continue
+		}
+		// Lock files (.json.lock) are never unlinked here; only the sweep
+		// removes idle lock files while holding their lock.
+		base, _, isFlatMarker := parseMarkerName(name)
+		if !isFlatMarker {
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			base = name
+		}
+		key := strings.TrimSuffix(base, ".json")
+		if !isSessionKeyName(key) {
+			remove(fullPath)
+			continue
+		}
+		if flat[key] == nil {
+			flatKeys = append(flatKeys, key)
+		}
+		flat[key] = append(flat[key], fullPath)
+	}
+	sort.Strings(flatKeys)
+	for _, key := range flatKeys {
+		errs = append(errs, clearFlatSession(sessionsDir, key, flat[key])...)
+	}
+	return errors.Join(errs...)
+}
+
+// isSessionKeyName reports whether name is a storage key that
+// SafeSessionDirName can produce, and so names a per-session directory.
+func isSessionKeyName(name string) bool {
+	return safeSessionIDRegex.MatchString(name) && !legacySessionHash.MatchString(name)
+}
+
+// clearSessionDir removes the state, markers and temp files listed in one
+// per-session directory. Markers created after the listing survive.
+func clearSessionDir(dir string) []error {
+	subEntries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return []error{fmt.Errorf("failed to read session directory %s: %w", dir, err)}
+	}
+	var errs []error
+	for _, sub := range subEntries {
+		subName := sub.Name()
+		subPath := filepath.Join(dir, subName)
+		_, isMarker := parseSessionMarkerName(subName)
+		switch {
+		case sub.Type()&os.ModeSymlink != 0:
+			if subName == sessionStateFileName || isMarker {
+				errs = append(errs, fmt.Errorf("refusing symlink session entry %s", subPath))
+			}
+			continue
+		case sub.IsDir():
+			// Only a directory at the exact state path holds the session; it
+			// is removed if empty and never recursed into.
+			if subName != sessionStateFileName {
+				continue
+			}
+		case subName != sessionStateFileName && !isMarker && !strings.Contains(subName, ".tmp."):
+			continue
+		}
+		if err := os.Remove(subPath); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("failed to remove %s: %w", subPath, err))
+		}
+	}
+	return errs
+}
+
+// clearFlatSession removes one storage key's listed pre-upgrade flat files
+// under that session's lock. A concurrent writer may have promoted the flat
+// state into <key>/state.json after the root listing, under the same lock and
+// before unlinking the flat source, so the directory state is checked and
+// removed under the lock too. Directory markers are not touched here: those
+// in the listing were cleared already, and newer ones survive.
+func clearFlatSession(root, key string, paths []string) []error {
+	dir := filepath.Join(root, key)
+	var errs []error
+	err := withLockFile(filepath.Join(dir, sessionLockFileName), func() error {
+		for _, path := range paths {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
 			}
 		}
+		statePath := filepath.Join(dir, sessionStateFileName)
+		info, err := statWithRetry(os.Lstat, statePath)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			errs = append(errs, fmt.Errorf("failed to inspect %s: %w", statePath, err))
+		case info.Mode()&os.ModeSymlink != 0:
+			errs = append(errs, fmt.Errorf("refusing symlink session entry %s", statePath))
+		default:
+			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", statePath, err))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 // UnreadableSession describes a session file that exists but could not be
 // read or decoded. The gate fails closed for such sessions, so callers that
 // list sessions should report them rather than skip them.
 type UnreadableSession struct {
-	// FileName is the session file's base name (a sanitized or hashed session ID plus ".json").
+	// FileName is the session file's relative name (e.g. "<session-key>/state.json"
+	// or a legacy flat "<name>.json").
 	FileName string
 	Err      error
 }
@@ -636,14 +843,61 @@ func ListSessions() ([]*SessionState, error) {
 	return scan.Active, nil
 }
 
+// scanTarget describes one session discovered by ScanSessions, either a
+// per-session directory or a legacy flat session file.
+type scanTarget struct {
+	displayName string // "<key>/state.json" or legacy "<name>.json"
+	fallbackID  string // "<key>" or legacy "<name>"
+	statePath   string
+	lockPath    string
+	markers     *sessionMarkers
+	listErr     error // error inspecting the session directory or its markers
+	// flat is the same storage key's pre-upgrade <key>.json target, folded
+	// into this directory target so the session gets one effective status.
+	flat *scanTarget
+}
+
+func newDirScanTarget(sessionsDir, name string, m *sessionMarkers, listErr error) *scanTarget {
+	sessionDir := filepath.Join(sessionsDir, name)
+	return &scanTarget{
+		displayName: name + "/" + sessionStateFileName,
+		fallbackID:  name,
+		statePath:   filepath.Join(sessionDir, sessionStateFileName),
+		lockPath:    filepath.Join(sessionDir, sessionLockFileName),
+		markers:     m,
+		listErr:     listErr,
+	}
+}
+
+func newFlatScanTarget(sessionsDir, base string, m *sessionMarkers) *scanTarget {
+	statePath := filepath.Join(sessionsDir, base)
+	return &scanTarget{
+		displayName: base,
+		fallbackID:  strings.TrimSuffix(base, ".json"),
+		statePath:   statePath,
+		lockPath:    statePath + ".lock",
+		markers:     m,
+	}
+}
+
+func removeStaleTempFile(path string, entry os.DirEntry) {
+	if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		return
+	}
+	if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > 5*time.Minute {
+		_ = os.Remove(path)
+	}
+}
+
 // ScanSessions reads every session file and folds in its taint and abort
 // markers with the same semantics as LoadSession, so a session that exists
-// only as a marker is listed too. As in LoadSession, all markers are read
-// before any session file (invariant 5 in marker.go), and a marker-only
-// session's file is read too, since a merge may have created it meanwhile.
-// Valid, non-expired sessions are returned in Active, ordered by file name;
-// expired sessions and stale temp files are removed; files that cannot be
-// read or decoded are returned in Unreadable and left in place.
+// only as a marker is listed too. It scans both per-session directories and
+// pre-upgrade flat files from prior versions. As in LoadSession, all markers
+// are read before any session file (invariant 5 in marker.go), and a
+// marker-only session's file is read too, since a merge may have created it
+// meanwhile. Valid, non-expired sessions are returned in Active, ordered by
+// name; expired sessions and stale temp files are removed; unreadable files
+// and symlinked session entries are returned in Unreadable and left in place.
 func ScanSessions() (*SessionScan, error) {
 	scan := &SessionScan{}
 	sessionsDir := GetSessionsDir()
@@ -657,58 +911,233 @@ func ScanSessions() (*SessionScan, error) {
 		}
 		return nil, fmt.Errorf("failed to read sessions directory: %w", err)
 	}
-	markers := groupMarkers(entries)
-	signals := map[string]*markerSignals{}
-	signalErrs := map[string]error{}
-	for name, m := range markers {
-		if signals[name], err = m.read(); err != nil {
-			signalErrs[name] = err
-		}
+
+	targets := map[string]*scanTarget{}
+
+	// 1. Collect per-session directories and pre-upgrade flat entries.
+	flatMarkers := groupMarkers(entries)
+	for base, m := range flatMarkers {
+		targets[base] = newFlatScanTarget(sessionsDir, base, m)
 	}
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.Contains(name, ".tmp.") {
-			if entry.IsDir() {
+		fullPath := filepath.Join(sessionsDir, name)
+		if entry.Type()&os.ModeSymlink != 0 {
+			if name == sweepStampName || name == flatCheckName || legacySessionHash.MatchString(name) || isLegacySessionFile(name) {
 				continue
 			}
-			if info, err := entry.Info(); err == nil {
-				if time.Since(info.ModTime()) > 5*time.Minute {
-					_ = os.Remove(filepath.Join(sessionsDir, name))
+			symErr := fmt.Errorf("refusing symlink session entry %s", fullPath)
+			if base, _, ok := parseMarkerName(name); ok {
+				// Key a refused flat marker by its storage key, so its
+				// session reports one unreadable status.
+				if isLegacySessionFile(base) {
+					continue
 				}
+				if t := targets[base]; t != nil {
+					if t.listErr == nil {
+						t.listErr = symErr
+					}
+				} else {
+					t = newFlatScanTarget(sessionsDir, base, &sessionMarkers{})
+					t.listErr = symErr
+					targets[base] = t
+				}
+				continue
+			}
+			targets[name] = &scanTarget{
+				displayName: name,
+				fallbackID:  strings.TrimSuffix(name, ".json"),
+				listErr:     fmt.Errorf("refusing symlink session entry %s", fullPath),
 			}
 			continue
 		}
-		if strings.HasSuffix(name, ".json") && !isLegacySessionFile(name) && markers[name] == nil {
-			markers[name] = &sessionMarkers{}
+		if entry.IsDir() {
+			if legacySessionHash.MatchString(name) {
+				continue
+			}
+			subEntries, subErr := os.ReadDir(fullPath)
+			if subErr != nil {
+				if os.IsNotExist(subErr) {
+					continue
+				}
+				tgt := newDirScanTarget(sessionsDir, name, nil, fmt.Errorf("failed to read session directory: %w", subErr))
+				targets[tgt.displayName] = tgt
+				continue
+			}
+			m := &sessionMarkers{}
+			hasState := false
+			var listErr error
+			for _, sub := range subEntries {
+				subName := sub.Name()
+				subPath := filepath.Join(fullPath, subName)
+				if strings.Contains(subName, ".tmp.") {
+					removeStaleTempFile(subPath, sub)
+					continue
+				}
+				if subName == sessionStateFileName {
+					hasState = true
+					continue
+				}
+				if kind, ok := parseSessionMarkerName(subName); ok {
+					if sub.Type()&os.ModeSymlink != 0 {
+						listErr = fmt.Errorf("refusing symlink marker %s", subPath)
+						continue
+					}
+					if !sub.Type().IsRegular() {
+						continue
+					}
+					m.Paths = append(m.Paths, subPath)
+					if kind == taintMarkerKind {
+						m.taint = append(m.taint, subPath)
+					} else {
+						m.abort = append(m.abort, subPath)
+					}
+				}
+			}
+			if !hasState && len(m.Paths) == 0 && listErr == nil {
+				continue
+			}
+			tgt := newDirScanTarget(sessionsDir, name, m, listErr)
+			targets[tgt.displayName] = tgt
+			continue
+		}
+
+		if isSessionKeyName(name) {
+			// A non-directory at a session's directory path: the gate holds
+			// the session, so report it rather than omit it.
+			targets[name] = &scanTarget{
+				displayName: name,
+				fallbackID:  name,
+				listErr:     fmt.Errorf("session directory path is not a directory: %s", fullPath),
+			}
+			continue
+		}
+
+		// Pre-upgrade flat files in sessionsDir.
+		if strings.Contains(name, ".tmp.") {
+			removeStaleTempFile(fullPath, entry)
+			continue
+		}
+		if strings.HasSuffix(name, ".json") && !isLegacySessionFile(name) && targets[name] == nil {
+			targets[name] = newFlatScanTarget(sessionsDir, name, &sessionMarkers{})
 		}
 	}
 
-	for _, name := range sortedBases(markers) {
-		fullPath := filepath.Join(sessionsDir, name)
-		state, expired, err := readSessionFile(fullPath)
-		if err != nil {
-			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: name, Err: err})
+	// Fold a flat <key>.json target into its storage key's directory entry
+	// (or refused symlink entry), as LoadSession merges both layouts.
+	for key, tgt := range targets {
+		if key != tgt.fallbackID+".json" {
 			continue
 		}
-		if expired {
-			if state, err = reapExpiredSession(fullPath); err != nil {
-				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: name, Err: err})
+		for _, dirKey := range []string{tgt.fallbackID + "/" + sessionStateFileName, tgt.fallbackID} {
+			if d := targets[dirKey]; d != nil {
+				d.flat = tgt
+				delete(targets, key)
+				break
+			}
+		}
+	}
+
+	// 2. Read all markers before reading any session state file (invariant 5).
+	signals := make(map[string]*markerSignals, len(targets))
+	signalErrs := make(map[string]error)
+	for key, tgt := range targets {
+		if tgt.listErr == nil && tgt.flat != nil {
+			tgt.listErr = tgt.flat.listErr
+		}
+		if tgt.listErr != nil {
+			signalErrs[key] = tgt.listErr
+			continue
+		}
+		m := tgt.markers
+		if tgt.flat != nil {
+			m = mergeMarkers(m, tgt.flat.markers)
+		}
+		if m != nil && len(m.Paths) > 0 {
+			sig, err := m.read()
+			if err != nil {
+				signalErrs[key] = err
+			} else {
+				signals[key] = sig
+			}
+		}
+	}
+
+	// 3. Read session state files in deterministic order.
+	keys := make([]string, 0, len(targets))
+	for k := range targets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		tgt := targets[key]
+		if err := signalErrs[key]; err != nil {
+			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.displayName, Err: err})
+			continue
+		}
+		// Promotion publishes directory state before removing the flat source,
+		// so read the flat file first.
+		var flatState *SessionState
+		var err error
+		if tgt.flat != nil {
+			if flatState, err = readScanState(tgt.flat); err != nil {
+				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.flat.displayName, Err: err})
 				continue
 			}
 		}
-		if err := signalErrs[name]; err != nil {
-			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: name, Err: err})
+		state, err := readScanState(tgt)
+		if err != nil {
+			scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: tgt.displayName, Err: err})
 			continue
 		}
-		if sig := signals[name]; sig != nil {
-			state = sig.apply(state, strings.TrimSuffix(name, ".json"))
+		state = mergeFlatState(state, flatState)
+		// A promotion may have created the directory after the root listing.
+		// Follow only valid storage keys, including already-hashed IDs.
+		if state == nil && key == tgt.fallbackID+".json" &&
+			safeSessionIDRegex.MatchString(tgt.fallbackID) && targets[tgt.fallbackID+"/"+sessionStateFileName] == nil {
+			state, err = readPromotedSession(sessionsDir, tgt.fallbackID)
+			if err != nil {
+				scan.Unreadable = append(scan.Unreadable, UnreadableSession{FileName: key, Err: err})
+				continue
+			}
+		}
+		if sig := signals[key]; sig != nil {
+			state = sig.apply(state, tgt.fallbackID)
 		}
 		if state != nil {
 			scan.Active = append(scan.Active, state)
 		}
 	}
 	return scan, nil
+}
+
+// readScanState reads a scan target's state file, reaping it if expired.
+func readScanState(tgt *scanTarget) (*SessionState, error) {
+	state, expired, err := readSessionFile(tgt.statePath)
+	if err != nil || !expired {
+		return state, err
+	}
+	return reapExpiredSession(tgt.statePath, tgt.lockPath)
+}
+
+// readPromotedSession uses the storage key directly to avoid hashing it twice.
+func readPromotedSession(root, key string) (*SessionState, error) {
+	dir := filepath.Join(root, key)
+	m, err := markersInDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := m.read()
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := readSessionFile(filepath.Join(dir, sessionStateFileName))
+	if err != nil {
+		return nil, err
+	}
+	return sig.apply(state, key), nil
 }
 
 // IsJevguardPath checks if a given file path is located inside ~/.jevguard or targets the security cache.

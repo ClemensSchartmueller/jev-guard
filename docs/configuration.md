@@ -33,10 +33,11 @@ The same directory holds the binary, trust registry, and session data:
     │       ├── .sweep                     # Judgment cache sweep coordination lock/stamp
     │       └── .sweep.state               # Multi-pass sweep resume position and live entries counted by expiry
     ├── sessions/
-    │   ├── <session_hash>.json           # Ephemeral, atomic session intent cache
-    │   ├── <session_hash>.json.lock      # Per-session write lock
-    │   ├── <session_hash>.json.taint.*   # Taint and abort markers (see security model)
-    │   ├── <session_hash>.json.abort.*
+    │   ├── <session-key>/
+    │   │   ├── state.json                # Ephemeral, atomic session intent cache
+    │   │   ├── session.lock              # Per-session write lock
+    │   │   ├── taint.<event-id>          # Taint and abort markers (see security model)
+    │   │   └── abort.<event-id>
     │   └── .sweep                        # Cleanup sweep coordination: last run time and resume position
     └── trusted-project-configs.json      # Approved project config digests, if configured
 ```
