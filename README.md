@@ -120,7 +120,7 @@ Run `jev-guard init` after upgrading to apply the current hook commands and time
      ✅ ALLOW / ⚠️ ASK / ⛔ DENY  ──▶  translated into each agent's hook format
 ```
 
-Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent in `enforcing` mode, interactive or autonomous (in `audit` mode it is converted to `ALLOW`; exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` with exit code 0 in Codex; see the [per-agent response table](docs/security-model.md#behavior-per-agent)). In `enforcing` mode that is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` for a built-in tool in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. An `ALLOW` for an MCP call in Claude Code or Codex produces no output (exit code 0), so the agent's own permission rules still decide whether it runs. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
+Each agent receives the verdict in its own protocol. In Claude Code and Codex, `ASK` becomes a block with the reason sent to the agent in `enforcing` mode, interactive or autonomous (in `audit` mode it is converted to `ALLOW`; exit code 2 in Claude Code, a JSON `permissionDecision: "deny"` with exit code 0 in Codex; see the [per-agent response table](docs/security-model.md#behavior-per-agent)). In `enforcing` mode that is also why bypass flags such as `--dangerously-skip-permissions` and `--yolo` cannot skip it. An `ALLOW` for a built-in tool in Claude Code is sent as `permissionDecision: "allow"`, which pre-approves the tool call so Claude Code does not prompt for it. An `ALLOW` for an MCP call in Claude Code, and every `ALLOW` in Codex, produces no output (exit code 0), so the agent's own permission rules still decide whether it runs. In Antigravity, `ASK` becomes `force_ask`, which prompts you even in Turbo mode.
 
 Your stated intent comes from your latest prompt: through hooks in Claude Code and Codex, and in Antigravity only if you opt in to reading the conversation transcript ([details and risk](docs/security-model.md#intent-per-agent)). If it is missing or unusable, `jev-guard` decides without it.
 
@@ -172,7 +172,7 @@ The most common changes:
 - **`mode`**: `"enforcing"` (default) or `"audit"` (log only, never block).
 - **`sensitive_files`**: extra file patterns that always need confirmation.
 - **`trusted_commands`**: command prefixes eligible for the fast path. Built-in prefixes accept only supported inspection options.
-- **`audit_log_path`**: write every decision to a JSONL log.
+- **`audit_log_path`**: write every decision to a JSONL log. Windows leaves the log unbounded unless you set a positive `audit_log_max_bytes`. Check inherited folder permissions before enabling rotation. Other supported platforms rotate at 25 MiB by default. Set `audit_log_max_bytes` to `-1` to keep every entry, or to `0` to turn the audit log off.
 - **`taint_mode`**: `"off"`, `"audit"` (default) or `"enforce"`, for sessions that read web or MCP output.
 - **`judgment_cache_*`**: user-config-only controls for the cross-session semantic judgment disk cache (`judgment_cache_enabled`, `judgment_cache_ttl_seconds`, `judgment_cache_max_entries`, `judgment_cache_max_bytes`; enabled by default with a 300 s TTL, 512 entries, and 4 MiB cap).
 

@@ -2,12 +2,14 @@ package fastpath
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/harness"
 )
 
@@ -171,6 +173,56 @@ func TestSearchPatternOutsideWorkspaceIsNotAllowed(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("relative symlink prefix", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outsideDir, "canary.go"), []byte("package canary"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkName := "extlink"
+		linkOrSkip(t, outsideDir, filepath.Join(root, linkName))
+
+		subDir := filepath.Join(root, "sub")
+		if err := os.MkdirAll(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkOrSkip(t, outsideDir, filepath.Join(subDir, linkName))
+
+		relPattern := linkName + "/*.go"
+		dotRelPattern := "./" + relPattern
+		braceRelPattern := "{" + linkName + ",src}/*.go"
+
+		symlinkCases := map[string]*harness.NormalizedToolCall{
+			"Glob relative link":          claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": relPattern, "path": root}),
+			"Glob dot relative link":      claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": dotRelPattern, "path": root}),
+			"Glob brace relative link":    claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": braceRelPattern, "path": root}),
+			"Glob subdir target link":     claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": relPattern, "path": subDir}),
+			"Glob rel subdir target link": claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": relPattern, "path": "sub"}),
+			"Grep relative link":          claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "MARKER", "path": root, "glob": relPattern}),
+			"Grep dot relative link":      claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "MARKER", "path": root, "glob": dotRelPattern}),
+			"Grep brace relative link":    claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "MARKER", "path": root, "glob": braceRelPattern}),
+			"Grep subdir target link":     claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "MARKER", "path": subDir, "glob": relPattern}),
+			"grep_search relative link":   antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": root, "Query": "MARKER", "Includes": []interface{}{relPattern}}),
+			"grep_search dot link":        antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": root, "Query": "MARKER", "Includes": []interface{}{dotRelPattern}}),
+			"grep_search brace link":      antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": root, "Query": "MARKER", "Includes": []interface{}{braceRelPattern}}),
+			"grep_search subdir link":     antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": subDir, "Query": "MARKER", "Includes": []interface{}{relPattern}}),
+			"find_by_name relative link":  antigravitySearchCall(t, root, "find_by_name", map[string]interface{}{"SearchDirectory": root, "Pattern": relPattern}),
+			"find_by_name dot link":       antigravitySearchCall(t, root, "find_by_name", map[string]interface{}{"SearchDirectory": root, "Pattern": dotRelPattern}),
+			"find_by_name brace link":     antigravitySearchCall(t, root, "find_by_name", map[string]interface{}{"SearchDirectory": root, "Pattern": braceRelPattern}),
+			"find_by_name subdir link":    antigravitySearchCall(t, root, "find_by_name", map[string]interface{}{"SearchDirectory": subDir, "Pattern": relPattern}),
+		}
+		if runtime.GOOS == "windows" {
+			symlinkCases["Glob backslash relative link"] = claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": linkName + `\*.go`, "path": root})
+		}
+		for name, call := range symlinkCases {
+			t.Run(name, func(t *testing.T) {
+				result := NewDefaultFilter().Evaluate(call)
+				if result == nil || result.Decision != harness.DecisionAsk || result.Source != "fastpath_boundary" {
+					t.Fatalf("expected fastpath_boundary ASK, got %+v", result)
+				}
+			})
+		}
+	})
 }
 
 // Invariants 3 and 4: narrow filters, contained absolute patterns and Grep's content pattern
@@ -181,6 +233,7 @@ func TestNarrowSearchFiltersStayAllowed(t *testing.T) {
 	inside := filepath.ToSlash(filepath.Join(root, "src")) + "/**/*.go"
 	cases := map[string]*harness.NormalizedToolCall{
 		"Grep glob go":              claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "glob": "*.go"}),
+		"Grep glob src go":          claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "glob": "src/*.go"}),
 		"Grep glob ts tree":         claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "glob": "src/**/*.ts"}),
 		"Grep glob brace":           claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "glob": "*.{ts,tsx}"}),
 		"Grep glob list":            claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "glob": "*.go *.md,*.ts"}),
@@ -188,8 +241,10 @@ func TestNarrowSearchFiltersStayAllowed(t *testing.T) {
 		"Grep type go":              claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": root, "type": "go"}),
 		"Grep content regex .env":   claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": ".env", "path": root, "glob": "*.go"}),
 		"Grep single file":          claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": filepath.Join(root, "main.go")}),
+		"Grep single file glob":     claudeSearchCall(t, root, "Grep", map[string]interface{}{"pattern": "func", "path": filepath.Join(root, "main.go"), "glob": "main.go"}),
 		"grep_search single file":   antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": filepath.Join(root, "main.go"), "Query": "func"}),
 		"Glob md":                   claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": "**/*.md", "path": root}),
+		"Glob src go":               claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": "src/*.go", "path": root}),
 		"Glob absolute inside":      claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": inside, "path": root}),
 		"grep_search Includes go":   antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": root, "Query": "func", "Includes": []interface{}{"*.go", "*.md"}}),
 		"grep_search Excludes env":  antigravitySearchCall(t, root, "grep_search", map[string]interface{}{"SearchPath": root, "Query": "func", "Includes": []interface{}{"*.go"}, "Excludes": []interface{}{".env*"}}),
@@ -204,5 +259,105 @@ func TestNarrowSearchFiltersStayAllowed(t *testing.T) {
 				t.Fatalf("expected trusted ALLOW, got %+v", result)
 			}
 		})
+	}
+}
+
+func TestStaticGlobPrefixes(t *testing.T) {
+	t.Parallel()
+	relCases := []struct {
+		in, want string
+	}{
+		{"*.go", ""},
+		{"**/*.md", ""},
+		{"{extlink,src}/*.go", ""},
+		{"extlink/*.go", "extlink"},
+		{"./extlink/*.go", "./extlink"},
+		{"sub/extlink/*.go", "sub/extlink"},
+		{"extlink/canary.go", "extlink/canary.go"},
+		{"", ""},
+	}
+	for _, tc := range relCases {
+		if got := staticRelativeGlobPrefix(tc.in); got != tc.want {
+			t.Errorf("staticRelativeGlobPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	absCases := []struct {
+		in, want string
+	}{
+		{"/*.go", "/"},
+		{"/tmp/foo/*.go", "/tmp/foo"},
+		{"C:/*.go", "C:/"},
+		{"C:/foo/*.go", "C:/foo"},
+	}
+	for _, tc := range absCases {
+		if got := staticGlobPrefix(tc.in); got != tc.want {
+			t.Errorf("staticGlobPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+type relativeLimitChecker struct {
+	targetPrefix string
+}
+
+func (c relativeLimitChecker) IsPathContained(targetPath string, _ string) (bool, error) {
+	if targetPath == c.targetPrefix {
+		return false, boundary.ErrResolutionLimit
+	}
+	return true, nil
+}
+
+func TestRelativeSearchFilterPropagatesResolutionLimit(t *testing.T) {
+	t.Parallel()
+	root := searchWorkspace(t)
+	call := claudeSearchCall(t, root, "Glob", map[string]interface{}{"pattern": "extlink/*.go", "path": root})
+	filter := NewFilter(relativeLimitChecker{targetPrefix: "extlink"}, nil)
+	result := filter.Evaluate(call)
+	if result == nil || result.Decision != harness.DecisionAsk || result.Source != sourceBoundaryLimit {
+		t.Fatalf("expected boundary_limit ASK, got %+v", result)
+	}
+	if _, _, err := filter.checkSearchFilters(call, newScopedEvaluation()); !errors.Is(err, boundary.ErrResolutionLimit) {
+		t.Fatalf("expected boundary.ErrResolutionLimit, got %v", err)
+	}
+}
+
+func TestRelativeFilterFileParentPreservesSymlinkTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX path traversal")
+	}
+	root := t.TempDir()
+	deep := filepath.Join(root, "nested", "deep")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "nested", "main.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deep, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	call := claudeSearchCall(t, root, "Grep", map[string]interface{}{"path": "link/../main.go", "pattern": "func", "glob": "main.go"})
+	if got := NewDefaultFilter().Evaluate(call); got == nil || got.Decision != harness.DecisionAllow {
+		t.Fatalf("expected contained file ALLOW, got %+v", got)
+	}
+}
+
+func TestRelativeFilterBaseLookupBudget(t *testing.T) {
+	root := searchWorkspace(t)
+	call := claudeSearchCall(t, root, "Glob", map[string]interface{}{"path": root, "pattern": "{src,lib}/*.go,docs/*.md"})
+	filter := NewFilter(relativeLimitChecker{}, nil)
+	for _, remaining := range []int{0, boundary.ResolvePathLength(root)} {
+		e := newScopedEvaluation()
+		if err := e.Paths.ChargeWork(boundary.WorkBudget - remaining); err != nil {
+			t.Fatal(err)
+		}
+		reason, _, err := filter.checkSearchFilters(call, e)
+		if remaining == 0 && !errors.Is(err, boundary.ErrResolutionLimit) || remaining > 0 && (err != nil || reason != "") {
+			t.Fatalf("remaining %d: reason %q, err %v", remaining, reason, err)
+		}
 	}
 }

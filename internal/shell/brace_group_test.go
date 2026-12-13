@@ -1,4 +1,4 @@
-package fastpath
+package shell
 
 import (
 	"math/rand"

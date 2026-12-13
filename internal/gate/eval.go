@@ -282,7 +282,7 @@ func evaluate(o *evalOptions, stdin io.Reader, stdout, stderr io.Writer, runOpts
 	// One path resolution budget for the whole evaluation, as in the hook (runGate).
 	cfg := defaultConfigLoader(runOpts.loadConfig)(call)
 	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
-	tampering := e.CheckAntiTampering(call)
+	tampering := checkGateTampering(e, call, cfg)
 	intent := applyEvalIntent(call, cfg, o.intent)
 	var trace *gateTrace
 	// Anti-tampering outranks the aborted-session hold, as in the hook.

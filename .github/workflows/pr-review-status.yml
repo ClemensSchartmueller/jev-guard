@@ -1,0 +1,697 @@
+name: Sync PR review status
+
+# Keeps the mutually exclusive pr:* review-status labels in sync with
+# CodeRabbit check runs, review threads, human reviews, and CI status.
+#
+# Locked down on purpose: it never checks out or runs repository code, only
+# reads GitHub metadata, provisions the decision label and updates pr:* labels. The
+# decision filter below is tested by scripts/test-pr-review-status.sh, which
+# extracts it from this file.
+#
+# CodeRabbit issue comments trigger reconciliation directly, including edits.
+# issue_comment, check_run, workflow_run, and workflow_dispatch run from the
+# default branch's copy of this file. Pull request and review events arrive
+# via the zero-permission Relay PR event workflow (pr-review-relay.yml), so
+# this job never executes from a PR merge ref. Do not add pull_request_target
+# here: GitHub's default Actions event policy blocks it in public
+# repositories, so such runs end in startup_failure.
+
+on:
+  issue_comment:
+    types: [created, edited]
+  check_run:
+    types: [created, completed]
+  workflow_run:
+    workflows: [CI, Relay PR event]
+    types: [in_progress, completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to reconcile (leave empty for all open PRs)'
+        required: false
+        type: string
+
+jobs:
+  resolve:
+    name: Resolve PR targets
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null &&
+       (github.event.comment.user.login == 'coderabbitai[bot]' || github.event.comment.user.login == 'coderabbitai')) ||
+      (github.event_name == 'check_run' &&
+        github.event.check_run.name == 'CodeRabbit' &&
+        github.event.check_run.app.slug == 'coderabbitai') ||
+      (github.event_name == 'workflow_run' &&
+        ((github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'pull_request') ||
+         (github.event.workflow_run.name == 'Relay PR event' &&
+          (github.event.workflow_run.event == 'pull_request' ||
+           github.event.workflow_run.event == 'pull_request_review') &&
+          github.event.action == 'completed' &&
+          github.event.workflow_run.conclusion == 'success')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.resolve.outputs.prs }}
+    steps:
+      - name: Resolve target PR numbers
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_PR: ${{ github.event.issue.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          CHECK_RUN_PRS: ${{ toJSON(github.event.check_run.pull_requests) }}
+          CHECK_RUN_SHA: ${{ github.event.check_run.head_sha }}
+          WORKFLOW_RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+
+          open_prs_matching_sha() {
+            local sha="${1:-}"
+            local cursor=""
+            local -a cursor_args=()
+            local page
+            local query='query($owner: String!, $repo: String!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, first: 100, after: $cursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { number headRefOid }
+                }
+              }
+            }'
+
+            while :; do
+              page="$(gh api graphql -f query="$query" -f owner="$owner" -f repo="$repo" "${cursor_args[@]}" --jq '.data.repository.pullRequests')"
+              if [[ -n "$sha" ]]; then
+                jq -r --arg sha "$sha" '.nodes[] | select(.headRefOid == $sha) | .number' <<< "$page"
+              else
+                jq -r '.nodes[].number' <<< "$page"
+              fi
+              if [[ "$(jq -r '.pageInfo.hasNextPage' <<< "$page")" != "true" ]]; then
+                break
+              fi
+              cursor="$(jq -r '.pageInfo.endCursor' <<< "$page")"
+              cursor_args=(-f "cursor=$cursor")
+            done
+          }
+
+          resolve_target_prs() {
+            local prs=""
+            case "$EVENT_NAME" in
+              issue_comment)
+                echo "$COMMENT_PR"
+                ;;
+              check_run)
+                prs="$(jq -r '.[].number // empty' <<< "${CHECK_RUN_PRS:-[]}")"
+                if [[ -n "$prs" ]]; then
+                  printf '%s\n' "$prs"
+                elif [[ -n "${CHECK_RUN_SHA:-}" ]]; then
+                  open_prs_matching_sha "$CHECK_RUN_SHA"
+                fi
+                ;;
+              workflow_run)
+                prs="$(jq -r '.[].number // empty' <<< "${WORKFLOW_RUN_PRS:-[]}")"
+                if [[ -n "$prs" ]]; then
+                  printf '%s\n' "$prs"
+                elif [[ -n "${WORKFLOW_RUN_SHA:-}" ]]; then
+                  open_prs_matching_sha "$WORKFLOW_RUN_SHA"
+                fi
+                ;;
+              workflow_dispatch)
+                if [[ -n "${INPUT_PR_NUMBER:-}" ]]; then
+                  if [[ ! "$INPUT_PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+                    echo "error: pr_number must be a positive integer" >&2
+                    exit 1
+                  fi
+                  printf '%s\n' "$INPUT_PR_NUMBER"
+                else
+                  open_prs_matching_sha ""
+                fi
+                ;;
+              *)
+                echo "Unsupported event: $EVENT_NAME" >&2
+                exit 1
+                ;;
+            esac
+          }
+
+          targets_file="$RUNNER_TEMP/targets.txt"
+          resolve_target_prs > "$targets_file"
+
+          prs_json="$(jq -Rsc 'split("\n") | map(select(length > 0) | tonumber) | unique | sort' "$targets_file")"
+          count="$(jq 'length' <<< "$prs_json")"
+          if (( count > 256 )); then
+            echo "error: resolved $count PRs, exceeding GitHub Actions matrix limit of 256" >&2
+            exit 1
+          fi
+
+          echo "Resolved target PRs: $prs_json"
+          echo "prs=$prs_json" >> "$GITHUB_OUTPUT"
+
+  sync:
+    name: Sync PR review status
+    needs: resolve
+    if: needs.resolve.result == 'success' && needs.resolve.outputs.prs != '[]' && needs.resolve.outputs.prs != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.resolve.outputs.prs) }}
+    concurrency:
+      group: pr-review-status-pr-${{ matrix.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Reconcile PR review status labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.pr }}
+          DECISION: |
+            # BEGIN decision
+            # Input: GraphQL pullRequest plus paginated issueComments
+            # Output: label changes, reason, managed labels and trial measurements
+            def managed_labels:
+              ["pr:ai-reviewing", "pr:needs-agent", "pr:needs-human-decision", "pr:ready-for-human", "pr:human-approved"];
+
+            def is_coderabbit:
+              (.author.login // "") | (. == "coderabbitai" or . == "coderabbitai[bot]");
+
+            # Normalize only the first header, including the legacy emoji layout.
+            # Unrecognized CodeRabbit feedback goes to a human, never a fix loop.
+            def severity:
+              (.body // "")
+              | sub("^\\s*(<!-- coderabbit-ai-generated:[^>]*-->\\s*)?"; "")
+              | split("\n")[0]
+              | gsub("<[^>]+>|[*_]"; "")
+              | sub("^[^a-zA-Z]*(Potential issue|Nitpick|Refactor suggestion)[^|]*\\|"; ""; "i")
+              | ascii_downcase
+              | [capture("^[^a-z]*(?<level>minor|trivial|major|critical)\\b").level][0] // "unknown";
+
+            def last_pause:
+              [(.issueComments // [])[]
+               | select(is_coderabbit and ((.body // "") | test("CodeRabbit paused automatic reviews"; "i")))
+               | (.updatedAt // .createdAt)] | max;
+
+            # The final commit in each autonomous fix push carries a numbered
+            # trailer. Rewriting its SHA does not create another round.
+            def fix_rounds:
+              [(.history.nodes // [])[].commit
+               | select((.message // "") | test("(^|\\n)CodeRabbit-Fix-Round: [12]\\s*$"))];
+
+            def is_human:
+              (.author.__typename // "") == "User"
+              and ((.author.login // "") | test("\\[bot\\]$") | not)
+              and (is_coderabbit | not);
+
+            def context_name:
+              if .__typename == "CheckRun" then (.name // "")
+              else (.context // "")
+              end;
+
+            def is_cr_context:
+              if .__typename == "CheckRun" then
+                (.name // "") == "CodeRabbit" and (.checkSuite.app.slug // "") == "coderabbitai"
+              else
+                (.context // "") == "CodeRabbit"
+                and ((.creator.login // "") | (. == "coderabbitai" or . == "coderabbitai[bot]"))
+              end;
+
+            def is_self_context:
+              .__typename == "CheckRun"
+              and (.checkSuite.app.slug // "") == "github-actions"
+              and ((.checkSuite.workflowRun.workflow.name // "") | IN("Sync PR review status", "Relay PR event", "Relay PR review event"));
+
+            def is_ci_workflow_context:
+              .__typename == "CheckRun"
+              and (.checkSuite.app.slug // "") == "github-actions"
+              and (.checkSuite.workflowRun.workflow.name // "") == "CI";
+
+            def context_publisher:
+              if .__typename == "CheckRun" then
+                "\(.checkSuite.app.slug // ""):\(.checkSuite.workflowRun.workflow.name // "")"
+              else
+                "status:\(.creator.login // "")"
+              end;
+
+            def context_in_progress:
+              if .__typename == "CheckRun" then (.status != "COMPLETED")
+              else ((.state // "") | IN("PENDING", "EXPECTED"))
+              end;
+
+            def context_sort_key:
+              if context_in_progress then "9999-99-99T99:99:99Z"
+              elif .__typename == "CheckRun" then (.completedAt // .startedAt // "")
+              else (.createdAt // "")
+              end;
+
+            def cr_context_failed:
+              if .__typename == "CheckRun" then
+                .status == "COMPLETED"
+                and ((.conclusion // "") | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE"))
+              else
+                ((.state // "") | IN("FAILURE", "ERROR"))
+              end;
+
+            def ci_context_failed:
+              if .__typename == "CheckRun" then
+                .status == "COMPLETED"
+                and ((.conclusion // "") | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE"))
+              else
+                ((.state // "") | IN("FAILURE", "ERROR"))
+              end;
+
+            def ci_context_succeeded:
+              if .__typename == "CheckRun" then
+                .status == "COMPLETED" and (.conclusion // "") == "SUCCESS"
+              else
+                (.state // "") == "SUCCESS"
+              end;
+
+            def ci_context_acceptable:
+              if .__typename == "CheckRun" then
+                .status == "COMPLETED"
+                and ((.conclusion // "") | IN("SUCCESS", "SKIPPED", "NEUTRAL"))
+              else
+                (.state // "") == "SUCCESS"
+              end;
+
+            if .state != "OPEN" then
+              {label: null, add: [], remove: [], reason: "pull request is not open (\(.state))"}
+            else
+              (.headRefOid // "") as $head
+              | ((.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) // []) as $contexts
+              | ($contexts | map(select(is_cr_context))) as $cr_contexts
+              | (if ($cr_contexts | length) > 0 then ($cr_contexts | sort_by(context_sort_key) | last) else null end) as $latest_cr
+              | ($contexts
+                  | map(select((is_cr_context | not) and (is_self_context | not)))
+                  | group_by([.__typename, context_publisher, context_name])
+                  | map(sort_by(context_sort_key) | last)) as $latest_ci
+              | ($latest_ci | map(select(is_ci_workflow_context))) as $ci_workflow_checks
+              | ($latest_ci | map(select(ci_context_failed) | context_name)) as $failed_ci
+              | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_human)]) as $human_opinions
+              | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_coderabbit)] | sort_by(.submittedAt // "") | last // null) as $cr_opinion
+              | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_coderabbit and ((.commit.oid // "") == $head))] | sort_by(.submittedAt // "") | last // null) as $cr_head_opinion
+              | [(.reviewThreads.nodes // [])[] | select(.isResolved == false)
+                  | .comments.nodes[0]] as $open_comments
+              | [$open_comments[] | select(is_coderabbit) | severity] as $bot_levels
+              | [(.reviews.nodes // [])[] | select(is_coderabbit and .submittedAt != null)] as $reviews
+              | fix_rounds as $fixes
+              | (($fixes | length) >= 2 or ($fixes | any(.message | test("2\\s*$")))) as $budget_exhausted
+              | last_pause as $last_pause
+              | ($last_pause != null and $last_pause >= ([$reviews[].submittedAt] | max // "")) as $paused
+              | ($paused or $budget_exhausted) as $stop_fixes
+              | (if $stop_fixes then "pr:needs-human-decision" else "pr:needs-agent" end) as $followup_label
+              | ([(.reviews.nodes // [])[]
+                  | select(is_coderabbit and ((.commit.oid // "") == $head) and ((.body // "") | contains("<!-- actionable-architecture-row:start -->")))]
+                  | length > 0) as $head_arch_finding
+              | (
+                  if .isDraft == true then
+                    {target: null, reason: "pull request is a draft"}
+                  elif ($cr_contexts | any(context_in_progress)) then
+                    {target: "pr:ai-reviewing", reason: "CodeRabbit review in progress"}
+                  elif ($human_opinions | any(.state == "CHANGES_REQUESTED")) then
+                    {target: "pr:needs-agent", reason: "human reviewer requested changes"}
+                  elif ($failed_ci | length) > 0 then
+                    {target: "pr:needs-agent", reason: "CI checks failing: \($failed_ci | join(", "))"}
+                  elif ($open_comments | any(is_coderabbit | not)) then
+                    {target: "pr:needs-agent", reason: "unresolved discussion from another reviewer"}
+                  elif ($cr_contexts | length) == 0 then
+                    {target: (if $stop_fixes then $followup_label else "pr:ai-reviewing" end), reason: "no CodeRabbit check on head"}
+                  elif ($latest_cr | cr_context_failed) then
+                    {target: $followup_label, reason: "CodeRabbit check failed"}
+                  elif ($cr_opinion.state // "") == "CHANGES_REQUESTED" then
+                    {target: $followup_label, reason: "CodeRabbit requested changes"}
+                  elif ($bot_levels | any(IN("major", "critical"))) then
+                    {target: $followup_label, reason: "unresolved CodeRabbit findings"}
+                  elif $head_arch_finding and ($cr_head_opinion.state // "") != "APPROVED" then
+                    {target: $followup_label, reason: "CodeRabbit reported an architecture finding on head"}
+                  elif ($bot_levels | any(. == "unknown")) then
+                    {target: "pr:needs-human-decision", reason: "unrecognized CodeRabbit severity"}
+                  elif $stop_fixes and ($latest_cr.conclusion | IN("SKIPPED", "NEUTRAL"))
+                       and ($reviews | any((.commit.oid // "") == $head) | not) then
+                    {target: "pr:needs-human-decision", reason: "CodeRabbit paused or skipped after review budget"}
+                  elif ($latest_ci | any(context_in_progress)) then
+                    {target: null, reason: "waiting for CI checks to complete"}
+                  elif ((.baseRefName // "") == "main") and (($ci_workflow_checks | length) == 0) then
+                    {target: null, reason: "waiting for CI workflow checks on head"}
+                  elif ((.baseRefName // "") == "main") and ((($ci_workflow_checks | all(ci_context_acceptable)) and ($ci_workflow_checks | any(ci_context_succeeded))) | not) then
+                    {target: "pr:needs-agent", reason: "CI workflow did not pass on head"}
+                  elif ($latest_ci | all(ci_context_acceptable) | not) then
+                    {target: "pr:needs-agent", reason: "check did not pass on head"}
+                  elif ($human_opinions | any(.state == "APPROVED" and ((.commit.oid // "") == $head))) then
+                    {target: "pr:human-approved", reason: "approved by a human reviewer on head"}
+                  else
+                    {target: "pr:ready-for-human", reason: "no blocking findings and CI passing"}
+                  end
+                ) as $outcome
+              | $outcome.target as $target
+              | ([(.labels.nodes // [])[] | .name]) as $current_labels
+              | ($current_labels | map(select(. as $l | managed_labels | index($l) != null))) as $current_managed
+              | (if $target == null then []
+                 elif ($current_labels | index($target)) != null then []
+                 else [$target]
+                 end) as $add
+              | ($current_managed | map(select(. != $target))) as $remove
+              | ($reviews | map(select(.commit.oid != null)) | group_by(.commit.oid)
+                 | map(min_by(.submittedAt)) | sort_by(.submittedAt)) as $reviewed_heads
+              | $reviewed_heads[1].submittedAt as $second_review
+              | {label: $target, add: $add, remove: $remove, reason: $outcome.reason,
+                 managed: managed_labels,
+                 metrics: {
+                   reviews: ($reviewed_heads | length), fix_pushes: ($fixes | length),
+                   reviewed_head: ($reviewed_heads | any(.commit.oid == $head)),
+                   ready_at: (.readyEvents.nodes[0].createdAt // .createdAt),
+                   late_serious: (if $second_review == null then 0 else
+                     [(.reviewThreads.nodes // [])[].comments.nodes[0]
+                      | select(is_coderabbit and .createdAt > $second_review and (severity | IN("major", "critical")))]
+                     | length end)
+                 }}
+            end
+            # END decision
+        run: |
+          set -euo pipefail
+
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+
+          fetch_pr_json() {
+            local pr="$1"
+            local out_file="$2"
+            local cursor
+            local page_file="$out_file.page.json"
+            local pr_query='query($owner: String!, $repo: String!, $pr: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  number
+                  state
+                  isDraft
+                  baseRefName
+                  headRefOid
+                  createdAt
+                  readyEvents: timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) {
+                    nodes { ... on ReadyForReviewEvent { createdAt } }
+                  }
+                  history: commits(first: 100) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { commit { message } }
+                  }
+                  labels(first: 100) {
+                    nodes { name }
+                  }
+                  latestOpinionatedReviews(first: 50) {
+                    nodes {
+                      author { __typename login }
+                      state
+                      commit { oid }
+                      submittedAt
+                    }
+                  }
+                  reviews(first: 100) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      author { __typename login }
+                      state
+                      commit { oid }
+                      body
+                      submittedAt
+                    }
+                  }
+                  reviewThreads(first: 100) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      isResolved
+                      comments(first: 1) { nodes { author { login } body createdAt } }
+                    }
+                  }
+                  commits(last: 1) {
+                    nodes {
+                      commit {
+                        oid
+                        statusCheckRollup {
+                          contexts(first: 100) {
+                            pageInfo { hasNextPage endCursor }
+                            nodes {
+                              __typename
+                              ... on CheckRun {
+                                name
+                                status
+                                conclusion
+                                startedAt
+                                completedAt
+                                checkSuite {
+                                  app { slug }
+                                  workflowRun {
+                                    workflow { name }
+                                  }
+                                }
+                              }
+                              ... on StatusContext {
+                                context
+                                state
+                                createdAt
+                                creator { login }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }'
+            local reviews_query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  reviews(first: 100, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      author { __typename login }
+                      state
+                      commit { oid }
+                      body
+                      submittedAt
+                    }
+                  }
+                }
+              }
+            }'
+            local threads_query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  reviewThreads(first: 100, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      isResolved
+                      comments(first: 1) { nodes { author { login } body createdAt } }
+                    }
+                  }
+                }
+              }
+            }'
+            local contexts_query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  commits(last: 1) {
+                    nodes {
+                      commit {
+                        statusCheckRollup {
+                          contexts(first: 100, after: $cursor) {
+                            pageInfo { hasNextPage endCursor }
+                            nodes {
+                              __typename
+                              ... on CheckRun {
+                                name
+                                status
+                                conclusion
+                                startedAt
+                                completedAt
+                                checkSuite {
+                                  app { slug }
+                                  workflowRun {
+                                    workflow { name }
+                                  }
+                                }
+                              }
+                              ... on StatusContext {
+                                context
+                                state
+                                createdAt
+                                creator { login }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }'
+
+            gh api graphql -f query="$pr_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" --jq '.data.repository.pullRequest' > "$out_file"
+
+            while [[ "$(jq -r '.reviews.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.reviews.pageInfo.endCursor' "$out_file")"
+              gh api graphql -f query="$reviews_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviews' > "$page_file"
+              jq --slurpfile page "$page_file" '.reviews.nodes += $page[0].nodes | .reviews.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
+            while [[ "$(jq -r '.reviewThreads.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.reviewThreads.pageInfo.endCursor' "$out_file")"
+              gh api graphql -f query="$threads_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.reviewThreads' > "$page_file"
+              jq --slurpfile page "$page_file" '.reviewThreads.nodes += $page[0].nodes | .reviewThreads.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
+            while [[ "$(jq -r '.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.endCursor' "$out_file")"
+              gh api graphql -f query="$contexts_query" -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts' > "$page_file"
+              jq --slurpfile page "$page_file" '.commits.nodes[0].commit.statusCheckRollup.contexts.nodes += $page[0].nodes | .commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
+            while [[ "$(jq -r '.history.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.history.pageInfo.endCursor' "$out_file")"
+              gh api graphql -f query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    commits(first: 100, after: $cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { commit { message } }
+                    }
+                  }
+                }
+              }' -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.commits' > "$page_file"
+              jq --slurpfile page "$page_file" '.history.nodes += $page[0].nodes | .history.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
+            # Walkthrough edits can announce a pause long after creation.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" \
+              --jq '.[] | {author: {login: .user.login}, body, createdAt: .created_at, updatedAt: .updated_at}' > "$page_file"
+            jq --slurpfile comments "$page_file" '.issueComments = $comments' "$out_file" > "$out_file.tmp"
+            mv "$out_file.tmp" "$out_file"
+            rm -f "$page_file"
+          }
+
+          apply_and_verify_labels() {
+            local pr="$1"
+            local pr_file="$RUNNER_TEMP/pr-$pr.json"
+            local verify_file="$RUNNER_TEMP/pr-$pr-verify.json"
+            local decision label reason lbl encoded err
+            local actual_managed expected_managed verify_decision verify_expected verify_state
+            local attempt write_failed last_failure=""
+
+            fetch_pr_json "$pr" "$pr_file"
+
+            for attempt in 1 2 3; do
+              decision="$(jq -c "$DECISION" "$pr_file")"
+              label="$(jq -r '.label // "none"' <<< "$decision")"
+              reason="$(jq -r '.reason' <<< "$decision")"
+
+              if [[ "$(jq -r '.state // ""' "$pr_file")" != "OPEN" ]]; then
+                echo "PR #$pr -> $label ($reason)"
+                return 0
+              fi
+
+              echo "PR #$pr (attempt $attempt) -> $label ($reason)"
+
+              if [[ "$label" == "pr:needs-human-decision" ]] && jq -e '.add | length > 0' <<< "$decision" >/dev/null; then
+                # Concurrent PRs can both try to provision this label.
+                gh api --silent "repos/$GITHUB_REPOSITORY/labels/$label" 2>/dev/null ||
+                  gh label create "$label" --repo "$GITHUB_REPOSITORY" --color D4A72C \
+                    --description "Automated review stopped. A maintainer needs to decide next steps." ||
+                  gh api --silent "repos/$GITHUB_REPOSITORY/labels/$label"
+              fi
+
+              write_failed=0
+              while IFS= read -r lbl; do
+                [[ -n "$lbl" ]] || continue
+                encoded="$(jq -rn --arg s "$lbl" '$s | @uri')"
+                if ! err="$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/$encoded" 2>&1)"; then
+                  if [[ "$err" != *"HTTP 404"* ]]; then
+                    echo "PR #$pr failed to remove label $lbl on attempt $attempt: $err" >&2
+                    last_failure="failed to remove label $lbl: $err"
+                    write_failed=1
+                    break
+                  fi
+                fi
+              done < <(jq -r '.remove[]' <<< "$decision")
+
+              if (( write_failed == 0 )) && [[ "$(jq '.add | length' <<< "$decision")" -gt 0 ]]; then
+                if ! err="$(jq -c '{labels: .add}' <<< "$decision" | gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" --input - 2>&1)"; then
+                  echo "PR #$pr failed to add label $label on attempt $attempt: $err" >&2
+                  last_failure="failed to add label $label: $err"
+                  write_failed=1
+                fi
+              fi
+
+              if (( write_failed != 0 )); then
+                if (( attempt < 3 )); then
+                  sleep 2
+                  fetch_pr_json "$pr" "$pr_file"
+                  continue
+                fi
+                break
+              fi
+
+              actual_managed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/labels?per_page=100" --jq '.[].name' \
+                | jq -Rsc --argjson managed "$(jq -c '.managed' <<< "$decision")" \
+                  'split("\n") | map(select(. as $l | $managed | index($l) != null)) | unique | sort')"
+              expected_managed="$(jq -c 'if .label == null then [] else [.label] end' <<< "$decision")"
+
+              fetch_pr_json "$pr" "$verify_file"
+              verify_state="$(jq -r '.state // ""' "$verify_file")"
+              verify_decision="$(jq -c "$DECISION" "$verify_file")"
+              verify_expected="$(jq -c 'if .label == null then [] else [.label] end' <<< "$verify_decision")"
+
+              if [[ "$verify_state" != "OPEN" ]]; then
+                echo "PR #$pr became $verify_state during sync; stopping without further writes"
+                return 0
+              fi
+
+              if [[ "$actual_managed" == "$expected_managed" && "$verify_expected" == "$expected_managed" ]]; then
+                jq -r --arg pr "$pr" '
+                  "### PR #\($pr) review trial",
+                  "Status \(.label // "pending") at \(now | todateiso8601)",
+                  "Reviewed heads \(.metrics.reviews) · Agent fix pushes \(.metrics.fix_pushes) · Current head reviewed \(.metrics.reviewed_head)",
+                  "Major or Critical threads after review two (confirm manually) \(.metrics.late_serious)",
+                  (if (.label | IN("pr:ready-for-human","pr:needs-human-decision","pr:human-approved")) then
+                     "Seconds from ready to this handoff observation \((now - (.metrics.ready_at | fromdateiso8601)) | floor)"
+                   else empty end)
+                ' <<< "$verify_decision" >> "$GITHUB_STEP_SUMMARY"
+                return 0
+              fi
+
+              last_failure="expected $verify_expected (applied $expected_managed), got $actual_managed"
+              echo "PR #$pr state or labels drifted after attempt $attempt: $last_failure" >&2
+              if (( attempt < 3 )); then
+                if [[ "$actual_managed" != "$expected_managed" ]]; then
+                  sleep 1
+                  fetch_pr_json "$pr" "$pr_file"
+                else
+                  mv "$verify_file" "$pr_file"
+                fi
+              fi
+            done
+
+            echo "error: PR #$pr managed labels failed to converge: $last_failure" >&2
+            exit 1
+          }
+
+          apply_and_verify_labels "$PR_NUMBER"

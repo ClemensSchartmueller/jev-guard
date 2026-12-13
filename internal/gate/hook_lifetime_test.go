@@ -213,7 +213,7 @@ func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	processDir, outside := t.TempDir(), t.TempDir()
 	chdirForTest(t, processDir)
 
-	const auditLog = "audit.jsonl"
+	auditLog := filepath.Join(t.TempDir(), "audit.jsonl")
 	loadConfig := func(*harness.NormalizedToolCall) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.AuditLogPath = auditLog
@@ -230,7 +230,7 @@ func TestRunGateCodexHookUsesProcessRootWithoutTurnID(t *testing.T) {
 	code := runGate(context.Background(), harness.HarnessCodex, opts, hookStreams{strings.NewReader(input), &stdout, &stderr})
 	requireCodexDeny(t, code, stdout.Bytes(), "Working directory escapes workspace boundaries")
 
-	logged, err := os.ReadFile(filepath.Join(processDir, auditLog))
+	logged, err := os.ReadFile(auditLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,4 +254,45 @@ func (w *panicOnceWriter) Write(data []byte) (int, error) {
 		panic("write failure")
 	}
 	return w.Writer.Write(data)
+}
+
+type cancelOnAuditWarning struct{ cancel context.CancelFunc }
+
+func (w cancelOnAuditWarning) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("failed to write audit entry")) {
+		w.cancel()
+	}
+	return len(data), nil
+}
+
+func TestDenialSurvivesAuditCancellation(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Mode = "enforcing"
+	cfg.AuditLogPath = t.TempDir() // A directory forces an audit warning.
+	input := `{"toolCall":{"name":"view_file","args":{"AbsolutePath":` + jsonString(cfg.AuditLogPath) + `}},"workspacePaths":[` + jsonString(ws) + `]}`
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	runGate(ctx, harness.HarnessAntigravity, gateRunOptions{loadConfig: func(*harness.NormalizedToolCall) *config.Config { return cfg }}, hookStreams{strings.NewReader(input), &out, cancelOnAuditWarning{cancel}})
+	var reply struct{ Decision string }
+	if ctx.Err() == nil || json.Unmarshal(out.Bytes(), &reply) != nil || reply.Decision != "deny" {
+		t.Fatalf("context=%v reply=%s", ctx.Err(), out.String())
+	}
+}
+
+func TestAntigravityDeadlineDuringConfigCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	opts := gateRunOptions{loadConfig: func(*harness.NormalizedToolCall) *config.Config {
+		cancel()
+		panic("configuration interrupted")
+	}}
+	runGate(ctx, harness.HarnessAntigravity, opts, hookStreams{strings.NewReader(`{"toolCall":{"name":"view_file","args":{}}}`), &out, io.Discard})
+	var reply struct{ Decision string }
+	if json.Unmarshal(out.Bytes(), &reply) != nil || reply.Decision != "deny" {
+		t.Fatalf("reply=%s", out.String())
+	}
 }

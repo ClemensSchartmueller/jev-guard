@@ -10,7 +10,8 @@ import (
 )
 
 // P-D: a working directory the agent names in its tool arguments selects no project config
-// and no audit log location; both come from the directory the harness reported.
+// and no audit log location. Project config comes from the directory the harness reported;
+// the audit log path comes from the user config directory.
 func TestConfig_AgentWorkingDirectoryIsNotAConfigCandidate(t *testing.T) {
 	clearConfigEnvironment(t)
 	root := t.TempDir()
@@ -21,7 +22,7 @@ func TestConfig_AgentWorkingDirectoryIsNotAConfigCandidate(t *testing.T) {
 	}
 	userConfigPath := filepath.Join(root, "user", ".jevguard.json")
 	trustRegistryPath := filepath.Join(root, "user", "trusted-project-configs.json")
-	writeConfig(t, userConfigPath, `{"mode":"enforcing"}`)
+	writeConfig(t, userConfigPath, `{"mode":"enforcing","audit_log_path":"audit.log"}`)
 	targetConfigPath := filepath.Join(targetDir, ".jevguard.json")
 	writeConfig(t, targetConfigPath, `{"sensitive_files":[".target-secret"]}`)
 	info, err := inspectProjectConfigWithRegistry(targetConfigPath, trustRegistryPath)
@@ -55,9 +56,8 @@ func TestConfig_AgentWorkingDirectoryIsNotAConfigCandidate(t *testing.T) {
 		if cfg.ProjectConfig != nil || containsConfigValue(cfg.SensitiveFiles, ".target-secret") {
 			t.Errorf("%s: agent-chosen directory supplied project config %+v", label, cfg.ProjectConfig)
 		}
-		cfg.AuditLogPath = "audit.log"
-		if got := cfg.resolveAuditLogPath(call); filepath.Dir(got) == targetDir {
-			t.Errorf("%s: audit log placed in the agent-chosen directory: %s", label, got)
+		if want := filepath.Join(root, "user", "audit.log"); cfg.AuditLogPath != want {
+			t.Errorf("%s: audit log path = %q, want the user config directory's %q", label, cfg.AuditLogPath, want)
 		}
 	}
 }

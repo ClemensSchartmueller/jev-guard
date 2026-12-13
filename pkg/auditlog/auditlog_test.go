@@ -34,7 +34,10 @@ func TestOpenRejectsMultipleLinks(t *testing.T) {
 		open func(string) (*os.File, error)
 	}{
 		{"OpenAppend", auditlog.OpenAppend},
-		{"OpenExisting", auditlog.OpenExisting},
+		{"Inspect", func(path string) (*os.File, error) {
+			_, err := auditlog.Inspect(path)
+			return nil, err
+		}},
 	} {
 		t.Run(opener.name, func(t *testing.T) {
 			f, err := opener.open(path)
@@ -56,5 +59,19 @@ func TestOpenRejectsMultipleLinks(t *testing.T) {
 		if got := info.Mode().Perm(); got != 0644 {
 			t.Errorf("rejected file mode changed to %04o", got)
 		}
+	}
+}
+
+func TestAppendPreservesCallerBuffer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit")
+	buf := []byte("{}X")
+	if err := auditlog.Append(path, buf[:2], -1); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "{}X" {
+		t.Fatalf("caller buffer changed to %q", buf)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "{}\n" {
+		t.Fatalf("log = %q, %v", got, err)
 	}
 }
