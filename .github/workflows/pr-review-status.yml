@@ -4,22 +4,25 @@ name: Sync PR review status
 # CodeRabbit check runs, review threads, human reviews, and CI status.
 #
 # Locked down on purpose: it never checks out or runs repository code, only
-# reads PR metadata through the GitHub API and updates pr:* labels. The
+# reads GitHub metadata, provisions the decision label and updates pr:* labels. The
 # decision filter below is tested by scripts/test-pr-review-status.sh, which
 # extracts it from this file.
 #
-# pull_request_target, check_run, workflow_run, and workflow_dispatch
-# workflows run from the default branch's copy of this file. Review events
-# arrive via the zero-permission Relay PR review event workflow so this job
-# never executes from a PR merge ref.
+# CodeRabbit issue comments trigger reconciliation directly, including edits.
+# issue_comment, check_run, workflow_run, and workflow_dispatch run from the
+# default branch's copy of this file. Pull request and review events arrive
+# via the zero-permission Relay PR event workflow (pr-review-relay.yml), so
+# this job never executes from a PR merge ref. Do not add pull_request_target
+# here: GitHub's default Actions event policy blocks it in public
+# repositories, so such runs end in startup_failure.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+  issue_comment:
+    types: [created, edited]
   check_run:
     types: [created, completed]
   workflow_run:
-    workflows: [CI, Relay PR review event]
+    workflows: [CI, Relay PR event]
     types: [in_progress, completed]
   workflow_dispatch:
     inputs:
@@ -33,16 +36,18 @@ jobs:
     name: Resolve PR targets
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request_target' &&
-        (github.event.action != 'edited' || github.event.changes.base != null)) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null &&
+       (github.event.comment.user.login == 'coderabbitai[bot]' || github.event.comment.user.login == 'coderabbitai')) ||
       (github.event_name == 'check_run' &&
         github.event.check_run.name == 'CodeRabbit' &&
         github.event.check_run.app.slug == 'coderabbitai') ||
       (github.event_name == 'workflow_run' &&
         ((github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'pull_request') ||
-         (github.event.workflow_run.name == 'Relay PR review event' &&
-          github.event.workflow_run.event == 'pull_request_review' &&
-          github.event.action == 'completed')))
+         (github.event.workflow_run.name == 'Relay PR event' &&
+          (github.event.workflow_run.event == 'pull_request' ||
+           github.event.workflow_run.event == 'pull_request_review') &&
+          github.event.action == 'completed' &&
+          github.event.workflow_run.conclusion == 'success')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -55,8 +60,8 @@ jobs:
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMENT_PR: ${{ github.event.issue.number }}
           EVENT_NAME: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           CHECK_RUN_PRS: ${{ toJSON(github.event.check_run.pull_requests) }}
           CHECK_RUN_SHA: ${{ github.event.check_run.head_sha }}
           WORKFLOW_RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
@@ -100,10 +105,8 @@ jobs:
           resolve_target_prs() {
             local prs=""
             case "$EVENT_NAME" in
-              pull_request_target)
-                if [[ -n "${PR_NUMBER:-}" ]]; then
-                  printf '%s\n' "$PR_NUMBER"
-                fi
+              issue_comment)
+                echo "$COMMENT_PR"
                 ;;
               check_run)
                 prs="$(jq -r '.[].number // empty' <<< "${CHECK_RUN_PRS:-[]}")"
@@ -178,13 +181,35 @@ jobs:
           PR_NUMBER: ${{ matrix.pr }}
           DECISION: |
             # BEGIN decision
-            # Input:  GraphQL pullRequest node
-            # Output: {label: <string|null>, add: [<string>], remove: [<string>], reason: <string>}
+            # Input: GraphQL pullRequest plus paginated issueComments
+            # Output: label changes, reason, managed labels and trial measurements
             def managed_labels:
-              ["pr:ai-reviewing", "pr:needs-agent", "pr:ready-for-human", "pr:human-approved"];
+              ["pr:ai-reviewing", "pr:needs-agent", "pr:needs-human-decision", "pr:ready-for-human", "pr:human-approved"];
 
             def is_coderabbit:
               (.author.login // "") | (. == "coderabbitai" or . == "coderabbitai[bot]");
+
+            # Normalize only the first header, including the legacy emoji layout.
+            # Unrecognized CodeRabbit feedback goes to a human, never a fix loop.
+            def severity:
+              (.body // "")
+              | sub("^\\s*(<!-- coderabbit-ai-generated:[^>]*-->\\s*)?"; "")
+              | split("\n")[0]
+              | gsub("<[^>]+>|[*_]"; "")
+              | sub("^[^a-zA-Z]*(Potential issue|Nitpick|Refactor suggestion)[^|]*\\|"; ""; "i")
+              | ascii_downcase
+              | [capture("^[^a-z]*(?<level>minor|trivial|major|critical)\\b").level][0] // "unknown";
+
+            def last_pause:
+              [(.issueComments // [])[]
+               | select(is_coderabbit and ((.body // "") | test("CodeRabbit paused automatic reviews"; "i")))
+               | (.updatedAt // .createdAt)] | max;
+
+            # The final commit in each autonomous fix push carries a numbered
+            # trailer. Rewriting its SHA does not create another round.
+            def fix_rounds:
+              [(.history.nodes // [])[].commit
+               | select((.message // "") | test("(^|\\n)CodeRabbit-Fix-Round: [12]\\s*$"))];
 
             def is_human:
               (.author.__typename // "") == "User"
@@ -207,7 +232,7 @@ jobs:
             def is_self_context:
               .__typename == "CheckRun"
               and (.checkSuite.app.slug // "") == "github-actions"
-              and ((.checkSuite.workflowRun.workflow.name // "") | IN("Sync PR review status", "Relay PR review event"));
+              and ((.checkSuite.workflowRun.workflow.name // "") | IN("Sync PR review status", "Relay PR event", "Relay PR review event"));
 
             def is_ci_workflow_context:
               .__typename == "CheckRun"
@@ -279,33 +304,45 @@ jobs:
               | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_human)]) as $human_opinions
               | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_coderabbit)] | sort_by(.submittedAt // "") | last // null) as $cr_opinion
               | ([(.latestOpinionatedReviews.nodes // [])[] | select(is_coderabbit and ((.commit.oid // "") == $head))] | sort_by(.submittedAt // "") | last // null) as $cr_head_opinion
-              | ([(.reviewThreads.nodes // [])[] | select(.isResolved == false)] | length) as $unresolved_threads
+              | [(.reviewThreads.nodes // [])[] | select(.isResolved == false)
+                  | .comments.nodes[0]] as $open_comments
+              | [$open_comments[] | select(is_coderabbit) | severity] as $bot_levels
+              | [(.reviews.nodes // [])[] | select(is_coderabbit and .submittedAt != null)] as $reviews
+              | fix_rounds as $fixes
+              | (($fixes | length) >= 2 or ($fixes | any(.message | test("2\\s*$")))) as $budget_exhausted
+              | last_pause as $last_pause
+              | ($last_pause != null and $last_pause >= ([$reviews[].submittedAt] | max // "")) as $paused
+              | ($paused or $budget_exhausted) as $stop_fixes
+              | (if $stop_fixes then "pr:needs-human-decision" else "pr:needs-agent" end) as $followup_label
               | ([(.reviews.nodes // [])[]
                   | select(is_coderabbit and ((.commit.oid // "") == $head) and ((.body // "") | contains("<!-- actionable-architecture-row:start -->")))]
                   | length > 0) as $head_arch_finding
               | (
                   if .isDraft == true then
                     {target: null, reason: "pull request is a draft"}
-                  elif ($cr_contexts | length) == 0 then
-                    {target: "pr:ai-reviewing", reason: "waiting for CodeRabbit check on head"}
                   elif ($cr_contexts | any(context_in_progress)) then
                     {target: "pr:ai-reviewing", reason: "CodeRabbit review in progress"}
-                  elif ($latest_cr | cr_context_failed) then
-                    {target: "pr:needs-agent", reason: "CodeRabbit check failed (\($latest_cr.conclusion // $latest_cr.state))"}
                   elif ($human_opinions | any(.state == "CHANGES_REQUESTED")) then
                     {target: "pr:needs-agent", reason: "human reviewer requested changes"}
-                  elif ($cr_opinion != null and $cr_opinion.state == "CHANGES_REQUESTED") then
-                    if (($cr_opinion.commit.oid // "") == $head) then
-                      {target: "pr:needs-agent", reason: "CodeRabbit requested changes on head"}
-                    else
-                      {target: "pr:needs-agent", reason: "CodeRabbit requested changes on an earlier commit"}
-                    end
-                  elif $unresolved_threads > 0 then
-                    {target: "pr:needs-agent", reason: "\($unresolved_threads) unresolved review thread(s)"}
-                  elif ($head_arch_finding and (($cr_head_opinion != null and $cr_head_opinion.state == "APPROVED") | not)) then
-                    {target: "pr:needs-agent", reason: "CodeRabbit reported an architecture finding on head"}
                   elif ($failed_ci | length) > 0 then
                     {target: "pr:needs-agent", reason: "CI checks failing: \($failed_ci | join(", "))"}
+                  elif ($open_comments | any(is_coderabbit | not)) then
+                    {target: "pr:needs-agent", reason: "unresolved discussion from another reviewer"}
+                  elif ($cr_contexts | length) == 0 then
+                    {target: (if $stop_fixes then $followup_label else "pr:ai-reviewing" end), reason: "no CodeRabbit check on head"}
+                  elif ($latest_cr | cr_context_failed) then
+                    {target: $followup_label, reason: "CodeRabbit check failed"}
+                  elif ($cr_opinion.state // "") == "CHANGES_REQUESTED" then
+                    {target: $followup_label, reason: "CodeRabbit requested changes"}
+                  elif ($bot_levels | any(IN("major", "critical"))) then
+                    {target: $followup_label, reason: "unresolved CodeRabbit findings"}
+                  elif $head_arch_finding and ($cr_head_opinion.state // "") != "APPROVED" then
+                    {target: $followup_label, reason: "CodeRabbit reported an architecture finding on head"}
+                  elif ($bot_levels | any(. == "unknown")) then
+                    {target: "pr:needs-human-decision", reason: "unrecognized CodeRabbit severity"}
+                  elif $stop_fixes and ($latest_cr.conclusion | IN("SKIPPED", "NEUTRAL"))
+                       and ($reviews | any((.commit.oid // "") == $head) | not) then
+                    {target: "pr:needs-human-decision", reason: "CodeRabbit paused or skipped after review budget"}
                   elif ($latest_ci | any(context_in_progress)) then
                     {target: null, reason: "waiting for CI checks to complete"}
                   elif ((.baseRefName // "") == "main") and (($ci_workflow_checks | length) == 0) then
@@ -317,7 +354,7 @@ jobs:
                   elif ($human_opinions | any(.state == "APPROVED" and ((.commit.oid // "") == $head))) then
                     {target: "pr:human-approved", reason: "approved by a human reviewer on head"}
                   else
-                    {target: "pr:ready-for-human", reason: "CodeRabbit clean and CI passing; awaiting human review"}
+                    {target: "pr:ready-for-human", reason: "no blocking findings and CI passing"}
                   end
                 ) as $outcome
               | $outcome.target as $target
@@ -328,7 +365,20 @@ jobs:
                  else [$target]
                  end) as $add
               | ($current_managed | map(select(. != $target))) as $remove
-              | {label: $target, add: $add, remove: $remove, reason: $outcome.reason}
+              | ($reviews | map(select(.commit.oid != null)) | group_by(.commit.oid)
+                 | map(min_by(.submittedAt)) | sort_by(.submittedAt)) as $reviewed_heads
+              | $reviewed_heads[1].submittedAt as $second_review
+              | {label: $target, add: $add, remove: $remove, reason: $outcome.reason,
+                 managed: managed_labels,
+                 metrics: {
+                   reviews: ($reviewed_heads | length), fix_pushes: ($fixes | length),
+                   reviewed_head: ($reviewed_heads | any(.commit.oid == $head)),
+                   ready_at: (.readyEvents.nodes[0].createdAt // .createdAt),
+                   late_serious: (if $second_review == null then 0 else
+                     [(.reviewThreads.nodes // [])[].comments.nodes[0]
+                      | select(is_coderabbit and .createdAt > $second_review and (severity | IN("major", "critical")))]
+                     | length end)
+                 }}
             end
             # END decision
         run: |
@@ -350,6 +400,14 @@ jobs:
                   isDraft
                   baseRefName
                   headRefOid
+                  createdAt
+                  readyEvents: timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) {
+                    nodes { ... on ReadyForReviewEvent { createdAt } }
+                  }
+                  history: commits(first: 100) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { commit { message } }
+                  }
                   labels(first: 100) {
                     nodes { name }
                   }
@@ -375,7 +433,7 @@ jobs:
                     pageInfo { hasNextPage endCursor }
                     nodes {
                       isResolved
-                      isOutdated
+                      comments(first: 1) { nodes { author { login } body createdAt } }
                     }
                   }
                   commits(last: 1) {
@@ -438,7 +496,7 @@ jobs:
                     pageInfo { hasNextPage endCursor }
                     nodes {
                       isResolved
-                      isOutdated
+                      comments(first: 1) { nodes { author { login } body createdAt } }
                     }
                   }
                 }
@@ -507,6 +565,27 @@ jobs:
               mv "$out_file.tmp" "$out_file"
             done
 
+            while [[ "$(jq -r '.history.pageInfo.hasNextPage // false' "$out_file")" == "true" ]]; do
+              cursor="$(jq -r '.history.pageInfo.endCursor' "$out_file")"
+              gh api graphql -f query='query($owner: String!, $repo: String!, $pr: Int!, $cursor: String!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    commits(first: 100, after: $cursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { commit { message } }
+                    }
+                  }
+                }
+              }' -f owner="$owner" -f repo="$repo" -F pr="$pr" -f cursor="$cursor" --jq '.data.repository.pullRequest.commits' > "$page_file"
+              jq --slurpfile page "$page_file" '.history.nodes += $page[0].nodes | .history.pageInfo = $page[0].pageInfo' "$out_file" > "$out_file.tmp"
+              mv "$out_file.tmp" "$out_file"
+            done
+
+            # Walkthrough edits can announce a pause long after creation.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" \
+              --jq '.[] | {author: {login: .user.login}, body, createdAt: .created_at, updatedAt: .updated_at}' > "$page_file"
+            jq --slurpfile comments "$page_file" '.issueComments = $comments' "$out_file" > "$out_file.tmp"
+            mv "$out_file.tmp" "$out_file"
             rm -f "$page_file"
           }
 
@@ -531,6 +610,14 @@ jobs:
               fi
 
               echo "PR #$pr (attempt $attempt) -> $label ($reason)"
+
+              if [[ "$label" == "pr:needs-human-decision" ]] && jq -e '.add | length > 0' <<< "$decision" >/dev/null; then
+                # Concurrent PRs can both try to provision this label.
+                gh api --silent "repos/$GITHUB_REPOSITORY/labels/$label" 2>/dev/null ||
+                  gh label create "$label" --repo "$GITHUB_REPOSITORY" --color D4A72C \
+                    --description "Automated review stopped. A maintainer needs to decide next steps." ||
+                  gh api --silent "repos/$GITHUB_REPOSITORY/labels/$label"
+              fi
 
               write_failed=0
               while IFS= read -r lbl; do
@@ -564,7 +651,7 @@ jobs:
               fi
 
               actual_managed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/labels?per_page=100" --jq '.[].name' \
-                | jq -Rsc --argjson managed '["pr:ai-reviewing","pr:needs-agent","pr:ready-for-human","pr:human-approved"]' \
+                | jq -Rsc --argjson managed "$(jq -c '.managed' <<< "$decision")" \
                   'split("\n") | map(select(. as $l | $managed | index($l) != null)) | unique | sort')"
               expected_managed="$(jq -c 'if .label == null then [] else [.label] end' <<< "$decision")"
 
@@ -579,6 +666,15 @@ jobs:
               fi
 
               if [[ "$actual_managed" == "$expected_managed" && "$verify_expected" == "$expected_managed" ]]; then
+                jq -r --arg pr "$pr" '
+                  "### PR #\($pr) review trial",
+                  "Status \(.label // "pending") at \(now | todateiso8601)",
+                  "Reviewed heads \(.metrics.reviews) · Agent fix pushes \(.metrics.fix_pushes) · Current head reviewed \(.metrics.reviewed_head)",
+                  "Major or Critical threads after review two (confirm manually) \(.metrics.late_serious)",
+                  (if (.label | IN("pr:ready-for-human","pr:needs-human-decision","pr:human-approved")) then
+                     "Seconds from ready to this handoff observation \((now - (.metrics.ready_at | fromdateiso8601)) | floor)"
+                   else empty end)
+                ' <<< "$verify_decision" >> "$GITHUB_STEP_SUMMARY"
                 return 0
               fi
 

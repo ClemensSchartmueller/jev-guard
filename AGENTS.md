@@ -25,3 +25,7 @@ Run `./scripts/check.sh` before pushing (pins Go from `go.mod`, checks formattin
 ### Stitch Loop triage
 
 Reviewing Stitch Loop findings (insights) and proposals (solutions) for this repo, by hand or on a schedule: see `docs/agents/stitch-loop-triage.md`.
+
+### Automated PR reviews
+
+Before responding to PR feedback, follow the [review policy](docs/agents/automated-reviews.md), including the two-round limit, required fix commit trailer and human handoff rules.
