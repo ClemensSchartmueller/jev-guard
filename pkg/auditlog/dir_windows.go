@@ -5,6 +5,7 @@ package auditlog
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -29,9 +30,18 @@ func pinRotationDir(path string) (rotationDir, error) {
 
 func (dir rotationDir) close() { _ = windows.CloseHandle(dir.handle) }
 
-func (dir rotationDir) openRelative(path string, create bool, access uint32) (*os.File, error) {
+// Native relative opens and renames bypass the Win32 name normalization
+// used by CreateFile for the initial append. Extended paths are literal.
+func rotationBase(path string) string {
 	_, base := filepath.Split(path)
-	name, err := windows.NewNTUnicodeString(base)
+	if base == "." || base == ".." || strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
+		return base
+	}
+	return strings.TrimRight(base, " .")
+}
+
+func (dir rotationDir) openRelative(path string, create bool, access uint32) (*os.File, error) {
+	name, err := windows.NewNTUnicodeString(rotationBase(path))
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +109,7 @@ func (dir rotationDir) restoreLog(source *os.File, _ string, dst string) error {
 }
 
 func (dir rotationDir) renameRelative(source *os.File, dst string, replace bool) error {
-	_, base := filepath.Split(dst)
-	name, err := windows.UTF16FromString(base)
+	name, err := windows.UTF16FromString(rotationBase(dst))
 	if err != nil {
 		return err
 	}

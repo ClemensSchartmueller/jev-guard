@@ -11,6 +11,7 @@
 package auditlog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -66,9 +67,15 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 // copy can no longer be read, so this never duplicates an entry. A removal
 // after the check is the normal expiry of an entry already recorded in .1.
 func Append(path string, entry []byte, maxBytes int64) error {
+	return AppendContext(context.Background(), path, entry, maxBytes)
+}
+
+// AppendContext skips rotation if the caller has canceled before the rename.
+// The append itself remains best effort, and filesystem calls cannot be canceled.
+func AppendContext(ctx context.Context, path string, entry []byte, maxBytes int64) error {
 	line := append(entry, '\n')
 	for attempt := 1; ; attempt++ {
-		removed, err := appendOnce(path, line, maxBytes)
+		removed, err := appendOnce(ctx, path, line, maxBytes)
 		if !removed {
 			return err
 		}
@@ -85,7 +92,7 @@ const appendRetries = 5
 // appendOnce opens the log, rotates it if due, and writes line. It reports
 // removed when the write went to a file that rotation has since removed, in
 // which case the entry was lost and must be written again.
-func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err error) {
+func appendOnce(ctx context.Context, path string, line []byte, maxBytes int64) (removed bool, err error) {
 	f, info, err := openAppend(path)
 	if err != nil {
 		return false, err
@@ -94,7 +101,7 @@ func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err err
 	if maxBytes > 0 && info.Size() >= maxBytes {
 		// f stays open until the fresh log is open, so the entry always has a
 		// file to go to. If rotation renamed it, a write to f lands in .1.
-		fresh, err := rotate(path, maxBytes, info)
+		fresh, err := rotate(ctx, path, maxBytes, info)
 		switch {
 		case errors.Is(err, errRotationSkipped):
 		// Keep writing to the original handle when the pathname has changed.

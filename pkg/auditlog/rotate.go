@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -41,13 +42,13 @@ var errLockBusy = errors.New("rotation lock is held by another process")
 // the rotation lock. It refuses to rotate when anything but a regular file
 // with one link sits at the rotated path, so a planted link is never followed
 // or replaced.
-func rotate(path string, maxBytes int64, original os.FileInfo) (*os.File, error) {
+func rotate(ctx context.Context, path string, maxBytes int64, original os.FileInfo) (*os.File, error) {
 	dir, err := pinRotationDir(path)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.close()
-	return dir.rotate(path, maxBytes, original, dir.openFresh)
+	return dir.rotate(ctx, path, maxBytes, original, dir.openFresh)
 }
 
 func (dir rotationDir) openFresh(path string) (*os.File, error) {
@@ -63,7 +64,7 @@ func (dir rotationDir) openFresh(path string) (*os.File, error) {
 	}
 }
 
-func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo, openFresh func(string) (*os.File, error)) (*os.File, error) {
+func (dir rotationDir) rotate(ctx context.Context, path string, maxBytes int64, original os.FileInfo, openFresh func(string) (*os.File, error)) (*os.File, error) {
 	unlock, err := dir.lockRotation(LockPath(path))
 	if err != nil {
 		return nil, err
@@ -88,6 +89,10 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo,
 	hadHistory, err := dir.checkRotated(rotated)
 	if err != nil {
 		return nil, err
+	}
+	// Do not expire the previous generation once the supervisor has given up.
+	if ctx.Err() != nil {
+		return nil, errRotationSkipped
 	}
 	if err := dir.renameLog(f, path, rotated); err != nil {
 		return nil, fmt.Errorf("rename to %s: %w", rotated, err)

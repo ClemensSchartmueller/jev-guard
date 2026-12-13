@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1500,6 +1501,11 @@ func (c *Config) LogAudit(call *harness.NormalizedToolCall, res *harness.Evaluat
 // details are omitted from the entry. The destination is c.AuditLogPath, which
 // config load leaves empty or absolute; the call never chooses it.
 func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.EvaluationResult, details AuditDetails) error {
+	return c.LogAuditWithContext(context.Background(), call, res, details)
+}
+
+// LogAuditWithContext lets the supervisor cancel rotation before it replaces history.
+func (c *Config) LogAuditWithContext(ctx context.Context, call *harness.NormalizedToolCall, res *harness.EvaluationResult, details AuditDetails) error {
 	if c == nil || c.AuditLogPath == "" {
 		return nil
 	}
@@ -1549,7 +1555,7 @@ func (c *Config) LogAuditWith(call *harness.NormalizedToolCall, res *harness.Eva
 	if err != nil {
 		return fmt.Errorf("failed to marshal audit entry: %w", err)
 	}
-	if err := auditlog.Append(c.AuditLogPath, data, c.AuditLogMaxBytes); err != nil {
+	if err := auditlog.AppendContext(ctx, c.AuditLogPath, data, c.AuditLogMaxBytes); err != nil {
 		var rotateErr *auditlog.RotateError
 		if errors.As(err, &rotateErr) {
 			return err // the entry was written; only rotation failed

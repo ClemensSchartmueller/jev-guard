@@ -3,6 +3,7 @@
 package auditlog
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -50,7 +51,7 @@ func TestRotationKeepsOpenedParent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fresh, err := dir.rotate(path, 1, info, dir.openFresh)
+	fresh, err := dir.rotate(context.Background(), path, 1, info, dir.openFresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestRotationSkipsChangedSource(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if f, err := rotate(path, 1, info); f != nil || err != errRotationSkipped {
+		if f, err := rotate(context.Background(), path, 1, info); f != nil || err != errRotationSkipped {
 			t.Fatalf("missing=%t: got %v, %v; want skipped rotation", missing, f, err)
 		}
 	}
@@ -121,7 +122,7 @@ func TestFreshOpenFailurePreservesEntries(t *testing.T) {
 		}
 		defer dir.close()
 		failed := errors.New("creation quota exhausted")
-		_, err = dir.rotate(path, 1, info, func(path string) (*os.File, error) {
+		_, err = dir.rotate(context.Background(), path, 1, info, func(path string) (*os.File, error) {
 			if concurrent {
 				if err := os.WriteFile(path, []byte("other\n"), 0600); err != nil {
 					t.Fatal(err)
@@ -156,6 +157,28 @@ func TestFreshOpenFailurePreservesEntries(t *testing.T) {
 		}
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
 			t.Fatalf("live log %q, %v, want %q", got, err, want)
+		}
+	}
+}
+
+func TestCanceledRotationPreservesHistory(t *testing.T) {
+	if !RotationSupported {
+		t.Skip("no rotation")
+	}
+	path := filepath.Join(t.TempDir(), "audit")
+	for name, data := range map[string]string{path: "live\n", RotatedPath(path): "previous\n"} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := AppendContext(ctx, path, []byte("current"), 1); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{path: "live\ncurrent\n", RotatedPath(path): "previous\n"} {
+		if got, err := os.ReadFile(name); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v, want %q", name, got, err, want)
 		}
 	}
 }
