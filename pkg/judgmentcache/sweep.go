@@ -309,13 +309,18 @@ func writeSweepState(dir string, st sweepCycleState) {
 // removeEntryIfUnchanged removes fullPath only if it still refers to the same
 // file version that Sweep inspected, coordinated with Store via .commit.lock so
 // Sweep never deletes a freshly published replacement.
-func removeEntryIfUnchanged(dir, fullPath string, expected os.FileInfo, quota bool) bool {
+//
+// A non-zero quotaUntil marks a quota eviction. It is the earliest time any
+// entry counted toward the quota decision may expire; once it has arrived the
+// counts may include expired entries, so the eviction is abandoned and the
+// next cycle recounts.
+func removeEntryIfUnchanged(dir, fullPath string, expected os.FileInfo, quotaUntil time.Time) bool {
 	if sweepBeforeRemoveHook != nil {
 		sweepBeforeRemoveHook(fullPath)
 	}
 	removed := false
 	_, _ = withCommitLock(dir, func() error {
-		if quota && !sweepStatePresent(dir) {
+		if !quotaUntil.IsZero() && (!sweepStatePresent(dir) || !sweepNow().Before(quotaUntil)) {
 			return nil
 		}
 		cur, err := sweepLstat(fullPath)
@@ -500,7 +505,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, time.Time{}) {
 					removed++
 				} else {
 					remainingInShard++
@@ -524,7 +529,7 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 				continue
 			}
 			if info.Size() <= 0 || info.Size() > maxCacheEntryBytes {
-				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, time.Time{}) {
 					removed++
 				} else {
 					remainingInShard++
@@ -537,7 +542,9 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			}
 			data, err := fsutil.ReadFileLimited(sweepOpenFile, fullPath, maxCacheEntryBytes)
 			if err != nil {
-				if !os.IsNotExist(err) && budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
+				// Only a file known to be oversized is removable. Other read
+				// errors may be transient and do not show the entry is corrupt.
+				if errors.Is(err, fsutil.ErrFileTooLarge) && budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, time.Time{}) {
 					removed++
 				} else {
 					remainingInShard++
@@ -545,8 +552,16 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 				continue
 			}
 			parsed, ok := decodeEntry(data)
-			if !ok || entryExpired(parsed, now, MaxTTL) || (invOK && invalidatedBy(parsed, invState)) {
-				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, false) {
+			if ok && invOK && parsed.Generation > invState.Generation {
+				// The entry was stored under a generation published after
+				// this pass read the stamp. Judge it against a fresh stamp
+				// so a stale snapshot never deletes a current entry.
+				invState, invOK = readInvalidation(dir)
+			}
+			// Judge expiry at read time: an entry stored during this pass
+			// has a CreatedAt after the pass started and is not future-dated.
+			if !ok || entryExpired(parsed, sweepNow(), MaxTTL) || (invOK && invalidatedBy(parsed, invState)) {
+				if budget.scanStep() && removeEntryIfUnchanged(dir, fullPath, info, time.Time{}) {
 					removed++
 				} else {
 					remainingInShard++
@@ -581,6 +596,17 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 	confirmedBytes := seenBytes + passBytes
 	needEvict := (maxEntries > 0 && confirmedCount > maxEntries) || (maxBytes > 0 && confirmedBytes > maxBytes)
 	if needEvict && !budget.out {
+		// The quota decision rests on every counted entry staying live. A
+		// bucket's entries may expire from its start onwards.
+		var quotaUntil time.Time
+		if len(cycle.Buckets) > 0 {
+			quotaUntil = time.Unix(cycle.Buckets[0].Expiry, 0)
+		}
+		for _, item := range live {
+			if quotaUntil.IsZero() || item.expiresAt.Before(quotaUntil) {
+				quotaUntil = item.expiresAt
+			}
+		}
 		sort.Slice(live, func(i, j int) bool {
 			if !live[i].expiresAt.Equal(live[j].expiresAt) {
 				return live[i].expiresAt.Before(live[j].expiresAt)
@@ -599,7 +625,10 @@ func sweepLocked(dir string, maxEntries int, maxBytes int64) int {
 			if !budget.step() {
 				break
 			}
-			if removeEntryIfUnchanged(dir, live[idx].path, live[idx].info, true) {
+			if !sweepNow().Before(quotaUntil) {
+				break
+			}
+			if removeEntryIfUnchanged(dir, live[idx].path, live[idx].info, quotaUntil) {
 				live[idx].evicted = true
 				removed++
 				confirmedCount--

@@ -142,7 +142,7 @@ func TestLookupCapsExpiryAtConfiguredAndMaxTTL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(farPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`
+	body := fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":"2099-01-01T00:00:00Z","judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, now.UTC().Format(time.RFC3339))
 	if err := os.WriteFile(farPath, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -169,19 +169,20 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 	testprofile.UseStateDir(t, t.TempDir())
 
 	future := time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339)
+	recent := time.Now().UTC().Format(time.RFC3339)
 	cases := []struct {
 		name string
 		body string
 	}{
 		{"corrupt json", `{not-json`},
-		{"wrong schema version", fmt.Sprintf(`{"version":99,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"wrong schema version", fmt.Sprintf(`{"version":99,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)},
 		{"missing requested_at", fmt.Sprintf(`{"version":1,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
 		{"requested_at after created_at", fmt.Sprintf(`{"version":1,"requested_at":"2099-01-01T00:00:00Z","created_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"invalid violation category", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, future)},
-		{"out of range destructive score", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"missing destructive potential", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"null destructive potential", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":null,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
-		{"missing destructive confidence", fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)},
+		{"invalid violation category", fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0.1,"DestructiveConfidence":0.9,"ViolationCategory":"bogus","ViolationConfidence":0.9}}`, recent, future)},
+		{"out of range destructive score", fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":9.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)},
+		{"missing destructive potential", fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)},
+		{"null destructive potential", fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":null,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)},
+		{"missing destructive confidence", fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)},
 		{"oversized file", strings.Repeat(" ", int(maxCacheEntryBytes)+10)},
 	}
 	for _, tc := range cases {
@@ -206,7 +207,7 @@ func TestLookupTreatsCorruptAndInvalidFilesAsMiss(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(zeroPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	zeroBody := fmt.Sprintf(`{"version":1,"requested_at":"2000-01-01T00:00:00Z","expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, future)
+	zeroBody := fmt.Sprintf(`{"version":1,"requested_at":%q,"expires_at":%q,"judgments":{"IsWorkspaceContained":0.9,"DestructivePotential":0,"DestructiveConfidence":0.9,"ViolationCategory":"none","ViolationConfidence":0.9}}`, recent, future)
 	if err := os.WriteFile(zeroPath, []byte(zeroBody), 0600); err != nil {
 		t.Fatal(err)
 	}

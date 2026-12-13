@@ -98,9 +98,10 @@ func isHexShard(name string) bool {
 }
 
 // entryExpired reports whether entry is expired or exceeds the allowed TTL window
-// at time now. Lowering the configured maxTTL shortens already-written entries
-// (via CreatedAt + maxTTL when present, or capping ExpiresAt to now + maxTTL),
-// and far-future timestamps are rejected.
+// at time now. Lowering the configured maxTTL shortens already-written entries:
+// the age bound is anchored to CreatedAt, or to RequestedAt for entries written
+// without CreatedAt, so it does not drift with the stored ExpiresAt. Far-future
+// timestamps are rejected.
 func entryExpired(entry *CacheEntry, now time.Time, maxTTL time.Duration) bool {
 	if maxTTL <= 0 {
 		return true
@@ -111,17 +112,21 @@ func entryExpired(entry *CacheEntry, now time.Time, maxTTL time.Duration) bool {
 	if !now.Before(entry.ExpiresAt) {
 		return true
 	}
-	if !entry.CreatedAt.IsZero() {
-		if entry.CreatedAt.After(now) || entry.ExpiresAt.After(entry.CreatedAt.Add(MaxTTL)) {
-			return true
-		}
-		effectiveExpiry := entry.CreatedAt.Add(maxTTL)
-		if entry.ExpiresAt.Before(effectiveExpiry) {
-			effectiveExpiry = entry.ExpiresAt
-		}
-		return !now.Before(effectiveExpiry)
+	anchor := entry.CreatedAt
+	if anchor.IsZero() {
+		anchor = entry.RequestedAt
 	}
-	return entry.ExpiresAt.After(now.Add(maxTTL))
+	if anchor.IsZero() {
+		return true
+	}
+	if anchor.After(now) || entry.ExpiresAt.After(anchor.Add(MaxTTL)) {
+		return true
+	}
+	effectiveExpiry := anchor.Add(maxTTL)
+	if entry.ExpiresAt.Before(effectiveExpiry) {
+		effectiveExpiry = entry.ExpiresAt
+	}
+	return !now.Before(effectiveExpiry)
 }
 
 // Lookup returns a validated, non-expired cached judgment for key within maxTTL.
@@ -345,16 +350,19 @@ func Stats(maxTTL time.Duration) (*CacheStats, error) {
 // ~/.jevguard/cache/judgments/ without following symlinks. It returns the
 // number of cache entry files removed, and an error when any file could not be
 // inspected or removed or when the cache directory or a parent is a symlink.
-// If a fail-closed invalidation fence is present, Clear also advances
-// .invalidated and removes the fence so caching can resume safely.
+// If a fail-closed invalidation fence is armed or .invalidated is damaged,
+// Clear also publishes a new .invalidated epoch and then resets the fence so
+// caching can resume safely.
 func Clear() (int, error) {
 	dir := CacheDir()
 	if dir == "" {
 		return 0, ErrCacheUnavailable
 	}
 	removed, clearErr := session.ClearJudgmentCache()
-	if hasInvalidationFence(dir) {
-		if stampErr := writeInvalidationStamp(cacheNow().UTC()); stampErr != nil {
+	// An armed fence or a damaged stamp disables caching until a new epoch is
+	// published. Clear is the explicit recovery path for both.
+	if _, stampOK := readInvalidationStamp(dir); hasInvalidationFence(dir) || !stampOK {
+		if stampErr := recoverInvalidationStamp(cacheNow().UTC()); stampErr != nil {
 			return removed, errors.Join(clearErr, stampErr)
 		}
 	}

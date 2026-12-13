@@ -155,6 +155,9 @@ func TestConcurrentInvalidateNeverRegressesStamp(t *testing.T) {
 		})
 	}
 
+	// Every started writer is joined before the test reports a failure, so
+	// none still uses invalidationLockedHook or the state directory while
+	// cleanup runs.
 	errCh := make(chan error, 2)
 	go func() { errCh <- writeInvalidationStamp(t30) }()
 	select {
@@ -162,15 +165,18 @@ func TestConcurrentInvalidateNeverRegressesStamp(t *testing.T) {
 	case err := <-errCh:
 		t.Fatalf("first writer returned before holding the stamp lock: %v", err)
 	case <-time.After(10 * time.Second):
-		t.Fatal("first writer never reached the stamp lock")
+		close(release)
+		err := <-errCh
+		t.Fatalf("first writer never reached the stamp lock (returned %v)", err)
 	}
 	go func() { errCh <- writeInvalidationStamp(t10) }()
 	// Let the second goroutine block on .invalidated.lock before releasing the first.
 	time.Sleep(25 * time.Millisecond)
 	close(release)
 
-	for i := 0; i < 2; i++ {
-		if err := <-errCh; err != nil {
+	errs := []error{<-errCh, <-errCh}
+	for _, err := range errs {
+		if err != nil {
 			t.Fatalf("writeInvalidationStamp failed: %v", err)
 		}
 	}

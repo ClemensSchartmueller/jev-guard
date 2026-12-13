@@ -2,6 +2,8 @@ package judgmentcache
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,6 +162,30 @@ func ensureJudgmentCacheDir() (string, error) {
 // replaced and was not updated concurrently, it is reset in place after the
 // advance.
 func writeInvalidationStamp(at time.Time) error {
+	return advanceInvalidationStamp(at, false)
+}
+
+// recoverInvalidationStamp advances .invalidated like writeInvalidationStamp,
+// but when the existing stamp is damaged it publishes a fresh epoch instead of
+// failing. Only an explicit Clear uses it. The fresh generation is random and
+// never zero, so it does not match a generation an in-flight request captured
+// before the damage; At is the current time, so such a request is rejected by
+// time as well. An armed fence is reset only after the new stamp is published.
+func recoverInvalidationStamp(at time.Time) error {
+	return advanceInvalidationStamp(at, true)
+}
+
+// freshInvalidationGeneration returns a random generation in [2^62, 2^63), far
+// from the small counters earlier epochs reach and never zero.
+var freshInvalidationGeneration = func() (uint64, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint64(b[:])>>2 | 1<<62, nil
+}
+
+func advanceInvalidationStamp(at time.Time, recoverDamaged bool) error {
 	judgmentsDir, err := ensureJudgmentCacheDir()
 	if err != nil {
 		return err
@@ -181,8 +207,17 @@ func writeInvalidationStamp(at time.Time) error {
 	defer func() { _ = fsutil.UnlockFile(lockFile) }()
 
 	existing, ok := readInvalidationStamp(judgmentsDir)
+	recovering := false
 	if !ok {
-		return errors.New("existing judgment cache invalidation stamp is unreadable or invalid")
+		if !recoverDamaged {
+			return errors.New("existing judgment cache invalidation stamp is unreadable or invalid")
+		}
+		gen, err := freshInvalidationGeneration()
+		if err != nil {
+			return fmt.Errorf("failed to choose a fresh judgment cache generation: %w", err)
+		}
+		existing = invalidationState{Generation: gen}
+		recovering = true
 	}
 	if invalidationLockedHook != nil {
 		invalidationLockedHook()
@@ -211,7 +246,9 @@ func writeInvalidationStamp(at time.Time) error {
 		// stamp in place does not, so the fence still advances on a full
 		// filesystem; a reader that sees a partial write treats the stamp as
 		// invalid and misses.
-		if existing.Generation == 0 {
+		// A damaged stamp is only replaced atomically: rewriting it in
+		// place is how it can end up damaged.
+		if existing.Generation == 0 || recovering {
 			return replaceErr
 		}
 		if err := overwriteStampInPlace(stamp, payload); err != nil {
