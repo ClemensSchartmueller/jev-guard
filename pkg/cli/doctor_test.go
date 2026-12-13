@@ -673,6 +673,8 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 25 << 20
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	prefix := "[OK]   "
@@ -682,7 +684,7 @@ func TestDoctorAuditLogShowsLimitAndSize(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		prefix = "[WARN] "
 	}
-	if code != 0 || !strings.Contains(out, prefix+"Audit log size: 1.5 KiB of a 25 MiB limit (built-in default)") {
+	if code != 0 || !strings.Contains(out, prefix+"Audit log size: 1.5 KiB of a 25 MiB limit (user config)") {
 		t.Fatalf("expected the default limit and size, exit %d:\n%s", code, out)
 	}
 
@@ -746,6 +748,8 @@ func TestDoctorAuditLogChecksRotationLockLikeRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.jsonl")
 	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 25 << 20
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	lockIssue := strings.Contains(out, "rotation lock")
@@ -789,9 +793,11 @@ func TestDoctorAuditLogWarnsWhenRotationUnsupported(t *testing.T) {
 	t.Cleanup(func() { auditRotationSupported = saved })
 
 	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 25 << 20
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
-	want := "[WARN] Audit log size: 0 B (not created yet); the 25 MiB limit (built-in default) does not apply: rotation is not supported on this platform, so the log grows without bound"
+	want := "[WARN] Audit log size: 0 B (not created yet); the 25 MiB limit (user config) does not apply: rotation is not supported on this platform, so the log grows without bound"
 	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "at the limit the log moves") {
 		t.Fatalf("expected %q, exit %d:\n%s", want, code, out)
 	}
@@ -838,6 +844,8 @@ func TestDoctorAuditLogRotatedSymlinkFails(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 25 << 20
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 	cfg.AuditLogPath = path
 	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
 	if code != 1 || !strings.Contains(out, "[FAIL] Audit log: rotated file "+path+".1 is unusable") || !strings.Contains(out, "symbolic link") {
@@ -865,6 +873,8 @@ func TestDoctorWindowsAuditPermissionsUnverified(t *testing.T) {
 		t.Skip("Windows ACLs")
 	}
 	cfg := doctorConfig(t)
+	cfg.AuditLogMaxBytes = 25 << 20
+	cfg.Sources["audit_log_max_bytes"] = "user config"
 	cfg.AuditLogPath = filepath.Join(t.TempDir(), "audit.jsonl")
 	lock := cfg.AuditLogPath + ".lock"
 	if err := os.WriteFile(lock, nil, 0600); err != nil {
@@ -979,5 +989,20 @@ func TestDoctorWindowsExistingAuditLogAppendAccess(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "[WARN] Audit log: append access to "+cfg.AuditLogPath+" unverified") {
 			t.Fatalf("limit %d, exit %d: %s", limit, code, out)
 		}
+	}
+}
+
+func TestDoctorWindowsDefaultRequiresRotationOptIn(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows inheritance policy")
+	}
+	cfg := doctorConfig(t)
+	cfg.AuditLogPath = filepath.Join(t.TempDir(), "existing.jsonl")
+	if err := os.WriteFile(cfg.AuditLogPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+	if code != 0 || !strings.Contains(out, "Windows rotation requires a positive audit_log_max_bytes") || strings.Contains(out, "rotation lock") {
+		t.Fatalf("exit %d: %s", code, out)
 	}
 }

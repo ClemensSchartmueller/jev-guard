@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestAuditLogMaxBytesFromUserConfig(t *testing.T) {
 		want         int64
 		source       string
 	}{
-		{"unset uses the 25 MiB default", `{"audit_log_path":"audit.jsonl"}`, 26214400, "built-in default"},
+		{"unset uses the platform default", `{"audit_log_path":"audit.jsonl"}`, auditlog.DefaultMaxBytes, "built-in default"},
 		{"positive sets the limit", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":1048576}`, 1048576, "user config"},
 		{"minus one never rotates", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":-1}`, -1, "user config"},
 		{"a large negative never rotates", `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":-9223372036854775808}`, -9223372036854775808, "user config"},
@@ -83,7 +84,7 @@ func TestAuditLogMaxBytesInvalidIsConfigError(t *testing.T) {
 	for _, value := range []string{`1.5`, `-1.5`, `"10MB"`, `"0"`, `true`, `1e999`} {
 		t.Run(value, func(t *testing.T) {
 			cfg := loadUserConfigOnly(t, `{"audit_log_path":"audit.jsonl","audit_log_max_bytes":`+value+`}`)
-			if cfg.AuditLogMaxBytes != 26214400 {
+			if cfg.AuditLogMaxBytes != auditlog.DefaultMaxBytes {
 				t.Errorf("AuditLogMaxBytes = %d, want the default", cfg.AuditLogMaxBytes)
 			}
 			if !strings.HasPrefix(cfg.Sources["audit_log_max_bytes"], "safe fallback") {
@@ -120,7 +121,7 @@ func TestAuditLogMaxBytesIgnoredInProjectConfig(t *testing.T) {
 				userConfig string
 				want       int64
 			}{
-				{`{"audit_log_path":"audit.jsonl"}`, 26214400},
+				{`{"audit_log_path":"audit.jsonl"}`, auditlog.DefaultMaxBytes},
 				{`{"audit_log_path":"audit.jsonl","audit_log_max_bytes":4096}`, 4096},
 			} {
 				userConfigPath := filepath.Join(root, "user", ".jevguard.json")
@@ -161,5 +162,15 @@ func TestLogAuditRotatesAtConfiguredLimit(t *testing.T) {
 		if err != nil || strings.Count(string(data), "\n") != 1 {
 			t.Fatalf("%s = %q (err %v), want one entry", p, data, err)
 		}
+	}
+}
+
+func TestAuditRotationPlatformDefault(t *testing.T) {
+	want := int64(25 << 20)
+	if runtime.GOOS == "windows" {
+		want = -1
+	}
+	if got := DefaultConfig().AuditLogMaxBytes; got != want {
+		t.Fatalf("default = %d, want %d", got, want)
 	}
 }

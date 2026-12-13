@@ -23,9 +23,6 @@ import (
 // rotation removed that file before the write, Append notices after writing
 // and writes the line again to the current log (see Append).
 
-// DefaultMaxBytes is the audit log size limit when the user config sets none.
-const DefaultMaxBytes int64 = 25 << 20
-
 // LivePath returns the effective log name, including Win32 filename normalization.
 func LivePath(path string) string { return rotationStem(path) }
 

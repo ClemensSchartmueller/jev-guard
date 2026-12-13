@@ -65,7 +65,7 @@ The TypeSafe client connects directly: proxy environment variables (`HTTP_PROXY`
 }
 ```
 
-`audit_log_max_bytes` is shown at its default, 25 MiB. Use `-1` for a log that is never rotated, or `0` to turn audit logging off (see [Size limit and rotation](#size-limit-and-rotation)).
+The example explicitly enables rotation at 25 MiB. On Windows, check the folder’s inherited permissions first. Use `-1` for a log that is never rotated, or `0` to turn audit logging off (see [Size limit and rotation](#size-limit-and-rotation)).
 
 Instead of `api_key`, you can supply the key through the environment:
 
@@ -92,7 +92,7 @@ The endpoint must use HTTPS. HTTP is accepted only for localhost or loopback IPs
 | **Intent TTL** | `intent_ttl_minutes` | — | `30` | Backstop lifetime of a stored prompt intent in minutes (1–1440); the Claude Code or Codex `Stop` hook normally ends it sooner. Does not apply to Antigravity transcript intent. User config only |
 | **Antigravity transcript intent** | `antigravity_transcript_intent` | — | `false` | Opt-in. Read Antigravity prompt intent from the conversation transcript at `PreToolUse`, and run the transcript guard for every agent. An agent with shell access can still forge a transcript, so turning this on trusts your agents not to. See [Intent per agent](security-model.md#intent-per-agent). Codex and Claude Code intent do not depend on it. User config only |
 | **Audit log** | `audit_log_path` | — | `""` | Destination path for JSONL audit logging. User config only. A relative path is anchored to the user config directory (`~/.jevguard`) when the config loads, never to a workspace or working directory. If that directory is not an absolute path, audit logging is off and `jev-guard doctor` says why |
-| **Audit log size limit** | `audit_log_max_bytes` | — | `26214400` (25 MiB) | Size in bytes at which the audit log is rotated to `<log>.1`, replacing the older rotated file, so the log is a rolling window of recent entries. The limit applies to the live log only, so the log and `<log>.1` can take about twice the limit on disk (about 50 MiB by default; see [Size limit and rotation](#size-limit-and-rotation)). Unset: 25 MiB. A positive value: rotate at that size. A negative value, such as `-1`: no limit, never rotate. `0`: no audit log at all, even when `audit_log_path` is set; `0` is not "no limit". User config only; a value that is not a whole number is a config error and the default applies |
+| **Audit log size limit** | `audit_log_max_bytes` | — | Windows `-1`, otherwise `26214400` (25 MiB) | Size in bytes at which the audit log is rotated to `<log>.1`, replacing the older rotated file, so the log is a rolling window of recent entries. The limit applies to the live log only, so the log and `<log>.1` can take about twice the limit on disk (about 50 MiB for a 25 MiB limit; see [Size limit and rotation](#size-limit-and-rotation)). Windows requires a positive value to opt in. A positive value: rotate at that size. A negative value, such as `-1`: no limit, never rotate. `0`: no audit log at all, even when `audit_log_path` is set; `0` is not "no limit". User config only; a value that is not a whole number is a config error and the default applies |
 | **Sensitive files** | `sensitive_files` | — | *(built-in defaults)* | User config adds patterns; a trusted project config can only add more |
 | **Trusted commands** | `trusted_commands` | — | *(built-in defaults)* | User-owned command prefixes eligible for the fast path. Built-in prefixes accept supported inspection options. User entries merge with the built-in defaults. |
 | **MCP policy** | `mcp` | — | *(every MCP call is evaluated)* | Per-server and per-tool rules for MCP calls (see [MCP policy](#mcp-policy)). User config only |
@@ -312,24 +312,26 @@ Entries for MCP calls whose server and tool identity is verified also have `"mcp
 
 When TypeSafe answered the call, the entry also has `"model"`: the model id exactly as TypeSafe reported it (an id outside letters, digits and `._:/-`, or longer than 64 characters, is recorded as `invalid`). TypeSafe documents this as the versioned id that answered, for example a specific Jev version behind `jev-latest`, so comparing entries shows when the version behind a floating alias changed. jev-guard records the reported value as is and does not verify it; pin a version (see [Model pinning](#model-pinning)) to fix which version is requested. Fast-path and fail-safe entries have no `model`.
 
+If the log or a required rotation sibling resolves to the active user configuration or project trust registry, logging is disabled. Choose a dedicated destination before running the first upgraded hook.
+
 ### Size limit and rotation
 
-The audit log is bounded by size. When a write finds the log at or over `audit_log_max_bytes` (25 MiB unless you set it), the log is renamed to `<log>.1` and a fresh log is started. An older `<log>.1` is replaced. There is one rotated file, no compression and no age-based trimming.
+Windows leaves rotation off until you set a positive limit. This prevents an upgrade from replacing a private file with one that inherits broader folder permissions. Other platforms default to 25 MiB. When rotation is enabled and a write finds the log at or over `audit_log_max_bytes`, the log is renamed to `<log>.1` and a fresh log is started. An older `<log>.1` is replaced. There is one rotated file, no compression and no age-based trimming.
 
 `audit_log_max_bytes` takes a whole number of bytes:
 
 | Value | Effect |
 | :--- | :--- |
-| unset | The default limit, 25 MiB (`26214400`). |
+| unset | Windows keeps appending without a limit. Other platforms use 25 MiB (`26214400`). |
 | positive, such as `10485760` | The log is rotated at that size. |
 | negative, such as `-1` | No limit: the log is never rotated and grows without bound. |
 | `0` | No audit log at all. Nothing is written, even when `audit_log_path` is set, and `jev-guard doctor` reports `Audit log: off (user config sets audit_log_max_bytes to 0)`. |
 
 Anything else, such as `1.5` or `"10MB"`, is a user config error: `jev-guard doctor` reports it and the default limit applies.
 
-**Peak disk use is about twice the limit.** The limit applies to the live log only. When the live log reaches it, the log becomes `<log>.1`, replacing the older `<log>.1`. Just before a rotation, the log and `<log>.1` are each about one limit in size, so together they can take about twice the limit on disk: about 50 MiB with the 25 MiB default. The live log can pass the limit by the entries written just before the rotation, and it keeps growing while rotation fails or is refused (see below). Right after a rotation, the fresh log is empty and the history kept drops to about one limit's worth, the entries in `<log>.1`.
+**Peak disk use is about twice the limit.** The limit applies to the live log only. When the live log reaches it, the log becomes `<log>.1`, replacing the older `<log>.1`. Just before a rotation, the log and `<log>.1` are each about one limit in size, so together they can take about twice the limit on disk: about 50 MiB with a 25 MiB limit. The live log can pass the limit by the entries written just before the rotation, and it keeps growing while rotation fails or is refused (see below). Right after a rotation, the fresh log is empty and the history kept drops to about one limit's worth, the entries in `<log>.1`.
 
-**With a limit, the log is a rolling window, not a complete record.** The log and `<log>.1` together hold roughly the most recent one to two limits of entries (25 to 50 MiB with the default), and a burst of tool calls can push older entries out. If you need every entry, for example as evidence, set `"audit_log_max_bytes": -1`: the log is then never rotated and grows without bound, so trim or archive it yourself. Do not use `0` for this: `0` turns the audit log off.
+**With a limit, the log is a rolling window, not a complete record.** The log and `<log>.1` together hold roughly the most recent one to two limits of entries (25 to 50 MiB with a 25 MiB limit), and a burst of tool calls can push older entries out. If you need every entry, for example as evidence, set `"audit_log_max_bytes": -1`: the log is then never rotated and grows without bound, so trim or archive it yourself. Do not use `0` for this: `0` turns the audit log off.
 
 The limit is read from the user config only. A project config cannot change or lift the limit on your log, or turn the log off, just as it cannot set `audit_log_path`; the key is ignored there.
 

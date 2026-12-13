@@ -500,6 +500,10 @@ func reportAuditLogRotation(cfg *config.Config, usable bool, report func(level, 
 	}
 	source := effectiveValue(cfg.Sources["audit_log_max_bytes"], "built-in default")
 	if cfg.AuditLogMaxBytes < 0 {
+		if runtime.GOOS == "windows" && source == "built-in default" {
+			report(doctorWarn, "Audit log size: %s, no limit. Windows rotation requires a positive audit_log_max_bytes. Check inherited folder permissions before enabling it.", size)
+			return
+		}
 		report(doctorOK, "Audit log size: %s, no limit (%s sets audit_log_max_bytes to %d); the log is never rotated and grows without bound", size, source, cfg.AuditLogMaxBytes)
 		return
 	}

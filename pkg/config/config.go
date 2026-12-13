@@ -299,6 +299,7 @@ func finishCallConfig(cfg *Config, call *harness.NormalizedToolCall, trustRegist
 			candidates = append(candidates, cwd)
 		}
 	}
+	rejectAuditConfigCollision(cfg, trustRegistryPath)
 	applyTrustedProjectConfig(cfg, candidates, workspaceRoots, trustRegistryPath, lookups)
 	loadEnvironment(cfg)
 	return cfg
@@ -341,6 +342,7 @@ func LoadConfigWithPathsAndRoots(candidateDirs, workspaceRoots []string, userCon
 		cfg.Sources = make(map[string]string)
 	}
 	applyUserConfig(cfg, userConfigPath)
+	rejectAuditConfigCollision(cfg, trustRegistryPath)
 	applyTrustedProjectConfig(cfg, candidateDirs, workspaceRoots, trustRegistryPath, nil)
 	loadEnvironment(cfg)
 	return cfg
@@ -1158,7 +1160,6 @@ func applyUserFileConfig(cfg *Config, fileCfg *Config, configDir string) {
 		cfg.Sources["audit_log_path"] = "user config"
 	}
 	applyAuditLogMaxBytes(cfg, fileCfg.AuditLogMaxBytesRaw)
-	rejectAuditConfigCollision(cfg)
 	if fileCfg.FastpathEnabled != nil {
 		cfg.FastpathEnabled = fileCfg.FastpathEnabled
 		cfg.Sources["fastpath_enabled"] = "user config"
@@ -1226,7 +1227,7 @@ const AuditLogOffByMaxBytes = "user config sets audit_log_max_bytes to 0"
 // positive value is the limit in bytes, a negative value lifts the limit so
 // the log is never rotated, and 0 turns audit logging off, whatever
 // audit_log_path says. Anything but a whole number is a user config error that
-// keeps the default limit, so a typo never lifts the limit or turns the log
+// keeps the platform default, so a typo never turns the log
 // off. Call it after audit_log_path is applied.
 func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
 	raw = bytes.TrimSpace(raw)
@@ -1249,25 +1250,30 @@ func applyAuditLogMaxBytes(cfg *Config, raw json.RawMessage) {
 
 // A relative log is now anchored beside the user config. Never let the
 // writer append to, rename over, or use that policy file as a lock.
-func rejectAuditConfigCollision(cfg *Config) {
-	if cfg.AuditLogPath == "" || cfg.UserConfigPath == "" {
+func rejectAuditConfigCollision(cfg *Config, registryPath string) {
+	if cfg.AuditLogPath == "" {
 		return
 	}
-	user, _ := os.Stat(cfg.UserConfigPath)
 	paths := &boundary.PathLookups{Scope: boundary.NewScope()}
-	configPath, _ := paths.CanonicalizePath(cfg.UserConfigPath)
 	names := []string{auditlog.LivePath(cfg.AuditLogPath)}
 	if cfg.AuditLogMaxBytes > 0 {
 		names = append(names, auditlog.RotatedPath(cfg.AuditLogPath), auditlog.LockPath(cfg.AuditLogPath))
 	}
-	for _, name := range names {
-		info, _ := os.Stat(name)
-		canonical, _ := paths.CanonicalizePath(name)
-		if name == cfg.UserConfigPath || (configPath != "" && canonical == configPath) || (user != nil && info != nil && os.SameFile(user, info)) {
-			cfg.AuditLogPath = ""
-			cfg.AuditLogOffReason = "audit log destination conflicts with the active user config; choose a dedicated audit_log_path"
-			cfg.Diagnostics = append(cfg.Diagnostics, cfg.AuditLogOffReason)
-			return
+	for _, reserved := range []struct{ path, label string }{{cfg.UserConfigPath, "active user config"}, {registryPath, "project trust registry"}} {
+		if reserved.path == "" {
+			continue
+		}
+		policy, _ := os.Stat(reserved.path)
+		canonicalPolicy, _ := paths.CanonicalizePath(reserved.path)
+		for _, name := range names {
+			info, _ := os.Stat(name)
+			canonical, _ := paths.CanonicalizePath(name)
+			if name == reserved.path || (canonicalPolicy != "" && canonical == canonicalPolicy) || (policy != nil && info != nil && os.SameFile(policy, info)) {
+				cfg.AuditLogPath = ""
+				cfg.AuditLogOffReason = "audit log destination conflicts with the " + reserved.label + "; choose a dedicated audit_log_path"
+				cfg.Diagnostics = append(cfg.Diagnostics, cfg.AuditLogOffReason)
+				return
+			}
 		}
 	}
 }

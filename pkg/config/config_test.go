@@ -820,7 +820,7 @@ func TestAuditLogRejectsActiveConfig(t *testing.T) {
 			if name == ".jevguard.json" {
 				target = name
 			}
-			data := `{"audit_log_path":"` + target + `"}`
+			data := `{"audit_log_path":"` + target + `","audit_log_max_bytes":1}`
 			writeConfig(t, path, data)
 			for _, cfg := range []*Config{LoadConfigWithPaths(nil, path, ""), loadConfigForCallWithPaths(nil, path, "")} {
 				if cfg.AuditLogPath != "" || !strings.Contains(cfg.AuditLogOffReason, "active user config") {
@@ -832,6 +832,42 @@ func TestAuditLogRejectsActiveConfig(t *testing.T) {
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != data {
 				t.Fatalf("changed user config: %v", err)
+			}
+		})
+	}
+}
+
+func TestAuditLogRejectsTrustRegistry(t *testing.T) {
+	for _, tc := range []struct {
+		name, registry string
+		limit          int
+	}{
+		{"direct", "history", -1}, {"rotated", "history.1", 1}, {"lock", "history.lock", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			user := filepath.Join(dir, ".jevguard.json")
+			registry := filepath.Join(dir, tc.registry)
+			writeConfig(t, registry, "{}")
+			data, err := json.Marshal(map[string]any{"audit_log_path": "history", "audit_log_max_bytes": tc.limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, user, string(data))
+			hook, err := loadHookConfigAt(nil, user, registry, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cfg := range []*Config{hook, LoadConfigWithPaths(nil, user, registry), loadConfigForCallWithPaths(nil, user, registry)} {
+				if cfg.AuditLogPath != "" || !strings.Contains(cfg.AuditLogOffReason, "project trust registry") {
+					t.Fatalf("path %q, reason %q", cfg.AuditLogPath, cfg.AuditLogOffReason)
+				}
+				if err := cfg.LogAudit(nil, &harness.EvaluationResult{Decision: harness.DecisionAllow}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := os.ReadFile(registry); err != nil || string(got) != "{}" {
+				t.Fatalf("registry changed: %q, %v", got, err)
 			}
 		})
 	}

@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// DefaultMaxBytes requires explicit rotation on Windows. A successor can
+// inherit broader access from its parent than the current file permits.
+const DefaultMaxBytes int64 = -1
+
 // Keep every sibling lookup and both rename variants relative to one directory.
 type rotationDir struct{ handle windows.Handle }
 
