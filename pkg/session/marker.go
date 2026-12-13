@@ -101,6 +101,31 @@ var (
 // empty session directory between MkdirAll and OpenFile.
 const markerWriteRetries = 5
 
+// makeSessionDir creates dir like os.MkdirAll and then refuses it when it is
+// a per-session directory (a direct child of the sessions root) that is a
+// symlink or not a directory, so no marker, lock or state file is ever opened
+// through a linked parent. MkdirAll alone follows such a link.
+func makeSessionDir(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("failed to create session directory: %w", err)
+	}
+	root := GetSessionsDir()
+	if root == "" || filepath.Dir(dir) != filepath.Clean(root) {
+		return nil
+	}
+	info, err := statWithRetry(os.Lstat, dir)
+	if err != nil {
+		return fmt.Errorf("failed to inspect session directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink session directory %s", dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("session directory path is not a directory: %s", dir)
+	}
+	return nil
+}
+
 func writeMarker(path string, v interface{}) error {
 	if path == "" {
 		return errSessionStateUnavailable
@@ -111,8 +136,8 @@ func writeMarker(path string, v interface{}) error {
 		err error
 	)
 	for attempt := 0; attempt < markerWriteRetries; attempt++ {
-		if err = os.MkdirAll(sessionDir, 0700); err != nil {
-			return fmt.Errorf("failed to create session directory: %w", err)
+		if err = makeSessionDir(sessionDir); err != nil {
+			return err
 		}
 		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {

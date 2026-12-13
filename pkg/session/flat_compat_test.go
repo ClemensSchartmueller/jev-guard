@@ -151,8 +151,10 @@ func TestLoadSession_IgnoresBareHashLegacyNames(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadSession("other"); err != nil {
-		t.Fatalf("LoadSession: %v", err)
+	// bare is the ID a verbatim mapping would resolve to the legacy file.
+	got, err := LoadSession(bare)
+	if err != nil || got != nil {
+		t.Fatalf("LoadSession(bare) = %+v, %v; want nil, nil", got, err)
 	}
 	if !exists(path) {
 		t.Fatal("bare-hash legacy file was removed")
@@ -198,18 +200,33 @@ func TestFlatAbortBesideNewState_HoldsUntilNextPrompt(t *testing.T) {
 	}
 }
 
+// countFlatRootListings counts lookups that list the sessions directory.
+func countFlatRootListings(t *testing.T) *int {
+	t.Helper()
+	n := 0
+	old := openFlatRoot
+	openFlatRoot = func(name string) (*os.File, error) { n++; return old(name) }
+	t.Cleanup(func() { openFlatRoot = old })
+	return &n
+}
+
+// setRootModTime sets the sessions directory's mtime, standing in for a root
+// that has not changed since mt.
+func setRootModTime(t *testing.T, mt time.Time) {
+	t.Helper()
+	if err := os.Chtimes(GetSessionsDir(), mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFlatCheckStamp_SticksAfterWarmupAndDetectsLateFlatMarker(t *testing.T) {
 	setupTestJevguardDir(t)
-	oldSettle := flatCheckSettle
-	flatCheckSettle = 0
-	t.Cleanup(func() { flatCheckSettle = oldSettle })
-
+	listings := countFlatRootListings(t)
 	if err := SaveSession(&SessionState{SessionID: "first", Prompt: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadSession("first"); err != nil {
-		t.Fatal(err)
-	}
+	settled := time.Now().Add(-time.Hour).Truncate(2 * time.Second)
+	setRootModTime(t, settled)
 	if _, err := LoadSession("first"); err != nil {
 		t.Fatal(err)
 	}
@@ -218,22 +235,49 @@ func TestFlatCheckStamp_SticksAfterWarmupAndDetectsLateFlatMarker(t *testing.T) 
 	if err != nil {
 		t.Fatalf("flat check stamp not created: %v", err)
 	}
-	rootInfo, err := os.Stat(GetSessionsDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checkInfo.ModTime().Before(rootInfo.ModTime()) {
-		t.Fatalf("first flat check stamp did not stick: check=%v < root=%v", checkInfo.ModTime(), rootInfo.ModTime())
+	if !checkInfo.ModTime().Equal(settled) {
+		t.Fatalf("stamp mtime = %v, want root mtime %v", checkInfo.ModTime(), settled)
 	}
 
-	// Backdate the stamp file (regular file, works on Windows too) so a newly
-	// written flat marker is guaranteed to be newer than the stamp even within
-	// the same coarse filesystem timer tick.
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(checkPath, past, past); err != nil {
+	// Installing the stamp changed the root; restore the certified mtime so
+	// the next lookup sees an unchanged root and trusts the stamp.
+	setRootModTime(t, settled)
+	before := *listings
+	if _, err := LoadSession("first"); err != nil {
 		t.Fatal(err)
 	}
+	if *listings != before {
+		t.Fatalf("lookup listed the root despite a valid stamp (%d listings)", *listings-before)
+	}
+
+	// A marker created from that valid cached state invalidates it.
 	writeFlatMarker(t, "late", abortMarkerKind, "e1", markerRecord{SessionID: "late"})
+	got, err := LoadSession("late")
+	if err != nil || got == nil || !got.Aborted {
+		t.Fatalf("LoadSession(late) = %+v, %v; want aborted", got, err)
+	}
+	if *listings != before+1 {
+		t.Fatalf("lookup after a new marker did not list the root (%d listings)", *listings-before)
+	}
+}
+
+func TestFlatCheckStamp_WaitsOutCoarseTimestampResolution(t *testing.T) {
+	setupTestJevguardDir(t)
+	if err := SaveSession(&SessionState{SessionID: "first", Prompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	// On FAT (2 s write times) a marker created within the same interval as
+	// the root's last change leaves the root mtime unchanged.
+	recent := time.Now().Add(-time.Second)
+	setRootModTime(t, recent)
+	if _, err := LoadSession("first"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(GetSessionsDir(), flatCheckName)) {
+		t.Fatal("stamp recorded for a root mtime within the timestamp resolution")
+	}
+	writeFlatMarker(t, "late", abortMarkerKind, "e1", markerRecord{SessionID: "late"})
+	setRootModTime(t, recent)
 	got, err := LoadSession("late")
 	if err != nil || got == nil || !got.Aborted {
 		t.Fatalf("LoadSession(late) = %+v, %v; want aborted", got, err)
@@ -396,11 +440,17 @@ func TestScanSessions_FlatAndDirectorySameKeyOneStatus(t *testing.T) {
 // and a later run resumes there, instead of skipping it.
 func TestSweep_DirectoryInspectionDoesNotSkipUninspectedSessions(t *testing.T) {
 	setupTestJevguardDir(t)
+	// Each busy directory also holds one stale marker, listed after its fresh
+	// ones, so its removal shows that the run finished that directory.
+	busyStale := map[string]string{}
 	for i := 0; i < 12; i++ {
-		d := SessionDirPath("busy-" + string(rune('a'+i)))
+		name := "busy-" + string(rune('a'+i))
+		d := SessionDirPath(name)
 		for j := 0; j < 20; j++ {
 			writeAged(t, filepath.Join(d, "taint.fresh"+string(rune('a'+j))), nil, 0)
 		}
+		busyStale[name] = filepath.Join(d, "taint.zz-old")
+		writeAged(t, busyStale[name], nil, ancient)
 	}
 	stale := filepath.Join(SessionDirPath("zz-stale"), "abort.old")
 	writeAged(t, stale, nil, ancient)
@@ -453,11 +503,26 @@ func TestSweep_DirectoryInspectionDoesNotSkipUninspectedSessions(t *testing.T) {
 	if !exists(stale) || cursor <= 0 || cursor > stalePos {
 		t.Fatalf("first run: stale swept = %v, cursor = %d (zz-stale at %d); want a resume cursor before it", !exists(stale), cursor, stalePos)
 	}
+	// The cursor names the first directory the run did not finish: every
+	// directory before it is finished, and the one at it is not.
+	for i, e := range names[:cursor] {
+		if p := busyStale[e.Name()]; p != "" && exists(p) {
+			t.Fatalf("first run: cursor %d skips unfinished %s at %d", cursor, e.Name(), i)
+		}
+	}
+	if p := busyStale[names[cursor].Name()]; p != "" && !exists(p) {
+		t.Fatalf("first run: cursor %d is past finished %s", cursor, names[cursor].Name())
+	}
 	for run := 0; run < 40 && exists(stale); run++ {
 		_, cursor = sweepFrom(cursor)
 	}
 	if exists(stale) {
 		t.Fatal("stale marker behind busy session directories was never swept")
+	}
+	for name, p := range busyStale {
+		if exists(p) {
+			t.Fatalf("stale marker in %s was never swept", name)
+		}
 	}
 }
 

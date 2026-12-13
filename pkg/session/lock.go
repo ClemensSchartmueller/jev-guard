@@ -98,8 +98,8 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 	}
 	createDir := step == nil
 	if createDir {
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return nil, fmt.Errorf("failed to create session directory: %w", err)
+		if err := makeSessionDir(filepath.Dir(path)); err != nil {
+			return nil, err
 		}
 		step = func() bool { return true }
 	}
@@ -144,8 +144,8 @@ func acquireLock(path string, wait, touch bool, step func() bool) (*heldLock, er
 			if !createDir {
 				return nil, nil
 			}
-			if mkErr := os.MkdirAll(filepath.Dir(path), 0700); mkErr != nil {
-				return nil, fmt.Errorf("failed to create session directory: %w", mkErr)
+			if mkErr := makeSessionDir(filepath.Dir(path)); mkErr != nil {
+				return nil, mkErr
 			}
 			if !wait {
 				return nil, nil

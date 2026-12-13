@@ -237,9 +237,8 @@ func saveSessionLocked(state *SessionState) error {
 	if targetPath == "" {
 		return errSessionStateUnavailable
 	}
-	sessionDir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(sessionDir, 0700); err != nil {
-		return fmt.Errorf("failed to create session directory: %w", err)
+	if err := makeSessionDir(filepath.Dir(targetPath)); err != nil {
+		return err
 	}
 
 	if state.UpdatedAt.IsZero() {
@@ -396,7 +395,25 @@ func readSession(sessionID string) (*SessionState, bool, error) {
 }
 
 // readSessionFile reads and decodes the session file at path, like readSession.
+// A symlink or non-regular file (a FIFO, a directory) at path is unreadable
+// state, never followed or opened; an absent path is no state.
 func readSessionFile(path string) (*SessionState, bool, error) {
+	if path == "" {
+		return nil, false, errSessionStateUnavailable
+	}
+	info, err := statWithRetry(os.Lstat, path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to inspect session file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, false, fmt.Errorf("refusing symlink session file %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("session path is not a regular file: %s", path)
+	}
 	data, err := readFileWithRetry(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -637,6 +654,10 @@ func ClearAllSessions() error {
 			errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
 		}
 	}
+	// Pre-upgrade flat files, grouped by storage key so each key's flat files
+	// are removed under that session's lock (see clearFlatSession).
+	flat := map[string][]string{}
+	var flatKeys []string
 	for _, entry := range entries {
 		name := entry.Name()
 		fullPath := filepath.Join(sessionsDir, name)
@@ -650,40 +671,125 @@ func ClearAllSessions() error {
 			continue
 		}
 		if entry.IsDir() {
-			subEntries, err := os.ReadDir(fullPath)
-			if err != nil {
-				if !os.IsNotExist(err) {
-					errs = append(errs, fmt.Errorf("failed to read session directory %s: %w", fullPath, err))
-				}
+			if legacySessionHash.MatchString(name) {
 				continue
 			}
-			for _, sub := range subEntries {
-				subName := sub.Name()
-				if sub.IsDir() {
-					continue
-				}
-				_, isMarker := parseSessionMarkerName(subName)
-				if sub.Type()&os.ModeSymlink != 0 {
-					if subName == sessionStateFileName || isMarker {
-						errs = append(errs, fmt.Errorf("refusing symlink session entry %s", filepath.Join(fullPath, subName)))
-					}
-					continue
-				}
-				if subName == sessionStateFileName || isMarker || strings.Contains(subName, ".tmp.") {
-					remove(filepath.Join(fullPath, subName))
-				}
-			}
+			errs = append(errs, clearSessionDir(fullPath)...)
 			continue
 		}
-		// Pre-upgrade flat files from prior versions. Lock files (.json.lock)
-		// are never unlinked here; only the sweep removes idle lock files
-		// while holding their lock.
-		_, _, isFlatMarker := parseMarkerName(name)
-		if strings.HasSuffix(name, ".json") || isFlatMarker || strings.Contains(name, ".tmp.") {
-			remove(fullPath)
+		if isSessionKeyName(name) {
+			// A non-directory at a session's directory path: the gate holds
+			// that session and this command does not remove it.
+			errs = append(errs, fmt.Errorf("session directory path is not a directory: %s", fullPath))
+			continue
 		}
+		if strings.Contains(name, ".tmp.") {
+			remove(fullPath)
+			continue
+		}
+		// Lock files (.json.lock) are never unlinked here; only the sweep
+		// removes idle lock files while holding their lock.
+		base, _, isFlatMarker := parseMarkerName(name)
+		if !isFlatMarker {
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			base = name
+		}
+		key := strings.TrimSuffix(base, ".json")
+		if !isSessionKeyName(key) {
+			remove(fullPath)
+			continue
+		}
+		if flat[key] == nil {
+			flatKeys = append(flatKeys, key)
+		}
+		flat[key] = append(flat[key], fullPath)
+	}
+	sort.Strings(flatKeys)
+	for _, key := range flatKeys {
+		errs = append(errs, clearFlatSession(sessionsDir, key, flat[key])...)
 	}
 	return errors.Join(errs...)
+}
+
+// isSessionKeyName reports whether name is a storage key that
+// SafeSessionDirName can produce, and so names a per-session directory.
+func isSessionKeyName(name string) bool {
+	return safeSessionIDRegex.MatchString(name) && !legacySessionHash.MatchString(name)
+}
+
+// clearSessionDir removes the state, markers and temp files listed in one
+// per-session directory. Markers created after the listing survive.
+func clearSessionDir(dir string) []error {
+	subEntries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return []error{fmt.Errorf("failed to read session directory %s: %w", dir, err)}
+	}
+	var errs []error
+	for _, sub := range subEntries {
+		subName := sub.Name()
+		subPath := filepath.Join(dir, subName)
+		_, isMarker := parseSessionMarkerName(subName)
+		switch {
+		case sub.Type()&os.ModeSymlink != 0:
+			if subName == sessionStateFileName || isMarker {
+				errs = append(errs, fmt.Errorf("refusing symlink session entry %s", subPath))
+			}
+			continue
+		case sub.IsDir():
+			// Only a directory at the exact state path holds the session; it
+			// is removed if empty and never recursed into.
+			if subName != sessionStateFileName {
+				continue
+			}
+		case subName != sessionStateFileName && !isMarker && !strings.Contains(subName, ".tmp."):
+			continue
+		}
+		if err := os.Remove(subPath); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("failed to remove %s: %w", subPath, err))
+		}
+	}
+	return errs
+}
+
+// clearFlatSession removes one storage key's listed pre-upgrade flat files
+// under that session's lock. A concurrent writer may have promoted the flat
+// state into <key>/state.json after the root listing, under the same lock and
+// before unlinking the flat source, so the directory state is checked and
+// removed under the lock too. Directory markers are not touched here: those
+// in the listing were cleared already, and newer ones survive.
+func clearFlatSession(root, key string, paths []string) []error {
+	dir := filepath.Join(root, key)
+	var errs []error
+	err := withLockFile(filepath.Join(dir, sessionLockFileName), func() error {
+		for _, path := range paths {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", path, err))
+			}
+		}
+		statePath := filepath.Join(dir, sessionStateFileName)
+		info, err := statWithRetry(os.Lstat, statePath)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			errs = append(errs, fmt.Errorf("failed to inspect %s: %w", statePath, err))
+		case info.Mode()&os.ModeSymlink != 0:
+			errs = append(errs, fmt.Errorf("refusing symlink session entry %s", statePath))
+		default:
+			if err := os.Remove(statePath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("failed to remove %s: %w", statePath, err))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		errs = append(errs, err)
+	}
+	return errs
 }
 
 // UnreadableSession describes a session file that exists but could not be
@@ -796,6 +902,24 @@ func ScanSessions() (*SessionScan, error) {
 			if name == sweepStampName || name == flatCheckName || legacySessionHash.MatchString(name) || isLegacySessionFile(name) {
 				continue
 			}
+			symErr := fmt.Errorf("refusing symlink session entry %s", fullPath)
+			if base, _, ok := parseMarkerName(name); ok {
+				// Key a refused flat marker by its storage key, so its
+				// session reports one unreadable status.
+				if isLegacySessionFile(base) {
+					continue
+				}
+				if t := targets[base]; t != nil {
+					if t.listErr == nil {
+						t.listErr = symErr
+					}
+				} else {
+					t = newFlatScanTarget(sessionsDir, base, &sessionMarkers{})
+					t.listErr = symErr
+					targets[base] = t
+				}
+				continue
+			}
 			targets[name] = &scanTarget{
 				displayName: name,
 				fallbackID:  strings.TrimSuffix(name, ".json"),
@@ -851,6 +975,17 @@ func ScanSessions() (*SessionScan, error) {
 			}
 			tgt := newDirScanTarget(sessionsDir, name, m, listErr)
 			targets[tgt.displayName] = tgt
+			continue
+		}
+
+		if isSessionKeyName(name) {
+			// A non-directory at a session's directory path: the gate holds
+			// the session, so report it rather than omit it.
+			targets[name] = &scanTarget{
+				displayName: name,
+				fallbackID:  name,
+				listErr:     fmt.Errorf("session directory path is not a directory: %s", fullPath),
+			}
 			continue
 		}
 

@@ -565,6 +565,9 @@ func TestSaveSession_PermanentRenameErrorNotRetried(t *testing.T) {
 
 func TestLoadSession_PermanentReadErrorNotRetried(t *testing.T) {
 	setupTestJevguardDir(t)
+	if err := SaveSession(&SessionState{SessionID: "perm", Prompt: "x"}); err != nil {
+		t.Fatal(err)
+	}
 	oldRead, oldSleep := readFileFunc, retrySleep
 	defer func() { readFileFunc, retrySleep = oldRead, oldSleep }()
 	calls, sleeps := 0, 0

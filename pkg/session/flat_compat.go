@@ -30,9 +30,19 @@ import (
 const flatCheckName = ".flat-checked"
 
 // flatCheckSettle is how old the sessions directory's modification time must
-// be before a no-flat-markers check is stamped, covering coarse OS timer ticks
-// (Linux ~4 ms, Windows ~15.6 ms) without delaying hot-path caching for seconds.
-var flatCheckSettle = 50 * time.Millisecond
+// be before a no-flat-markers check is stamped. It covers the coarsest
+// write-time resolution among supported filesystems (FAT: 2 s), so a marker
+// created after the stamp always moves the root's mtime past the stamped one.
+// Until then, each lookup lists the root; that lasts at most this long after
+// the root last changed.
+var flatCheckSettle = 2 * time.Second
+
+// flatNow and openFlatRoot are variables so tests can control the clock and
+// observe whether a lookup lists the sessions directory.
+var (
+	flatNow      = time.Now
+	openFlatRoot = os.Open
+)
 
 // flatStatePath returns the flat-layout state file path (<sessions>/<key>.json)
 // for sessionID, or "" when the account home is unavailable.
@@ -138,7 +148,7 @@ func flatMarkersFor(sessionID string) (*sessionMarkers, error) {
 		return m, nil
 	}
 
-	f, err := os.Open(root)
+	f, err := openFlatRoot(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return m, nil
@@ -184,7 +194,7 @@ func flatMarkersFor(sessionID string) (*sessionMarkers, error) {
 		}
 	}
 
-	if !anyFlatMarkers && time.Since(rootInfo.ModTime()) >= flatCheckSettle {
+	if !anyFlatMarkers && flatNow().Sub(rootInfo.ModTime()) >= flatCheckSettle {
 		recordFlatCheck(root, checkPath, rootInfo.ModTime())
 	}
 

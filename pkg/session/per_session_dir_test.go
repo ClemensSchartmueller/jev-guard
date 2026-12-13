@@ -152,19 +152,26 @@ func TestSweep_KeepsSessionDirWhenLockRemovalNotConfirmed(t *testing.T) {
 	lockPath := sessionLockPath("sticky")
 	writeAged(t, lockPath, nil, ancient)
 
-	// Simulate Windows where lock file still exists after release (open handle).
+	// Simulate Windows, where the lock file can remain after release (an
+	// open handle): classification sees the real lock file, and only the
+	// post-release removal check is told it is still there.
 	oldLstat := sweepLstat
+	reached := false
 	sweepLstat = func(p string) (os.FileInfo, error) {
-		if p == lockPath {
-			// Pretend lock file is still present when verifying deletion.
+		info, err := oldLstat(p)
+		if p == lockPath && os.IsNotExist(err) {
+			reached = true
 			return oldLstat(sessDir)
 		}
-		return oldLstat(p)
+		return info, err
 	}
 	t.Cleanup(func() { sweepLstat = oldLstat })
 
 	Sweep()
 
+	if !reached {
+		t.Fatal("sweep never checked the released lock file's removal")
+	}
 	if !exists(sessDir) {
 		t.Fatal("session directory removed even though lock removal was not confirmed")
 	}
