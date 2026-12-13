@@ -55,7 +55,7 @@ func TestMarkTainted_CreatesMissingSession(t *testing.T) {
 
 func TestMarkTainted_LeavesUnreadableSessionUntouched(t *testing.T) {
 	setupTestJevguardDir(t)
-	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+	if err := os.MkdirAll(SessionDirPath("s1"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(SessionFilePath("s1"), []byte("{corrupt"), 0600); err != nil {
@@ -220,7 +220,7 @@ func TestSessionLock_LiveHolderIsNeverStolen(t *testing.T) {
 // drops locks held by a closed descriptor.
 func TestSessionLock_ReleasedWhenHolderDescriptorCloses(t *testing.T) {
 	setupTestJevguardDir(t)
-	if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+	if err := os.MkdirAll(SessionDirPath("s1"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(sessionLockPath("s1"), os.O_CREATE|os.O_RDWR, 0600)
@@ -338,6 +338,9 @@ func TestMarkTainted_WriteFailureKeepsTaintMarker(t *testing.T) {
 		t.Fatalf("marker taint not applied: %+v", got)
 	}
 
+	if err := os.MkdirAll(SessionDirPath("s2"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(taintMarkerPath("s2"), []byte("{trunc"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +761,7 @@ func TestLoadSession_FreshTaintDoesNotExtendExpiredAbort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.MkdirAll(GetSessionsDir(), 0700); err != nil {
+			if err := os.MkdirAll(SessionDirPath("s"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(SessionFilePath("s"), data, 0600); err != nil {
