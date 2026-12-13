@@ -28,16 +28,4 @@ The [status workflow](../../.github/workflows/pr-review-status.yml) manages one 
 
 Draft PRs have no status label. When review is clear but CI is pending, the workflow clears the status until CI completes. It creates the decision label on first use.
 
-### When to stop
-
-[CodeRabbit](../../.coderabbit.yaml) pauses after two reviewed commits. Its counter can reset. The workflow independently counts distinct commits other than the current head with submitted CodeRabbit reviews over the PR's lifetime. This conservative estimate counts human pushes and rebases too. Two reviews of the same commit count once. For example, after reviews of A and B, a push of C spends the second round. A clean final review can still move C to human review.
-
-A pause notice from CodeRabbit stops follow-up until a later review. After two rounds, a missing or skipped review or remaining blocking feedback goes to a maintainer. A running review can finish. CI failures, human change requests and unresolved discussions from other reviewers still need attention, even when CodeRabbit work has stopped. Check the history before acting on `pr:needs-agent`.
-
-Only recognized Minor and Trivial headers in CodeRabbit's opening thread comments are advisory. Unknown formats, explicit change requests and unapproved architecture findings still require triage. If GitHub requires conversation resolution, review any outstanding discussions before merging.
-
-For a final pass, a maintainer can comment `@coderabbitai review` to check new commits. Keep automatic review paused. Follow the [agent policy](../../AGENTS.md#automated-pr-reviews) for batching and handoff.
-
-### Evaluate after 20 PRs
-
-For the first 20 non-draft PRs under this policy, compare distinct reviewed commits, agent fix pushes, elapsed time from ready-for-review to human handoff and confirmed Major or Critical findings first raised after round two. Record unreviewed final commits separately so a pause is never counted as a clean review.
+The [PR relay](../../.github/workflows/pr-review-relay.yml) forwards PR and review events. CodeRabbit comment edits also trigger reconciliation. Find follow-up work with `gh pr list --label pr:needs-agent` and check the [review policy](automated-reviews.md) before acting.

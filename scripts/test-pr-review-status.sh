@@ -49,44 +49,87 @@ expect_result() {
 }
 
 # CodeRabbit formats severity in the first comment's markdown header.
-minor='.reviewThreads.nodes = [{"isResolved":false,"comments":{"nodes":[{
+minor_thread='.reviewThreads.nodes = [{"isResolved":false,"comments":{"nodes":[{
   "author":{"login":"coderabbitai"},
   "body":"<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src=\"amber.svg\"></picture> Minor** · **Functional Correctness**"
 }]}}]'
-major="$minor | .reviewThreads.nodes[0].comments.nodes[0].body |= sub(\"Minor\";\"Major\")"
-previous='.reviews.nodes += [.reviews.nodes[0] + {commit:{oid:"old"}}]'
-spent="$previous | .reviews.nodes += [.reviews.nodes[0] + {commit:{oid:\"older\"}}]"
-paused='.lastPause = "2026-12-12T19:06:00Z"'
-missing='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(select(.name != "CodeRabbit"))'
+major_thread="$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body |= sub(\"Minor\";\"Major\")"
+one_fix_push='.history.nodes = [{commit:{message:"fix one\n\nCodeRabbit-Fix-Round: 1"}}]'
+two_fix_pushes="$one_fix_push | .history.nodes += [{commit:{message:\"fix two\\n\\nCodeRabbit-Fix-Round: 2\"}}]"
+paused='.issueComments = [{author:{login:"coderabbitai[bot]"},
+  body:"@author CodeRabbit paused automatic reviews for this PR after reaching the reviewed commit limit.",
+  createdAt:"2026-12-12T19:00:00Z",updatedAt:"2026-12-12T19:06:00Z"}]'
+running='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].status = "IN_PROGRESS"'
+missing_check='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(select(.name != "CodeRabbit"))'
 
-expect_label "minor bot thread remains advisory" "$minor" '"pr:ready-for-human"'
+expect_label "minor bot thread remains advisory" "$minor_thread" '"pr:ready-for-human"'
 expect_label "trivial bot thread remains advisory" \
-  "$minor | .reviewThreads.nodes[0].comments.nodes[0].body = \"**Trivial**\"" '"pr:ready-for-human"'
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body = \"**Trivial**\"" '"pr:ready-for-human"'
 expect_label "human quoting the same header still needs follow-up" \
-  "$minor | .reviewThreads.nodes[0].comments.nodes[0].author.login = \"alice\"" '"pr:needs-agent"'
-expect_label "unknown format with minor text stays actionable" \
-  "$minor | .reviewThreads.nodes[0].comments.nodes[0].body = \"New format **Minor**\"" '"pr:needs-agent"'
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].author.login = \"alice\"" '"pr:needs-agent"'
+expect_label "unknown format with minor text needs human triage" \
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body = \"New format **Minor**\"" '"pr:needs-human-decision"'
+expect_label "legacy emoji severity header is advisory" \
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body = \"_⚠️ Potential issue_ | _🟡 Minor_\\nMajor in prose\"" '"pr:ready-for-human"'
+expect_label "Critical header cannot be downgraded by later text" \
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body = \"**Critical** | Minor\\nMinor\"" '"pr:needs-agent"'
+expect_label "minor in body cannot classify an unknown header" \
+  "$minor_thread | .reviewThreads.nodes[0].comments.nodes[0].body = \"Feedback\\n**Minor**\"" '"pr:needs-human-decision"'
 expect_label "advisory thread cannot override an explicit changes request" \
-  "$minor | .latestOpinionatedReviews.nodes = [.reviews.nodes[0] + {state:\"CHANGES_REQUESTED\"}]" '"pr:needs-agent"'
-expect_label "repeated reviews on the same commit consume only one round" \
-  "$major | $previous | $previous" '"pr:needs-agent"'
-expect_label "another reviewer's commit does not spend the second round" \
-  "$major | $spent | .reviews.nodes[-1].author.login = \"alice\"" '"pr:needs-agent"'
-expect_result "two prior reviewed heads escalate remaining major feedback" \
-  "$major | $spent | .labels.nodes = [{name:\"pr:needs-agent\"}]" \
+  "$minor_thread | .latestOpinionatedReviews.nodes = [.reviews.nodes[0] + {state:\"CHANGES_REQUESTED\"}]" '"pr:needs-agent"'
+expect_label "human pushes and reviews do not consume the fix budget" \
+  "$major_thread | .reviews.nodes += [.reviews.nodes[0] + {commit:{oid:\"old\"}}, .reviews.nodes[0] + {commit:{oid:\"older\"}}]" '"pr:needs-agent"'
+expect_label "rebased first fix leaves another round" \
+  "$major_thread | $one_fix_push | .history.nodes[0].commit.oid = \"rebased\"" '"pr:needs-agent"'
+expect_label "second trailer preserves the stop if earlier fixes are squashed" \
+  "$major_thread | $two_fix_pushes | .history.nodes |= .[1:]" '"pr:needs-human-decision"'
+expect_result "two explicit fix pushes escalate remaining major feedback" \
+  "$major_thread | $two_fix_pushes | .labels.nodes = [{name:\"pr:needs-agent\"}]" \
   '{"label":"pr:needs-human-decision","add":["pr:needs-human-decision"],"remove":["pr:needs-agent"]}'
 expect_result "clean final review clears escalation" \
-  "$minor | $spent | .labels.nodes = [{name:\"pr:needs-human-decision\"}]" \
+  "$minor_thread | $two_fix_pushes | .labels.nodes = [{name:\"pr:needs-human-decision\"}]" \
   '{"label":"pr:ready-for-human","add":["pr:ready-for-human"],"remove":["pr:needs-human-decision"]}'
-expect_label "spent budget without a new check stops waiting" "$spent | $missing" '"pr:needs-human-decision"'
-expect_label "paused with outstanding finding stops fixes" "$paused | $major" '"pr:needs-human-decision"'
-expect_label "pause without a new check stops waiting" "$paused | $missing" '"pr:needs-human-decision"'
+expect_label "spent budget without a new check stops waiting" "$two_fix_pushes | $missing_check" '"pr:needs-human-decision"'
+expect_label "paused with outstanding finding stops fixes" "$paused | $major_thread" '"pr:needs-human-decision"'
+expect_label "pause without a new check stops waiting" "$paused | $missing_check" '"pr:needs-human-decision"'
 expect_label "later review supersedes pause" \
   "$paused | .reviews.nodes[0].submittedAt = \"2026-12-12T19:07:00Z\"" '"pr:ready-for-human"'
 expect_label "CI failure still needs attention after review budget" \
-  "$spent | $major | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[1].conclusion = \"FAILURE\"" '"pr:needs-agent"'
+  "$two_fix_pushes | $major_thread | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[1].conclusion = \"FAILURE\"" '"pr:needs-agent"'
 expect_label "human change request takes priority over pause" \
   "$paused | .latestOpinionatedReviews.nodes = [{author:{login:\"alice\",__typename:\"User\"},state:\"CHANGES_REQUESTED\"}]" '"pr:needs-agent"'
+
+expect_label "clean head stays ready after an edited pause notice" "$paused" '"pr:ready-for-human"'
+expect_label "advisory head stays ready while paused" "$paused | $minor_thread" '"pr:ready-for-human"'
+expect_label "edited walkthrough pauses fixes for bare bot login" \
+  "$paused | $major_thread | .issueComments[0].author.login = \"coderabbitai\"" '"pr:needs-human-decision"'
+expect_label "other users cannot pause fixes by quoting a notice" \
+  "$paused | $major_thread | .issueComments[0].author.login = \"alice\"" '"pr:needs-agent"'
+expect_label "later review reopens remaining budget" \
+  "$paused | $major_thread | .reviews.nodes[0].submittedAt = \"2026-12-12T19:07:00Z\"" '"pr:needs-agent"'
+expect_label "skipped unreviewed head needs a decision while paused" \
+  "$paused | .reviews.nodes = [] | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].conclusion = \"SKIPPED\"" '"pr:needs-human-decision"'
+expect_label "running review takes priority over failed CI" \
+  "$running | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[1].conclusion = \"FAILURE\"" '"pr:ai-reviewing"'
+expect_label "running review takes priority over human request" \
+  "$running | .latestOpinionatedReviews.nodes = [{author:{login:\"alice\",__typename:\"User\"},state:\"CHANGES_REQUESTED\"}]" '"pr:ai-reviewing"'
+expect_label "running review takes priority over open discussion" \
+  "$running | .reviewThreads.nodes = [{isResolved:false}]" '"pr:ai-reviewing"'
+
+metrics="$(jq "$two_fix_pushes | $major_thread" "$fixture" | jq '
+  .readyEvents.nodes = [{createdAt:"2026-12-12T19:00:00Z"}]
+  | .reviews.nodes += [.reviews.nodes[0] + {commit:{oid:"old"}, submittedAt:"2026-12-12T19:03:00Z"},
+                       .reviews.nodes[0] + {commit:{oid:"old"}, submittedAt:"2026-12-12T19:04:00Z"}]
+  | .reviewThreads.nodes[0].comments.nodes[0].createdAt = "2026-12-12T19:06:00Z"
+  | .reviewThreads.nodes += [.reviewThreads.nodes[0]]
+  | .reviewThreads.nodes[1].comments.nodes[0].createdAt = "2026-12-12T19:04:30Z"
+' | jq -c "$filter"$'\n'"| .metrics")"
+if ! jq -e '. == {reviews:2,fix_pushes:2,reviewed_head:true,ready_at:"2026-12-12T19:00:00Z",late_serious:1}' <<< "$metrics" >/dev/null; then
+  echo "FAIL - trial measurements: $metrics" >&2
+  failures=$((failures + 1))
+else
+  echo "ok   - trial measurements count unique reviewed heads and late serious findings"
+fi
 
 expect_label "clean open PR is ready for human review" \
   '.' '"pr:ready-for-human"'
