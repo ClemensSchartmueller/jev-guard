@@ -64,8 +64,9 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 // Between opening the log and writing, other processes may rotate it twice,
 // so the file this process holds is renamed to .1 and then replaced, and the
 // write lands in a removed file. Append checks the handle after writing and,
-// if the file is gone, writes the entry again to the current log. The removed
-// copy can no longer be read, so this never duplicates an entry. A removal
+// if the file is gone, writes the entry again to the current log. Readers reopening
+// the files by name see only the retry. A collector still holding the removed
+// file open may observe both writes. A removal
 // after the check is the normal expiry of an entry already recorded in .1.
 func Append(path string, entry []byte, maxBytes int64) error {
 	return AppendContext(context.Background(), path, entry, maxBytes)

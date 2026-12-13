@@ -522,3 +522,32 @@ func TestConfiguredAuditFilesAreProtected(t *testing.T) {
 		t.Fatal("unrelated log name denied")
 	}
 }
+
+func TestConfiguredAuditFilePatterns(t *testing.T) {
+	testprofile.UseStateDir(t, t.TempDir())
+	ws := t.TempDir()
+	logs := filepath.Join(ws, "logs")
+	if err := os.Mkdir(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.AuditLogPath = filepath.Join(logs, "history.jsonl")
+	for _, tc := range []struct {
+		base, pattern string
+		deny          bool
+	}{
+		{logs, "history.jsonl", true}, {ws, "history.jsonl.1", true}, {ws, "logs/hist?ry.jsonl.lock", true},
+		{ws, "**/histor*.jsonl", true}, {ws, "*.jsonl", false}, {logs, "*", false}, {ws, "other/history.jsonl", false}, {t.TempDir(), "history.jsonl", false},
+	} {
+		call := &harness.NormalizedToolCall{ToolName: "Grep", Cwd: ws, TargetPath: tc.base, RawArgs: map[string]interface{}{"path": tc.base, "glob": tc.pattern, "pattern": "text"}}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != tc.deny {
+			t.Errorf("%s in %s: deny=%t", tc.pattern, tc.base, got)
+		}
+	}
+	for pattern, want := range map[string]bool{"hist?ry.jsonl.1": true, "hist*.jsonl.lock": true, "*.jsonl": false, "*.jsonl.1": false, "other*.jsonl": false} {
+		call := &harness.NormalizedToolCall{ToolName: "Bash", Command: "cat " + pattern, Cwd: logs}
+		if got := fastpath.IsTamperingDenial(traceGateEvaluation(call, cfg, true).Final); got != want {
+			t.Errorf("shell %s: deny=%t", pattern, got)
+		}
+	}
+}

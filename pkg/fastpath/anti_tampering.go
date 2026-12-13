@@ -60,8 +60,8 @@ func (e *Evaluation) CheckAntiTampering(call *harness.NormalizedToolCall) *harne
 	dirs := callWorkingDirs(call)
 	reason := ""
 	overLimit := ""
-	patternDeny, patternLimit := mcpPatternsTargetJevguard(call)
-	if e.targetReachesJevguard(call.TargetPath, dirs) || e.hasJevguardArg(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
+	patternDeny, patternLimit := e.mcpPatternsTargetJevguard(call)
+	if e.targetReachesJevguard(call.TargetPath, dirs) || e.hasJevguardArg(call) || e.searchTargetsAuditFile(call) || patternDeny || e.patchTargetsJevguard(call) || e.mcpArgumentsTargetJevguard(call) {
 		reason = "Direct access to jev-guard security directory or configuration file is prohibited"
 	} else if mentionsJevguard(call.Command) {
 		reason = "Access to jev-guard configuration or session state via command is prohibited"
@@ -419,7 +419,7 @@ func (c *commandCheck) shellPatternTargetsJevguard(pattern string) bool {
 				}
 				continue
 			}
-			if c.patternSinglesOutSecurityDir(alternative) {
+			if c.patternSinglesOutSecurityDir(alternative) || auditPatternMatches(alternative, c.dirs, c.protectedFiles, c.paths, false) {
 				return true
 			}
 		}
@@ -786,7 +786,7 @@ func (e *Evaluation) hasJevguardArg(call *harness.NormalizedToolCall) bool {
 // reported in limit rather than denied, as in a command (see shellPatternTargetsJevguard): a
 // pattern key often holds a regular expression, not a file filter. In a value that may be a
 // regular expression, numeric quantifiers such as {1,3} are not read as brace alternatives.
-func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
+func (e *Evaluation) mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, limit string) {
 	if call.MCP == nil {
 		return false, ""
 	}
@@ -796,7 +796,7 @@ func mcpPatternsTargetJevguard(call *harness.NormalizedToolCall) (deny bool, lim
 			text = escapeNumericQuantifiers(text)
 		}
 		targets, ok := patternCheck(text)
-		if targets {
+		if targets || (ok && !pattern.Regex && auditPatternMatches(text, targetDirs(call), e.ProtectedFiles, e.Paths, true)) {
 			return true, ""
 		}
 		if !ok && limit == "" {
