@@ -1,18 +1,16 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
+  profile: chill
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 2
   # Report each review as a GitHub CheckRun named "CodeRabbit" so
   # .github/workflows/pr-review-status.yml can track in-progress vs completed reviews.
   review_progress: true
-  # Report CodeRabbit review errors as failed checks instead of neutral so
-  # pr-review-status.yml routes errored reviews to pr:needs-agent while
-  # intentionally skipped reviews remain accepted.
+  # Keep review errors distinct from intentional skips. Paused or exhausted
+  # reviews can require a human decision even when the check was skipped.
   fail_commit_status: true
   auto_approvals:
-    # Request changes while blocking findings or unresolved threads remain, and
-    # automatically approve once all threads are resolved and the latest commit is
-    # reviewed. That approval emits a pull_request_review event so the PR status
-    # label workflow flips pr:needs-agent -> pr:ready-for-human even when the last
-    # thread is resolved manually in the GitHub UI.
     enabled: true
-    # Uncomment to treat minor/trivial findings as advisory instead of blocking:
-    # min_blocking_severity: major
+    min_blocking_severity: major
