@@ -165,9 +165,13 @@ func TestMaybeSweep_RateLimited(t *testing.T) {
 
 func TestSweep_BoundedPerRun(t *testing.T) {
 	setupTestJevguardDir(t)
-	old := sweepMaxSessions
+	// Exercise the session cap independently of filesystem latency. The
+	// deadline has separate coverage in TestSweep_DeadlineStopsAndLaterRunContinues.
+	oldMax, oldNow := sweepMaxSessions, sweepNow
+	now := time.Now()
+	sweepNow = func() time.Time { return now }
 	sweepMaxSessions = 2
-	t.Cleanup(func() { sweepMaxSessions = old })
+	t.Cleanup(func() { sweepMaxSessions, sweepNow = oldMax, oldNow })
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
 		writeAged(t, sessionLockPath(id), nil, ancient)
 	}

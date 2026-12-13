@@ -1,9 +1,10 @@
 package policy
 
 import (
-	"path"
+	"regexp"
 	"strings"
 
+	"jev-guard/internal/shell"
 	"jev-guard/pkg/harness"
 )
 
@@ -33,10 +34,19 @@ var egressCommands = map[string]bool{
 }
 
 // egressSubcommands are subcommands that publish data to a remote. They match
-// anywhere after their program, so `git -C repo push` still counts.
+// alongside their program because Reader.Read deduplicates words across readings
+// and cannot preserve the position of a repeated subcommand.
 var egressSubcommands = map[string][]string{
 	"push": {"git"}, "send-email": {"git"}, "publish": {"npm", "pnpm", "yarn", "cargo"},
 }
+
+// Recognize literal default words without evaluating shell variables.
+var parameterDefault = regexp.MustCompile(`\$\{[a-zA-Z_][a-zA-Z_0-9]*:?[=-]([^{}[:space:]]+)\}`)
+
+// Recognize shell parameter expansions (${...}, $NAME, and the positional and special
+// parameters $1, $@, $*, $#, $?, $$, $!, $-) where unquoted field splitting can separate
+// adjacent command words (e.g. curl${IFS}-T or, after set -- ' ', curl$1-T).
+var parameterExpansion = regexp.MustCompile(`\$\{[^{}]*\}|\$(?:[a-zA-Z_][a-zA-Z_0-9]*|[0-9@*#?$!-])`)
 
 // egressMarkers are substrings that indicate a network endpoint or an inline
 // network client (interpreter one-liners, PowerShell .NET clients, bash /dev/tcp).
@@ -68,19 +78,108 @@ func IsEgressCall(call *harness.NormalizedToolCall) bool {
 	return isEgressCommand(call.Command)
 }
 
-func isEgressCommand(command string) bool {
-	cmd := strings.ToLower(command)
+func hasEgressMarker(text string) bool {
+	lower := strings.ToLower(text)
 	for _, marker := range egressMarkers {
-		if strings.Contains(cmd, marker) {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	words := strings.FieldsFunc(cmd, func(r rune) bool {
-		return strings.ContainsRune(" \t\r\n;|&(){}<>=`$\"'", r)
-	})
+	return false
+}
+
+// isShellOperator reports the characters that end a word in a POSIX shell or start an
+// assignment value, which a brace pattern can still hold, as in true;eval{,}.
+func isShellOperator(r rune) bool { return strings.ContainsRune(";|&<>()`=:", r) }
+
+func isBrace(r rune) bool { return r == '{' || r == '}' }
+
+func recordBraceSplit(seen map[string]bool, token string) {
+	if token == "" {
+		return
+	}
+	seen[shell.ProgramName(token)] = true
+	if strings.ContainsAny(token, "{}") {
+		for _, part := range strings.FieldsFunc(token, isBrace) {
+			seen[shell.ProgramName(part)] = true
+		}
+	}
+}
+
+func recordEgressWords(seen map[string]bool, raw string) {
+	seen[shell.ProgramName(raw)] = true
+	if strings.ContainsRune(raw, '$') {
+		for _, match := range parameterDefault.FindAllStringSubmatch(raw, -1) {
+			seen[shell.ProgramName(match[1])] = true
+		}
+		for _, part := range parameterExpansion.Split(raw, -1) {
+			recordBraceSplit(seen, part)
+		}
+		// An expansion containing whitespace (e.g. curl${IFS:- }) can be split across
+		// tokens before its closing brace; keep the prefix before "${".
+		if i := strings.Index(raw, "${"); i > 0 && !strings.ContainsRune(raw[i:], '}') {
+			recordBraceSplit(seen, raw[:i])
+		}
+		return
+	}
+	if strings.ContainsAny(raw, "{}") {
+		// Compact PowerShell script blocks and conditionals (e.g. {git push}else{...})
+		// can leave braces attached to or inside a word.
+		for _, part := range strings.FieldsFunc(raw, isBrace) {
+			seen[shell.ProgramName(part)] = true
+		}
+	}
+}
+
+func isEgressCommand(command string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	if hasEgressMarker(command) {
+		return true
+	}
+	if len(command) > shell.MaxCommandBytes {
+		return true
+	}
+	reader := shell.NewReader()
+	words, patterns := reader.Read(command, false)
+	if reader.Incomplete() != "" {
+		return true
+	}
 	seen := map[string]bool{}
-	for _, w := range words {
-		w = strings.TrimSuffix(path.Base(strings.ReplaceAll(w, "\\", "/")), ".exe")
+	// Bound both the number and size of alternatives. Ask on unsupported
+	// sequences or budget exhaustion instead of trusting a partial reading.
+	remaining := 64
+	for _, pattern := range patterns {
+		if !strings.Contains(pattern, "{") {
+			continue
+		}
+		if len(pattern) > 4096 || shell.BraceSequence.MatchString(pattern) {
+			return true
+		}
+		alternatives, ok := shell.ExpandBraces(pattern, remaining)
+		if !ok {
+			return true
+		}
+		remaining -= len(alternatives)
+		// The reader looks into eval, sh -c and the like only when they are spelled out,
+		// so a brace-spelled one hides the command it runs.
+		for _, alternative := range alternatives {
+			for _, part := range append(strings.FieldsFunc(alternative, isShellOperator), alternative) {
+				if shell.IsCommandRunner(shell.ProgramName(strings.Trim(part, "{}"))) {
+					return true
+				}
+			}
+		}
+		words = append(words, alternatives...)
+	}
+	for _, raw := range words {
+		if hasEgressMarker(raw) {
+			return true
+		}
+		recordEgressWords(seen, raw)
+	}
+	for w := range seen {
 		if egressCommands[w] {
 			return true
 		}
@@ -89,7 +188,6 @@ func isEgressCommand(command string) bool {
 				return true
 			}
 		}
-		seen[w] = true
 	}
 	return false
 }

@@ -18,6 +18,8 @@ import (
 // Evaluation.CheckAntiTampering, Filter.EvaluateWith, and Filter.SensitiveReasonWith.
 type Evaluation struct {
 	Paths *boundary.PathLookups
+	// ProtectedFiles contains configured file paths and their canonical spellings for this call.
+	ProtectedFiles []string
 	shell.LexCache
 	reads map[string]shellRead
 }

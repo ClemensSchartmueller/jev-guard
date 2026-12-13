@@ -22,6 +22,9 @@ func openNoFollow(path string, create bool) (*os.File, error) {
 // prepareFile checks the opened file's link count before changing its mode.
 func prepareFile(f *os.File, info os.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
+	if ok && st.Nlink == 0 {
+		return fmt.Errorf("audit log %s %w", f.Name(), errRemoved)
+	}
 	if !ok || st.Nlink != 1 {
 		return fmt.Errorf("audit log %s must have exactly one hard link", f.Name())
 	}
@@ -33,4 +36,15 @@ func prepareFile(f *os.File, info os.FileInfo) error {
 		return fmt.Errorf("restrict audit log permissions: %w", err)
 	}
 	return nil
+}
+
+// isRemoved reports whether the open file f no longer has a name: rotation
+// replaced it after it was opened.
+func isRemoved(f *os.File) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink == 0, nil
 }

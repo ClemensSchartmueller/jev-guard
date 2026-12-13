@@ -129,6 +129,8 @@ func TestPatternTargetsJevguard(t *testing.T) {
 		{"*jev[g]uard*", true},
 		{"*jev?uard*", true},
 		{".jev*", true},
+		{".jev*.log.1", true},
+		{".jev*.log.lock", true},
 		{"**/.jev*guard*", true},
 		{"*uard.log", true},
 		{".{jev,x}guard.json", true},
@@ -535,6 +537,7 @@ func TestCheckAntiTampering_VariableQuoting(t *testing.T) {
 // budget runs out the result is the anti_tampering_limit ASK floor, never clean and never a
 // denial for words that only might be paths.
 func TestCheckAntiTampering_DeepCwdShortWordsAreBounded(t *testing.T) {
+	useRealAntiTamperingDeadline(t) // the first cases keep the real deadline
 	stateDir := t.TempDir()
 	testprofile.UseStateDir(t, stateDir)
 	// Leave room for "/f2047" below the deepest directory.

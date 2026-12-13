@@ -11,6 +11,9 @@ const { version } = require('../package.json');
 
 const RELEASES = 'https://github.com/ClemensSchartmueller/jev-guard/releases/download';
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_MAX_RETRIES = 5;
+const RENAME_RETRY_DELAY_MS = 25;
 
 function assetName(platform = process.platform, arch = process.arch) {
   const osName = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[platform];
@@ -79,7 +82,36 @@ async function writeExecutable(file, binary, platform) {
   if (platform !== 'win32') await fs.chmod(file, 0o755);
 }
 
-async function prepareInstall({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
+function sha256(buffer) {
+  return createHash('sha256').update(buffer).digest('hex');
+}
+
+async function hasExpectedDigest(file, expected) {
+  try {
+    return sha256(await fs.readFile(file)) === expected;
+  } catch {
+    return false;
+  }
+}
+
+async function replaceFile(staged, target, expected, renameImpl = fs.rename) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await renameImpl(staged, target);
+      return;
+    } catch (error) {
+      if (!TRANSIENT_RENAME_ERRORS.has(error.code)) throw error;
+      // On Windows, concurrent renames into the same target or brief antivirus
+      // handles can fail with EPERM/EACCES/EBUSY. If another installer already
+      // placed the verified binary at target, reuse it; otherwise retry briefly.
+      if (await hasExpectedDigest(target, expected)) return;
+      if (attempt >= RENAME_MAX_RETRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_DELAY_MS * (attempt + 1)));
+    }
+  }
+}
+
+async function prepareInstall({ platform = process.platform, arch = process.arch, home = os.homedir(), fetchImpl = fetch, renameImpl = fs.rename, checksums, checksumsFile = CHECKSUMS_PATH } = {}) {
   const filename = assetName(platform, arch);
   const expected = expectedDigest(checksums === undefined ? await loadChecksums(checksumsFile) : checksums, filename);
   const installDir = path.join(home, '.jevguard', 'bin');
@@ -88,13 +120,13 @@ async function prepareInstall({ platform = process.platform, arch = process.arch
   // A binary that already matches the embedded digest is reused offline.
   try {
     const binary = await fs.readFile(target);
-    if (createHash('sha256').update(binary).digest('hex') === expected) return { target, binary };
+    if (sha256(binary) === expected) return { target, binary };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
 
   const binary = await download(`${RELEASES}/v${version}/${filename}`, fetchImpl);
-  if (createHash('sha256').update(binary).digest('hex') !== expected) {
+  if (sha256(binary) !== expected) {
     throw new Error(`SHA256 mismatch for ${filename}; existing installation was kept`);
   }
 
@@ -103,9 +135,13 @@ async function prepareInstall({ platform = process.platform, arch = process.arch
   try {
     const staged = path.join(stageDir, path.basename(target));
     await writeExecutable(staged, binary, platform);
-    await fs.rename(staged, target);
+    await replaceFile(staged, target, expected, renameImpl);
   } finally {
-    await fs.rm(stageDir, { recursive: true, force: true });
+    try {
+      await fs.rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      console.error(`jev-guard: warning: could not remove ${stageDir}: ${error.message}`);
+    }
   }
   return { target, binary };
 }

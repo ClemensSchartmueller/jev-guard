@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/boundary"
 	"jev-guard/pkg/config"
 	"jev-guard/pkg/evaluator"
@@ -72,11 +73,25 @@ const (
 	antigravityPostToolUseProtocol harness.HarnessType = "antigravity_post_tool_use"
 )
 
+type enforcementState struct {
+	checking atomic.Bool
+	denial   atomic.Pointer[hookReply]
+}
+
 func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gateRunOptions, streams hookStreams) (code int) {
+	var state enforcementState
 	var protocol atomic.Value
 	protocol.Store(expectedHarness)
 	failure := func(reason string) hookReply {
+		if reply := state.denial.Load(); reply != nil {
+			return *reply
+		}
 		current := protocol.Load().(harness.HarnessType)
+		if current == harness.HarnessAntigravity && ctx.Err() != nil && state.checking.Load() {
+			return formatHookReply(&harness.NormalizedToolCall{Harness: current}, harness.EvaluationResult{
+				Decision: harness.DecisionDeny, Reason: reason, Source: "fatal_error",
+			})
+		}
 		switch current {
 		case postToolUseProtocol:
 			return hookReply{diagnostic: reason}
@@ -96,12 +111,12 @@ func runGate(ctx context.Context, expectedHarness harness.HarnessType, opts gate
 		}
 	}()
 	reply := awaitHookReply(ctx, failure, func() hookReply {
-		return evaluateHookInput(ctx, streams, opts, &protocol, failure)
+		return evaluateHookInput(ctx, streams, opts, &protocol, failure, &state)
 	})
 	return deliverHookReply(streams, reply)
 }
 
-func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply) hookReply {
+func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOptions, protocol *atomic.Value, failure func(string) hookReply, state *enforcementState) hookReply {
 	expected := protocol.Load().(harness.HarnessType)
 	input, err := readStandardInput(streams.input)
 	var call *harness.NormalizedToolCall
@@ -125,6 +140,9 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 			return failure("Failed to parse tool call payload: " + err.Error())
 		}
 	}
+	// The audit log's duration_ms starts once the payload is read and parsed, so it
+	// covers config loading and evaluation but not process start-up or reading stdin.
+	start := time.Now()
 	if expected != harness.HarnessUnknown && call.Harness != expected {
 		return failure("Unexpected hook payload format")
 	}
@@ -151,12 +169,14 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 	lookups := new(boundary.PathLookups)
 	var cfg *config.Config
 	if opts.initialize == nil && opts.loadConfig == nil {
+		state.checking.Store(true)
 		cfg, err = config.LoadHookConfig(call, lookups, false)
 	} else {
 		if opts.initialize != nil {
 			err = opts.initialize()
 		}
 		if err == nil {
+			state.checking.Store(true)
 			cfg = defaultConfigLoader(opts.loadConfig)(call)
 		}
 	}
@@ -164,7 +184,7 @@ func evaluateHookInput(ctx context.Context, streams hookStreams, opts gateRunOpt
 		return failure("Cannot initialize user config: " + err.Error())
 	}
 	writeHookDiagnostics(streams.stderr, cfg.Diagnostics)
-	return evaluateHook(ctx, call, cfg, lookups, streams.stderr)
+	return evaluateHook(ctx, call, cfg, lookups, streams.stderr, start, state)
 }
 
 func evaluateTaintHook(call *harness.NormalizedToolCall, post, oversized bool, opts gateRunOptions, stderr io.Writer) hookReply {
@@ -242,7 +262,9 @@ func awaitHookReply(ctx context.Context, failure func(string) hookReply, work fu
 	return failure("jev-guard hook exceeded its evaluation deadline")
 }
 
-func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer) hookReply {
+// evaluateHook decides call and writes its audit entry. start is when the hook
+// payload was parsed; the entry's duration runs from there to the verdict.
+func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, lookups *boundary.PathLookups, stderr io.Writer, start time.Time, state *enforcementState) hookReply {
 	if lookups == nil {
 		lookups = new(boundary.PathLookups)
 	}
@@ -250,23 +272,38 @@ func evaluateHook(ctx context.Context, call *harness.NormalizedToolCall, cfg *co
 		lookups.Scope = boundary.NewScope()
 	}
 	e := &fastpath.Evaluation{Paths: lookups}
-	tampering := e.CheckAntiTampering(call)
+	tampering := checkGateTampering(e, call, cfg)
+	// Never downgrade an unfinished check or a pending hard denial to an
+	// approvable timeout. Ordinary evaluation keeps its usual fallback.
+	if ctx.Err() == nil && (cfg.Mode == "audit" || !fastpath.IsTamperingDenial(tampering)) {
+		state.checking.Store(false)
+	}
+	var result *harness.EvaluationResult
+	var model string
 	if hold := sessionHold(call, cfg, stderr, tampering); hold != nil {
-		if auditErr := cfg.LogAudit(call, hold); auditErr != nil {
-			fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
+		result = applyAuditMode(hold, cfg.Mode)
+	} else {
+		trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
+		result, model = trace.Final, trace.JudgedModel()
+		if result.TaintNote != "" {
+			fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
 		}
-		return formatHookReply(call, *applyAuditMode(hold, cfg.Mode))
 	}
-
-	trace := traceAfterTampering(ctx, call, cfg, false, tampering, e)
-	result := trace.Final
-	if result.TaintNote != "" {
-		fmt.Fprintf(stderr, "jev-guard: taint %s\n", result.TaintNote)
+	// The Windows clock can tick slower than a fast verdict, which then measures as zero.
+	// A zero Duration means "not measured" to LogAuditWith, so keep a measured one above it.
+	details := config.AuditDetails{Model: model, Duration: max(time.Since(start), time.Microsecond)}
+	// A deadline during audit I/O must never turn a completed denial into a prompt.
+	reply := formatHookReply(call, *result)
+	if result.Decision == harness.DecisionDeny && ctx.Err() == nil {
+		state.denial.Store(&reply)
 	}
-	if auditErr := cfg.LogAuditWithModel(call, result, trace.JudgedModel()); auditErr != nil {
+	var rotateErr *auditlog.RotateError
+	if auditErr := cfg.LogAuditWithContext(ctx, call, result, details); errors.As(auditErr, &rotateErr) || errors.Is(auditErr, auditlog.ErrDeliveryUnknown) {
+		fmt.Fprintf(stderr, "Warning: %v\n", auditErr)
+	} else if auditErr != nil {
 		fmt.Fprintf(stderr, "Warning: failed to write audit entry: %v\n", auditErr)
 	}
-	return formatHookReply(call, *result)
+	return reply
 }
 
 // Session hold sources reported when context awareness stops a tool call
@@ -329,12 +366,50 @@ func applySessionContext(call *harness.NormalizedToolCall, cfg *config.Config, s
 	return nil
 }
 
+// Resolve the configured audit files once per call, with a separate lookup
+// budget so that resolving policy cannot consume the tool target budget. Keep the names reserved between rotations.
+func checkGateTampering(e *fastpath.Evaluation, call *harness.NormalizedToolCall, cfg *config.Config) *harness.EvaluationResult {
+	if cfg != nil && cfg.AuditLogPath != "" {
+		path := cfg.AuditLogPath
+		live := auditlog.LivePath(path)
+		auditPaths := &boundary.PathLookups{Scope: boundary.NewScope()}
+		for _, file := range []string{live, auditlog.RotatedPath(path), auditlog.LockPath(path)} {
+			e.ProtectedFiles = append(e.ProtectedFiles, file)
+			canonical, err := auditPaths.CanonicalizePath(file)
+			if errors.Is(err, boundary.ErrWorkBudgetExhausted) {
+				// A deep configured path can exhaust even its own scope. Resolve
+				// existing aliases directly, including parents of missing siblings.
+				canonical, err = filepath.EvalSymlinks(file)
+				if os.IsNotExist(err) {
+					parent, base := filepath.Split(file)
+					if resolved, parentErr := filepath.EvalSymlinks(parent); parentErr == nil {
+						canonical, err = filepath.Join(resolved, base), nil
+					}
+				}
+			}
+			// A valid live path can exceed a component or whole-path limit once
+			// suffixed. Doctor and rotation report this separately from tool access.
+			if file != live && errors.Is(err, boundary.ErrPathTooLong) {
+				continue
+			}
+			if errors.Is(err, boundary.ErrResolutionLimit) {
+				return &harness.EvaluationResult{Decision: harness.DecisionDeny, Source: "fastpath_tampering", Reason: "Cannot verify the configured audit log path", Confidence: 1}
+			}
+			if err == nil && canonical != "" && canonical != file {
+				e.ProtectedFiles = append(e.ProtectedFiles, canonical)
+			}
+		}
+	}
+	return e.CheckAntiTampering(call)
+}
+
 // gateHold returns a verdict that stops the call before the gate runs. Anti-tampering
 // comes first: its DENY is stronger than any session hold and must not be downgraded
 // to a hold the user could approve. Its ASK for limits, read-only self-invocation, or hook-config changes is not a
 // hold: traceGateEvaluation applies it as a floor.
 func gateHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer) *harness.EvaluationResult {
-	return sessionHold(call, cfg, stderr, fastpath.CheckAntiTampering(call))
+	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
+	return sessionHold(call, cfg, stderr, checkGateTampering(e, call, cfg))
 }
 
 func sessionHold(call *harness.NormalizedToolCall, cfg *config.Config, stderr io.Writer, tampering *harness.EvaluationResult) *harness.EvaluationResult {
@@ -463,7 +538,7 @@ func traceGateEvaluation(call *harness.NormalizedToolCall, cfg *config.Config, o
 
 func traceGateEvaluationWithContext(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool) *gateTrace {
 	e := &fastpath.Evaluation{Paths: &boundary.PathLookups{Scope: boundary.NewScope()}}
-	return traceAfterTampering(ctx, call, cfg, offline, e.CheckAntiTampering(call), e)
+	return traceAfterTampering(ctx, call, cfg, offline, checkGateTampering(e, call, cfg), e)
 }
 
 func traceAfterTampering(ctx context.Context, call *harness.NormalizedToolCall, cfg *config.Config, offline bool, tampering *harness.EvaluationResult, e *fastpath.Evaluation) *gateTrace {
@@ -698,6 +773,8 @@ func performSemanticEvaluation(ctx context.Context, call *harness.NormalizedTool
 	return client.EvaluateWithPathVerification(ctx, call, pathVerified)
 }
 
+// applyAuditMode converts a blocking verdict to allow in audit mode. The converted
+// result keeps the verdict it replaced in OriginalDecision for the audit log.
 func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.EvaluationResult {
 	if mode != "audit" {
 		return result
@@ -705,11 +782,12 @@ func applyAuditMode(result *harness.EvaluationResult, mode string) *harness.Eval
 
 	if result.Decision == harness.DecisionDeny || result.Decision == harness.DecisionAsk || result.Decision == harness.DecisionForceAsk {
 		return &harness.EvaluationResult{
-			Decision:   harness.DecisionAllow,
-			Reason:     fmt.Sprintf("[AUDIT-MODE: %s] %s", result.Decision, result.Reason),
-			Source:     result.Source,
-			Confidence: result.Confidence,
-			TaintNote:  result.TaintNote,
+			Decision:         harness.DecisionAllow,
+			Reason:           fmt.Sprintf("[AUDIT-MODE: %s] %s", result.Decision, result.Reason),
+			Source:           result.Source,
+			Confidence:       result.Confidence,
+			TaintNote:        result.TaintNote,
+			OriginalDecision: result.Decision,
 		}
 	}
 

@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"jev-guard/internal/accountprofile"
+	"jev-guard/pkg/auditlog"
 	"jev-guard/pkg/boundary"
 )
 
@@ -991,7 +993,7 @@ func IsJevguardPath(targetPath string) bool {
 }
 
 // IsJevguardPathWithLookups checks a direct target within the invocation's path scope.
-func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups) bool {
+func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups, protected ...string) bool {
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
@@ -999,7 +1001,7 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 	if err != nil {
 		return true
 	}
-	in, err := IsJevguardPathInWithLookups(home, targetPath, lookups)
+	in, err := IsJevguardPathInWithLookups(home, targetPath, lookups, protected...)
 	return in || err != nil
 }
 
@@ -1007,7 +1009,7 @@ func IsJevguardPathWithLookups(targetPath string, lookups *boundary.PathLookups)
 // target (decoded URI forms, forms joined to a working directory): it reports true when any
 // spelling is a jev-guard path, or when the spellings could not be verified (see
 // jevguardSpellingsIn).
-func IsJevguardSpellingsWithLookups(spellings []string, lookups *boundary.PathLookups) bool {
+func IsJevguardSpellingsWithLookups(spellings []string, lookups *boundary.PathLookups, protected ...string) bool {
 	home, err := CanonicalJevguardDir()
 	if err != nil {
 		for _, s := range spellings {
@@ -1023,7 +1025,7 @@ func IsJevguardSpellingsWithLookups(spellings []string, lookups *boundary.PathLo
 			candidates = append(candidates, jevguardPathCandidates(trimmed)...)
 		}
 	}
-	in, err := jevguardSpellingsIn(home, candidates, lookups)
+	in, err := jevguardSpellingsIn(home, candidates, lookups, protected...)
 	return in || err != nil
 }
 
@@ -1063,13 +1065,13 @@ func IsJevguardPathIn(home, targetPath string) (bool, error) {
 
 // IsJevguardPathInWithLookups shares missing leaf lookups with the other checks
 // in the invocation.
-func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.PathLookups) (bool, error) {
+func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.PathLookups, protected ...string) (bool, error) {
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {
 		return false, nil
 	}
 
-	return jevguardSpellingsIn(home, jevguardPathCandidates(trimmed), lookups)
+	return jevguardSpellingsIn(home, jevguardPathCandidates(trimmed), lookups, protected...)
 }
 
 // jevguardSpellingsIn checks spellings of one target against home. A match wins over any
@@ -1078,14 +1080,14 @@ func IsJevguardPathInWithLookups(home, targetPath string, lookups *boundary.Path
 // without error: the OS rejected a name in that spelling, so no open reaches it, and the
 // target is the spelling that resolved (an escaped file: URI leaf can be over the name limit
 // while its decoded name is not). With no spelling resolved, that error is returned as well.
-func jevguardSpellingsIn(home string, candidates []string, lookups *boundary.PathLookups) (bool, error) {
+func jevguardSpellingsIn(home string, candidates []string, lookups *boundary.PathLookups, protected ...string) (bool, error) {
 	var limitErr, nameErr error
 	resolved := false
 	for _, candidate := range candidates {
 		if candidate == "" {
 			continue
 		}
-		in, err := isJevguardPathCandidate(home, candidate, lookups)
+		in, err := isJevguardPathCandidate(home, candidate, lookups, protected...)
 		switch {
 		case in:
 			return true, nil
@@ -1108,7 +1110,7 @@ func jevguardSpellingsIn(home string, candidates []string, lookups *boundary.Pat
 	return false, nil
 }
 
-func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLookups) (bool, error) {
+func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLookups, protected ...string) (bool, error) {
 	if candidate == "" {
 		return false, nil
 	}
@@ -1123,7 +1125,8 @@ func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLooku
 	// Check if the path lexically contains .jevguard directory or configuration segment
 	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(candidate)))
 	for _, segment := range strings.Split(normalized, "/") {
-		if segment == ".jevguard" || segment == ".jevguard.json" || segment == "jevguard.json" || segment == ".jevguard.log" {
+		switch segment {
+		case ".jevguard", ".jevguard.json", "jevguard.json", ".jevguard.log", ".jevguard.log.1", ".jevguard.log.lock":
 			return true, nil
 		}
 	}
@@ -1141,7 +1144,22 @@ func isJevguardPathCandidate(home, candidate string, lookups *boundary.PathLooku
 		absTarget = abs
 	}
 
+	for _, file := range protected {
+		if sameProtectedFile(file, absTarget) || sameProtectedFile(file, candidate) {
+			return true, nil
+		}
+	}
 	return boundary.IsSubPath(home, absTarget), nil
+}
+
+func sameProtectedFile(file, target string) bool {
+	if runtime.GOOS == "windows" {
+		target = auditlog.LivePath(target)
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(file, target)
+	}
+	return file == target
 }
 
 // maxURIDecodeRounds bounds iterative percent-decoding of file: URIs so

@@ -171,7 +171,7 @@ The most common changes:
 - **`mode`**: `"enforcing"` (default) or `"audit"` (log only, never block).
 - **`sensitive_files`**: extra file patterns that always need confirmation.
 - **`trusted_commands`**: command prefixes eligible for the fast path. Built-in prefixes accept only supported inspection options.
-- **`audit_log_path`**: write every decision to a JSONL log.
+- **`audit_log_path`**: write every decision to a JSONL log. Windows leaves the log unbounded unless you set a positive `audit_log_max_bytes`. Check inherited folder permissions before enabling rotation. Other supported platforms rotate at 25 MiB by default. Set `audit_log_max_bytes` to `-1` to keep every entry, or to `0` to turn the audit log off.
 - **`taint_mode`**: `"off"`, `"audit"` (default) or `"enforce"`, for sessions that read web or MCP output.
 
 Every setting, the project-config trust model, and the audit log format are described in [docs/configuration.md](docs/configuration.md).
