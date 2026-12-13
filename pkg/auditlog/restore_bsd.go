@@ -3,17 +3,13 @@
 package auditlog
 
 import (
+	"errors"
+	"fmt"
 	"os"
-	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
-// Linkat fails if another writer already created dst.
-func (dir rotationDir) restoreLog(_ *os.File, src, dst string) error {
-	from, to := filepath.Base(src), filepath.Base(dst)
-	if err := unix.Linkat(dir.fd, from, dir.fd, to, 0); err != nil {
-		return err
-	}
-	return unix.Unlinkat(dir.fd, from, 0)
+// These targets lack a portable atomic no-replace rename. A link/unlink
+// sequence could strand two names and make every subsequent append fail.
+func (rotationDir) restoreLog(_ *os.File, src, _ string) error {
+	return fmt.Errorf("atomic restoration unavailable, retained log at %s: %w", src, errors.ErrUnsupported)
 }

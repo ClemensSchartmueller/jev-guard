@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -96,12 +98,15 @@ func TestRotationSkipsChangedSource(t *testing.T) {
 	}
 }
 
-func TestFreshOpenFailurePreservesLiveLog(t *testing.T) {
+func TestFreshOpenFailurePreservesEntries(t *testing.T) {
 	if !RotationSupported {
 		t.Skip("no rotation")
 	}
 	for _, concurrent := range []bool{false, true} {
-		path := filepath.Join(t.TempDir(), "audit")
+		path := filepath.Join(t.TempDir(), "a")
+		if err := os.WriteFile(RotatedPath(path), []byte("previous"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte("original\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +129,7 @@ func TestFreshOpenFailurePreservesLiveLog(t *testing.T) {
 			}
 			return nil, failed
 		})
-		if !errors.Is(err, failed) {
+		if !errors.Is(err, failed) || !strings.Contains(err.Error(), "previous audit history") {
 			t.Fatalf("rotation error: %v", err)
 		}
 		if _, err := f.WriteString("current\n"); err != nil {
@@ -134,8 +139,17 @@ func TestFreshOpenFailurePreservesLiveLog(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "original\ncurrent\nlater\n"
-		if concurrent {
-			want = "other\nlater\n"
+		switch runtime.GOOS {
+		case "dragonfly", "freebsd", "netbsd", "openbsd":
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatalf("expected explicit recovery warning, got %v", err)
+			}
+		}
+		if concurrent || errors.Is(err, errors.ErrUnsupported) {
+			want = "later\n"
+			if concurrent {
+				want = "other\nlater\n"
+			}
 			if got, err := os.ReadFile(RotatedPath(path)); err != nil || string(got) != "original\ncurrent\n" {
 				t.Fatalf("rotated log %q, %v", got, err)
 			}

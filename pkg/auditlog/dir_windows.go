@@ -105,7 +105,7 @@ func (dir rotationDir) renameRelative(source *os.File, dst string, replace bool)
 		return err
 	}
 	n := uintptr(len(name)-1) * 2
-	size := unsafe.Offsetof(fileRenameInfo{}.FileName) + n
+	size := max(unsafe.Sizeof(fileRenameInfo{}), unsafe.Offsetof(fileRenameInfo{}.FileName)+n)
 	buf := make([]uint64, (size+7)/8)
 	info := (*fileRenameInfo)(unsafe.Pointer(&buf[0]))
 	info.RootDirectory = dir.handle

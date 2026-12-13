@@ -56,9 +56,8 @@ func openAppend(path string) (*os.File, os.FileInfo, error) {
 // A negative maxBytes (the user config's "no limit") never rotates; so does 0,
 // although config never passes it, since 0 turns audit logging off at load.
 // If rotation fails, the entry is still written to the log that was open, and
-// Append returns a *RotateError: the entry is safe, only the trim was missed,
-// and the next append tries again. Any other error means the entry was not
-// written.
+// Append returns a *RotateError. A failed fresh open can occur after the
+// previous generation was replaced. Any other error means the entry was not written.
 //
 // Between opening the log and writing, other processes may rotate it twice,
 // so the file this process holds is renamed to .1 and then replaced, and the
@@ -128,7 +127,7 @@ func appendOnce(path string, line []byte, maxBytes int64) (removed bool, err err
 var beforeWrite func()
 
 // RotateError reports that an entry was written but the log it went to could
-// not be rotated. Callers should warn and carry on: nothing was lost.
+// not be rotated successfully. Older history may already have expired.
 type RotateError struct {
 	Path string
 	Err  error

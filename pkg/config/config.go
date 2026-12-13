@@ -1105,9 +1105,8 @@ func applyUserConfig(cfg *Config, filePath string) {
 		return
 	}
 
-	var fileCfg Config
-	if err := unmarshalUserConfig(data, &fileCfg); err == nil {
-		applyUserFileConfig(cfg, &fileCfg, filepath.Dir(filePath))
+	if fileCfg, err := decodeUserConfig(data, filePath); err == nil {
+		applyUserFileConfig(cfg, fileCfg, filepath.Dir(filePath))
 	} else {
 		cfg.Diagnostics = append(cfg.Diagnostics, fmt.Sprintf("user config ignored because it is invalid JSON: %v", err))
 	}

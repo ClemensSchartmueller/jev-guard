@@ -905,3 +905,28 @@ func TestDoctorRotationNeedsReadableDirectory(t *testing.T) {
 		t.Fatalf("unlimited log should pass, exit %d: %s", code, out)
 	}
 }
+
+func TestDoctorRequiresUserConfigObject(t *testing.T) {
+	for _, tc := range []struct {
+		data   string
+		code   int
+		status string
+	}{
+		{"null\n", 1, "[FAIL] User config:"},
+		{"{}\n", 0, "[OK]   User config:"},
+	} {
+		t.Run(strings.TrimSpace(tc.data), func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "config.json")
+			if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.LoadConfigWithPaths(nil, path, filepath.Join(root, "trust.json"))
+			cfg.AuditLogPath = ""
+			out, code := doctorRun(t, &Runner{}, cfg, t.TempDir(), t.TempDir(), true)
+			if code != tc.code || !strings.Contains(out, tc.status) {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+		})
+	}
+}

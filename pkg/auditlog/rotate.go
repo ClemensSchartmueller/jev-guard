@@ -85,7 +85,8 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo,
 	}
 
 	rotated := RotatedPath(path)
-	if err := dir.checkRotated(rotated); err != nil {
+	hadHistory, err := dir.checkRotated(rotated)
+	if err != nil {
 		return nil, err
 	}
 	if err := dir.renameLog(f, path, rotated); err != nil {
@@ -95,6 +96,9 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo,
 	// create the live file, so recovery must never replace an existing name.
 	fresh, err := openFresh(path)
 	if err != nil {
+		if hadHistory {
+			err = fmt.Errorf("previous audit history at %s was replaced before fresh log creation failed: %w", rotated, err)
+		}
 		if restoreErr := dir.restoreLog(f, rotated, path); restoreErr != nil && !errors.Is(restoreErr, fs.ErrExist) {
 			return nil, errors.Join(err, fmt.Errorf("restore live log: %w", restoreErr))
 		}
@@ -105,15 +109,15 @@ func (dir rotationDir) rotate(path string, maxBytes int64, original os.FileInfo,
 
 // checkRotated validates an existing file at the rotated path the way the log
 // itself is validated. A missing file is fine.
-func (dir rotationDir) checkRotated(rotated string) error {
+func (dir rotationDir) checkRotated(rotated string) (bool, error) {
 	f, _, err := dir.open(rotated, false)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return f.Close()
+	return true, f.Close()
 }
 
 // lockRotation takes the rotation lock at lockPath without waiting. The lock
