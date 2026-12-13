@@ -292,13 +292,14 @@ func (r *Reader) CommandPayloads(words []string) []string {
 		return true
 	}
 	for i, word := range words {
-		name := ProgramName(word)
+		trimmed := strings.TrimLeft(word, "{")
+		name := ProgramName(trimmed)
 		rest := words[i+1:]
 		// PowerShell also runs a parenthesized argument: iex('git push') reads as the one
-		// word iex(git push).
-		if open := strings.IndexByte(word, '('); open > 0 {
-			if callee := ProgramName(word[:open]); callee == "iex" || callee == "invoke-expression" {
-				inner := strings.TrimSuffix(word[open+1:], ")")
+		// word iex(git push), and compact script blocks can attach a leading '{'.
+		if open := strings.IndexByte(trimmed, '('); open > 0 {
+			if callee := ProgramName(trimmed[:open]); callee == "iex" || callee == "invoke-expression" {
+				inner := strings.TrimSuffix(strings.TrimRight(trimmed[open+1:], "}"), ")")
 				if !add(len(inner)+1+joinedSize(i+1), func() string { return strings.TrimSpace(inner + " " + strings.Join(rest, " ")) }) {
 					return payloads
 				}
@@ -310,7 +311,7 @@ func (r *Reader) CommandPayloads(words []string) []string {
 			if !add(joinedSize(i+1), func() string { return strings.Join(rest, " ") }) {
 				return payloads
 			}
-		case shellPrograms[name]:
+		case shellPrograms[name] || name == "script":
 			if !r.Spend(joinedSize(i+1), 2*len(rest)) {
 				return payloads
 			}
@@ -1637,10 +1638,10 @@ func ReadHeredocBodies(s string, body func(string, bool, string)) string {
 func IsShellProgram(name string) bool { return shellPrograms[name] }
 
 // IsCommandRunner reports whether CommandPayloads reads the command string that a program with
-// this normalized name runs: eval, iex/Invoke-Expression, a shell, cmd, PowerShell, or an
+// this normalized name runs: eval, iex/Invoke-Expression, script, a shell, cmd, PowerShell, or an
 // interpreter with an inline code flag.
 func IsCommandRunner(name string) bool {
-	return name == "eval" || name == "iex" || name == "invoke-expression" ||
+	return name == "eval" || name == "iex" || name == "invoke-expression" || name == "script" ||
 		name == "cmd" || name == "powershell" || name == "pwsh" ||
 		shellPrograms[name] || len(interpreterFlags[interpreterName(name)]) > 0
 }
