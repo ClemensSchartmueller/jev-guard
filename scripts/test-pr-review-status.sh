@@ -368,7 +368,10 @@ expect_result "converged PR produces empty add and remove" \
 # GitHub's default Actions event policy blocks pull_request_target in public
 # repositories (runs end in startup_failure); PR events go through the
 # zero-permission relay in pr-review-relay.yml instead.
-if grep -nE '^[[:space:]]*pull_request_target[[:space:]]*:' "$repo_root"/.github/workflows/*.yml >&2; then
+shopt -s nullglob
+workflow_files=("$repo_root"/.github/workflows/*.yml "$repo_root"/.github/workflows/*.yaml)
+shopt -u nullglob
+if grep -nE '\bpull_request_target\b' "${workflow_files[@]}" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' >&2; then
   echo "FAIL - workflows must not trigger on pull_request_target" >&2
   failures=$((failures + 1))
 else
