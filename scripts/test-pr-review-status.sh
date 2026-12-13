@@ -334,7 +334,7 @@ for ci_state in ERROR FAILURE; do
     }]" '"pr:needs-agent"'
 done
 
-for self_wf in "Sync PR review status" "Relay PR review event"; do
+for self_wf in "Sync PR review status" "Relay PR event" "Relay PR review event"; do
   expect_label "own $self_wf check failure is ignored" \
     ".commits.nodes[0].commit.statusCheckRollup.contexts.nodes += [{
       \"__typename\": \"CheckRun\",
@@ -364,6 +364,16 @@ expect_result "transition removes stale pr:* labels and preserves unrelated labe
 expect_result "converged PR produces empty add and remove" \
   '.labels.nodes = [{"name": "bug"}, {"name": "pr:ready-for-human"}]' \
   '{"label":"pr:ready-for-human","add":[],"remove":[]}'
+
+# GitHub's default Actions event policy blocks pull_request_target in public
+# repositories (runs end in startup_failure); PR events go through the
+# zero-permission relay in pr-review-relay.yml instead.
+if grep -nE '^[[:space:]]*pull_request_target[[:space:]]*:' "$repo_root"/.github/workflows/*.yml >&2; then
+  echo "FAIL - workflows must not trigger on pull_request_target" >&2
+  failures=$((failures + 1))
+else
+  echo "ok   - no workflow triggers on pull_request_target"
+fi
 
 if ((failures > 0)); then
   echo "$failures PR review status decision test(s) failed" >&2
