@@ -48,6 +48,46 @@ expect_result() {
   fi
 }
 
+# CodeRabbit formats severity in the first comment's markdown header.
+minor='.reviewThreads.nodes = [{"isResolved":false,"comments":{"nodes":[{
+  "author":{"login":"coderabbitai"},
+  "body":"<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src=\"amber.svg\"></picture> Minor** · **Functional Correctness**"
+}]}}]'
+major="$minor | .reviewThreads.nodes[0].comments.nodes[0].body |= sub(\"Minor\";\"Major\")"
+previous='.reviews.nodes += [.reviews.nodes[0] + {commit:{oid:"old"}}]'
+spent="$previous | .reviews.nodes += [.reviews.nodes[0] + {commit:{oid:\"older\"}}]"
+paused='.lastPause = "2026-12-12T19:06:00Z"'
+missing='.commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= map(select(.name != "CodeRabbit"))'
+
+expect_label "minor bot thread remains advisory" "$minor" '"pr:ready-for-human"'
+expect_label "trivial bot thread remains advisory" \
+  "$minor | .reviewThreads.nodes[0].comments.nodes[0].body = \"**Trivial**\"" '"pr:ready-for-human"'
+expect_label "human quoting the same header still needs follow-up" \
+  "$minor | .reviewThreads.nodes[0].comments.nodes[0].author.login = \"alice\"" '"pr:needs-agent"'
+expect_label "unknown format with minor text stays actionable" \
+  "$minor | .reviewThreads.nodes[0].comments.nodes[0].body = \"New format **Minor**\"" '"pr:needs-agent"'
+expect_label "advisory thread cannot override an explicit changes request" \
+  "$minor | .latestOpinionatedReviews.nodes = [.reviews.nodes[0] + {state:\"CHANGES_REQUESTED\"}]" '"pr:needs-agent"'
+expect_label "repeated reviews on the same commit consume only one round" \
+  "$major | $previous | $previous" '"pr:needs-agent"'
+expect_label "another reviewer's commit does not spend the second round" \
+  "$major | $spent | .reviews.nodes[-1].author.login = \"alice\"" '"pr:needs-agent"'
+expect_result "two prior reviewed heads escalate remaining major feedback" \
+  "$major | $spent | .labels.nodes = [{name:\"pr:needs-agent\"}]" \
+  '{"label":"pr:needs-human-decision","add":["pr:needs-human-decision"],"remove":["pr:needs-agent"]}'
+expect_result "clean final review clears escalation" \
+  "$minor | $spent | .labels.nodes = [{name:\"pr:needs-human-decision\"}]" \
+  '{"label":"pr:ready-for-human","add":["pr:ready-for-human"],"remove":["pr:needs-human-decision"]}'
+expect_label "spent budget without a new check stops waiting" "$spent | $missing" '"pr:needs-human-decision"'
+expect_label "paused with outstanding finding stops fixes" "$paused | $major" '"pr:needs-human-decision"'
+expect_label "pause without a new check stops waiting" "$paused | $missing" '"pr:needs-human-decision"'
+expect_label "later review supersedes pause" \
+  "$paused | .reviews.nodes[0].submittedAt = \"2026-12-12T19:07:00Z\"" '"pr:ready-for-human"'
+expect_label "CI failure still needs attention after review budget" \
+  "$spent | $major | .commits.nodes[0].commit.statusCheckRollup.contexts.nodes[1].conclusion = \"FAILURE\"" '"pr:needs-agent"'
+expect_label "human change request takes priority over pause" \
+  "$paused | .latestOpinionatedReviews.nodes = [{author:{login:\"alice\",__typename:\"User\"},state:\"CHANGES_REQUESTED\"}]" '"pr:needs-agent"'
+
 expect_label "clean open PR is ready for human review" \
   '.' '"pr:ready-for-human"'
 

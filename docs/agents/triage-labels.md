@@ -16,13 +16,28 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 ## PR review status labels
 
-Pull requests use four mutually exclusive `pr:*` labels managed automatically by `.github/workflows/pr-review-status.yml` (with `.github/workflows/pr-review-relay.yml` relaying pull request and review events, including fork PRs, and `.coderabbit.yaml` configuring `review_progress`, `fail_commit_status`, and `auto_approvals`):
+The [status workflow](../../.github/workflows/pr-review-status.yml) manages one PR status at a time. These labels route work. They do not grant approval, resolve conversations or change branch protection.
 
-| Label                | Meaning                                                                             |
-| -------------------- | ----------------------------------------------------------------------------------- |
-| `pr:ai-reviewing`    | Waiting for CodeRabbit review on head commit, or CodeRabbit check is in progress    |
-| `pr:needs-agent`     | Needs follow-up: CodeRabbit findings/changes requested, failing CI, or human changes requested |
-| `pr:ready-for-human` | CodeRabbit clean and CI passing; waiting on human review                            |
-| `pr:human-approved`  | Approved by a human reviewer on the latest commit                                   |
+| Label | Meaning |
+| --- | --- |
+| `pr:ai-reviewing` | Waiting for CodeRabbit on the current commit |
+| `pr:needs-agent` | CI failed, a reviewer needs a response, or CodeRabbit follow-up is within budget |
+| `pr:needs-human-decision` | Automated review stopped. A maintainer should assess outstanding feedback or decide whether to request another review |
+| `pr:ready-for-human` | CI passed and no blocking feedback remains. Advisory comments may still be open |
+| `pr:human-approved` | A human approved the current commit and no higher-priority action remains |
 
-Agents looking for PRs that need follow-up can filter with `gh pr list --label pr:needs-agent`. Draft PRs and PRs where CodeRabbit finished while CI is still running keep `pr:*` labels cleared until CI completes.
+Draft PRs have no status label. When review is clear but CI is pending, the workflow clears the status until CI completes. It creates the decision label on first use.
+
+### When to stop
+
+[CodeRabbit](../../.coderabbit.yaml) pauses after two reviewed commits. Its counter can reset. The workflow independently counts distinct commits other than the current head with submitted CodeRabbit reviews over the PR's lifetime. This conservative estimate counts human pushes and rebases too. Two reviews of the same commit count once. For example, after reviews of A and B, a push of C spends the second round. A clean final review can still move C to human review.
+
+A pause notice from CodeRabbit stops follow-up until a later review. After two rounds, a missing or skipped review or remaining blocking feedback goes to a maintainer. A running review can finish. CI failures, human change requests and unresolved discussions from other reviewers still need attention, even when CodeRabbit work has stopped. Check the history before acting on `pr:needs-agent`.
+
+Only recognized Minor and Trivial headers in CodeRabbit's opening thread comments are advisory. Unknown formats, explicit change requests and unapproved architecture findings still require triage. If GitHub requires conversation resolution, review any outstanding discussions before merging.
+
+For a final pass, a maintainer can comment `@coderabbitai review` to check new commits. Keep automatic review paused. Follow the [agent policy](../../AGENTS.md#automated-pr-reviews) for batching and handoff.
+
+### Evaluate after 20 PRs
+
+For the first 20 non-draft PRs under this policy, compare distinct reviewed commits, agent fix pushes, elapsed time from ready-for-review to human handoff and confirmed Major or Critical findings first raised after round two. Record unreviewed final commits separately so a pause is never counted as a clean review.
