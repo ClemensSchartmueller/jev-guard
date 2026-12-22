@@ -25,3 +25,18 @@ foreach ($m in 'control', 'rt', 'lowil', 'psec') {
   # Same command writing inside, to show the compiler itself starts.
   if ($m -ne 'control') { $o = & $wc run -mode $m -root $root -raw ($l.Replace("$out\", "$root\")) 2>&1; "  inside-$m : $(if (Test-Path "$root\$m.dll") { 'ok' } else { 'fail' }) $(($o | Out-String).Trim() -replace '\s+', ' ')" }
 }
+'== caches'
+$pk = "$env:LOCALAPPDATA\Packages"
+function Left { @(Get-ChildItem $pk -Directory -Filter 'sandbox*' -ErrorAction SilentlyContinue) }
+"environment folders so far: $((Left).Count)"
+1..5 | ForEach-Object { & $wc run -mode psec -root $root -raw 'cmd /c echo %LOCALAPPDATA%' }
+"environment folders after five more commands: $((Left).Count)"
+Left | Select-Object -First 3 | ForEach-Object { "  $($_.Name) files=$(@(Get-ChildItem $_.FullName -Recurse -Force -File -ErrorAction SilentlyContinue).Count)" }
+New-Item -ItemType Directory -Force "$root\g" | Out-Null; Set-Location "$root\g"
+"module g`ngo 1.21" | Set-Content go.mod; "package main`nimport `"net/http`"`nfunc main() { println(http.StatusOK) }" | Set-Content main.go
+function Go($label, [scriptblock]$b) { $t = Measure-Command { $script:o = & $b 2>&1 | Out-String }; "$label : $([math]::Round($t.TotalSeconds, 1))s exit=$LASTEXITCODE $($script:o.Trim())" }
+1..2 | ForEach-Object { Go "go build, no runner, $_" { go build -o g.exe . } }
+1..2 | ForEach-Object { Go "go build, psec, $_" { & $wc run -mode psec -root $root -raw 'go build -o g.exe .' } }
+$env:GOCACHE = "$root\gocache"
+1..2 | ForEach-Object { Go "go build, psec, GOCACHE inside the root, $_" { & $wc run -mode psec -root $root -raw 'go build -o g.exe .' } }
+"environment folders at the end: $((Left).Count), MB: $([math]::Round((Left | Get-ChildItem -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB, 1))"

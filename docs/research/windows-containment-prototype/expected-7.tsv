@@ -1,0 +1,8 @@
+# Seventh prediction, before the first run of the "caches" part of extras.ps1.
+# Seen in the previous run: LOCALAPPDATA and TEMP move to AppData\Local\Packages\sandbox.{id}\AC.
+# The id is new for each command, the folder is removed when the runner closes the environment, and so Go's build cache is always cold.
+# Setting GOCACHE to a folder inside the root makes the second build fast again.
+id-per-command	different
+folders-left	none
+go-second-build-psec	slow
+go-second-build-psec-gocache	fast
