@@ -1,5 +1,6 @@
 # Elevated part: a standard (non-administrator) user, the tools, and nothing else.
-param([string]$RcArch, [string]$RcSha)
+$RcArch, $RcSha = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64', 'efbf45dba9489e241184469cf57d7819387a1af0ffa06cbf3c9ed12e8b5681ed' }
+  else { '64-bit', 'a9e693ec8461528e56e20e0b54512510e3f1d6ec8a8ad776feeb3e8380742001' }
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force C:\probe\logs | Out-Null
 Copy-Item wc.exe, expected.tsv C:\probe\

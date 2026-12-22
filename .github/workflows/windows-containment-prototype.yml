@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
       - run: go build -o wc.exe .
-      - run: ./ci-setup.ps1 @(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64','efbf45dba9489e241184469cf57d7819387a1af0ffa06cbf3c9ed12e8b5681ed' } else { '64-bit','a9e693ec8461528e56e20e0b54512510e3f1d6ec8a8ad776feeb3e8380742001' })
+      - run: ./ci-setup.ps1
       - run: ./as-probe.ps1 battery 'C:\probe\wc.exe battery -base C:\Users\probe\wc -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
   folders:
     strategy:
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with: { persist-credentials: false }
       - run: go build -o wc.exe .
-      - run: ./ci-setup.ps1 @(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64','efbf45dba9489e241184469cf57d7819387a1af0ffa06cbf3c9ed12e8b5681ed' } else { '64-bit','a9e693ec8461528e56e20e0b54512510e3f1d6ec8a8ad776feeb3e8380742001' })
+      - run: ./ci-setup.ps1
       - run: |
           Copy-Item acl.ps1 C:\probe\
           ./as-probe.ps1 folders 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\acl.ps1 ${{ matrix.mode }}'
