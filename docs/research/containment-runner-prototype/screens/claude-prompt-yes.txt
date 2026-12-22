@@ -31,7 +31,7 @@
   ⎿  PostToolUse:Bash says: jev-guard: ~/work/website is now an approved root. Run the
      blocked command again.
 ● The page is published.
-✻ Crunched for 1s · done 3:29 PM
+✻ Sautéed for 1s · done 3:33 PM
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

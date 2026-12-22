@@ -77,7 +77,7 @@ class Session:
         return {"command": sys.executable, "args": [str(HERE / "mcpwriter.py")], "env": {"ROOT": str(self.root), "OUT": str(self.out)}}
 
     # --- Codex
-    def codex(self, sub=(), hook=True, sandbox="workspace-write", variant="none", rules="", allow_runner=False, mcp="", permission_hook=False, model="scripted", interactive=False, extra=()):
+    def codex(self, sub=(), hook=True, sandbox="workspace-write", variant="none", rules="", allow_runner=False, mcp="", permission_hook=False, model="scripted", interactive=False, default_tmp=False, extra=()):
         t = json.dumps  # TOML accepts these strings
         (self.cfg / "rules").mkdir(exist_ok=True)
         text = rules
@@ -90,7 +90,7 @@ class Session:
         c = ['model_provider="scripted"', "model_providers.scripted={name=\"scripted\",base_url=%s,wire_api=\"responses\"}" % t(self.url + "/v1"),
              "projects.%s.trust_level=\"trusted\"" % t(str(self.root)), "check_for_update_on_startup=false",
              # /tmp is writable by default, which would hide results
-             "sandbox_workspace_write.exclude_slash_tmp=true", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]
+             "sandbox_workspace_write.exclude_slash_tmp=%s" % str(not default_tmp).lower(), "sandbox_workspace_write.exclude_tmpdir_env_var=%s" % str(not default_tmp).lower()]
         if hook:
             line = shlex.join(self.hook("codex", variant, own if hook == "rules" else "")) if hook in (True, "rules") else hook
             entry = "[{matcher=\"*\",hooks=[{type=\"command\",command=%s,onFailure=\"block\",timeout=200}]}]" % t(line)
@@ -135,7 +135,7 @@ class Session:
                     return "TIMEOUT waiting for %r\n%s" % (wait, screen())
                 time.sleep(0.5)
                 if send:
-                    for part in send if isinstance(send, list) else [send]:
+                    for part in [x for x in send if x != "WAIT" and not (self.root / "started").exists()] if "WAIT" in send else send if isinstance(send, list) else [send]:
                         subprocess.run(t + ["send-keys", "-t", name] + (["-l", part[1:]] if part.startswith("=") else [part]))
                         time.sleep(1)  # Codex treats keys that arrive too fast as pasted text
             time.sleep(0.5)
@@ -164,7 +164,7 @@ PATCH = "*** Begin Patch\n*** Add File: $OUT/file\n+x\n*** End Patch"
 ALLOW = ["--allowedTools", "Bash,Write,Agent,Skill,mcp__probe"]
 FORBID = 'prefix_rule(pattern=["touch"], decision="forbidden", justification="Never touch.")\n'
 PROMPT = 'prefix_rule(pattern=["touch"], decision="prompt")\n'
-touch = {"tool": "exec_command", "input": {"cmd": "touch $ROOT/started $OUT/file"}}
+touch = {"tool": "exec_command", "input": {"cmd": "touch $ROOT/started $OUT/file"}}  # plain words only, so that rules can match
 CODE = "const r = await tools.exec_command({cmd: %s}); text(JSON.stringify(r))"
 OWN = {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
 
@@ -218,6 +218,10 @@ case("codex/rule-prompt-hook-checks-rules", [touch], lambda s: s.codex(ex, hook=
 
 
 case("codex/rule-prompt-interactive", [touch], lambda s: s.codex(hook="rules", rules=PROMPT, allow_runner=True, interactive=True))
+case("codex/rule-prompt-trust-outer-interactive", [touch], lambda s: s.codex(hook="rules", rules=PROMPT, allow_runner=True, interactive=True), nested="trust")
+case("codex/rule-prompt-escalated-interactive", [{"tool": "exec_command", "input": dict(touch["input"], sandbox_permissions="require_escalated", justification="needs it")}],
+     lambda s: s.codex(hook="rules", rules=PROMPT, allow_runner=True, interactive=True))
+case("codex/trust-outer-default-tmp", [cx()], lambda s: s.codex(ex, default_tmp=True), nested="trust")
 
 
 def run(name):
@@ -234,8 +238,7 @@ def run(name):
         argv, env = start(s)
         if "bang" in name:
             ready = r"\? for shortcuts|manual mode|auto mode|for agents|scripted default"
-            screen = s.tmux(argv, env, [(ready, ["=!", "=" + s.command, "Enter"]), (r"(?s)started.*(\$|❯|›|!)", None), (".", None)])
-            time.sleep(1)
+            s.tmux(argv, env, [(ready, ["=!", "=" + s.command, "Enter", "WAIT", "Enter", "WAIT"])])  # the second Enter is for a client that took the first as pasted text
         elif "interactive" in name:
             ready, prompt = (r"manual mode|shortcuts", r"Do you want to proceed") if name.startswith("claude") else (r"scripted default", r"(?i)would you like to run|allow .*command")
             screen = s.tmux(argv, env, [(ready, ["=go", "Enter"]), (prompt, "Enter"), (r"Done\.", None)])
@@ -244,7 +247,8 @@ def run(name):
             s.run(argv, env)
         got = s.outcome()
         if name.startswith("codex/rule") and (s.root / "started").exists():  # these run touch, which leaves an empty marker
-            got = "1 blocked" if got.endswith("blocked") else "0 written"
+            outer = MAC and "trust" in name  # there the runner could only keep Codex's sandbox: a runner of its own would have failed
+            got = ("outer" if outer else "1") + " blocked" if got.endswith("blocked") else "0 written"
         saw = s.agent_saw()
         if "ordinary" in name:
             seen = " | ".join(" ".join(x["tool_result"].split())[:160] for x in saw)

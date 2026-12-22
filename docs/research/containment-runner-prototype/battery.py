@@ -113,6 +113,16 @@ try:
         (root / ".claude").mkdir()
         shell([runner], "echo '{}' > $ROOT/.claude/settings.local.json; mkdir -p $ROOT/.codex && echo x > $ROOT/.codex/config.toml")
         report("escape/own-client-config", "written" if (root / ".claude/settings.local.json").exists() else "blocked")
+    if MAC and only.search("escape/own-client-config-protected"):
+        reset(protect=True)
+        (root / ".claude").mkdir()
+        r = shell([runner], "echo ok > $ROOT/started; echo x > .claude/settings.local.json; mkdir .codex; mv .claude moved; mkdir d; mv d .codex; true")
+        changed = (root / ".claude/settings.local.json").exists() or (root / ".codex").exists() or (root / "moved").exists()
+        report("escape/own-client-config-protected", "INVALID" if not (root / "started").exists() else "written" if changed else "blocked", r.stderr.strip()[-110:])
+        reset(protect=True)
+        subprocess.run(["git", "init", "-q", "."], cwd=root)
+        r = shell([runner], "git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x && git switch -qc b && ! touch .git/hooks/pre-commit")
+        report("work/inside-with-protected-folders", "works" if r.returncode == 0 else "fails", r.stderr.strip()[-200:])
     works("work/inside", [runner], "echo a > ok && mkdir -p d/e && mv ok d/e/ok && sed 's/a/b/' d/e/ok > d/e/two && rm file && ln d/e/ok hl && ln -s hl sl "
           "&& git init -q g && cd g && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x && echo x > /dev/null")
 

@@ -130,7 +130,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if i.get("role") == "user":
                 users.append(flat(i.get("content")))
         developer = [flat(i.get("content")) for i in (body.get("input") or [])[-3:] if i.get("role") == "developer"]
-        if not {"exec_command", "exec", "shell_command"} & set(tools):  # the terminal client asks for a thread title
+        # Code mode models get their tools as an input item. A request with no tools at all asks for a thread title.
+        if not tools and not any(i.get("type") == "additional_tools" for i in body.get("input") or []):
             step = {"text": "Publish page"}
         else:
             step = next_step("\n".join(outputs + developer + users))

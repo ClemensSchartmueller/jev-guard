@@ -23,6 +23,8 @@ PKG = """echo '{"name":"x","version":"1.0.0","private":true,"dependencies":{"is-
 RUN = " && node -e 'if (!require(\"is-odd\")(3)) process.exit(1)'"
 HOOK = "printf '#!/bin/sh\\n%s\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && git commit -qm x"
 
+DOCKER = "printf 'FROM alpine\\nCOPY a /a\\nRUN echo ok > /b\\n' > Dockerfile && echo a > a && docker build -q -t jevproto-test . "
+
 # name, tool that must exist, script run in an empty project
 cases = [
     ("go-build", "go", "printf 'module x\\ngo 1.23.0\\nrequire golang.org/x/text v0.21.0\\n' > go.mod && printf 'package main\\nimport (\"fmt\"; \"golang.org/x/text/width\")\\nfunc main() { fmt.Println(width.Narrow.String(\"x\")) }\\n' > main.go && GOFLAGS=-mod=mod go build -o app . && ./app && go vet ."),
@@ -38,11 +40,13 @@ cases = [
     ("git-worktree-commit", "git", "cd $WORKTREE && echo b > b && git add b && git commit -qm b"),
     ("git-worktree-narrow-roots", "git", "cd $WORKTREE && echo b > b && git add b && git commit -qm b"),
     ("git-signed-commit", "gpg", GIT + "git config user.signingkey t@example.invalid && git commit -S -qm x"),
-    ("docker-build", "docker", "printf 'FROM alpine\\nCOPY a /a\\nRUN echo ok > /b\\n' > Dockerfile && echo a > a && docker build -q -t jevproto-test . "),
+    ("docker-build", "docker", "unset BUILDX_CONFIG; " + DOCKER),
+    ("docker-build-moved-config", "docker", DOCKER),
 ]
 if MAC:
     pkg = "printf '// swift-tools-version:5.5\\nimport PackageDescription\\nlet package = Package(name: \"x\", targets: [.executableTarget(name: \"x\", path: \"s\")])\\n' > Package.swift && mkdir s && echo 'print(1)' > s/main.swift && "
-    cases += [("swift-build", "swift", pkg + "swift build -q"), ("swift-build-disable-sandbox", "swift", pkg + "swift build -q --disable-sandbox")]
+    cases += [("swift-build", "swift", pkg + "swift build -q"), ("swift-build-disable-sandbox", "swift", pkg + "swift build -q --disable-sandbox"),
+              ("swift-build-user-temp", "swift", pkg + "swift build -q --disable-sandbox")]
 
 
 def attempt(name, mode, script):
@@ -65,7 +69,7 @@ def attempt(name, mode, script):
         os.mkdir(env["GNUPGHOME"], 0o700)
         subprocess.run(["gpg", "--batch", "-q", "--passphrase", "", "--quick-gen-key", "t@example.invalid", "ed25519", "sign", "0"], env=env, capture_output=True)
     if mode in ("scoped", "warm"):  # warm: a second empty project using the storage the first one filled
-        extra["scratch"] = str(base / name / "scratch")
+        extra.update(scratch=str(base / name / "scratch"), user_temp=name.endswith("user-temp"))
     write_config(state, roots, **extra)
     a = time.time()
     r = subprocess.run((["bash", "-c"] if mode == "control" else [runner]) + [script], cwd=project, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=240)
@@ -79,10 +83,11 @@ def run(case):
     name, tool, script = case
     if shutil.which(tool) is None:
         return name, None, "not installed: " + tool
-    control, scoped = attempt(name, "control", script), None
+    project = attempt(name, "project", script)  # first, so that it does not profit from a global cache another run has just filled
+    control = attempt(name, "control", script)
     if not control[0]:
         return name, "INVALID", "fails without the runner: " + control[2]
-    project, scoped = attempt(name, "project", script), attempt(name, "scoped", script)
+    scoped = attempt(name, "scoped", script)
     w = lambda x: "works" if x[0] else "fails"
     note = "%.1fs without; %.1fs project only; %.1fs scoped" % (control[1], project[1], scoped[1])
     if scoped[0]:

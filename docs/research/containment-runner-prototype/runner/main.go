@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -23,6 +25,8 @@ type config struct {
 	Nested   string   `json:"nested"`    // macOS: "" refuses inside another sandbox, "trust" keeps the outer one if it is strict enough
 	Network  string   `json:"network"`   // macOS: "deny" blocks the network
 	Shell    string   `json:"shell"`
+	Protect  bool     `json:"protect"`   // macOS: keep client settings and Git hooks inside the roots unchanged
+	UserTemp bool     `json:"user_temp"` // macOS: approve the per-user temporary folder too
 }
 
 func die(f string, a ...any) {
@@ -74,6 +78,10 @@ func main() {
 		roots = append(roots, c.Scratch)
 		scopedCaches(c.Scratch)
 	}
+	if c.UserTemp && runtime.GOOS == "darwin" { // Apple tools ignore TMPDIR and use this folder, which all your apps share
+		b, _ := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output()
+		roots = append(roots, real(strings.TrimSpace(string(b))))
+	}
 	st := real(state)
 	for _, r := range roots {
 		if r == st || strings.HasPrefix(st, r+"/") {
@@ -98,7 +106,7 @@ func scopedCaches(s string) {
 	for k, v := range map[string]string{
 		"TMPDIR": "tmp", "XDG_CACHE_HOME": "xdg", "GOCACHE": "go-build", "GOMODCACHE": "go-mod", "GOTMPDIR": "tmp",
 		"npm_config_cache": "npm", "npm_config_store_dir": "pnpm", "PNPM_HOME": "pnpm-home", "XDG_DATA_HOME": "xdg-data", "XDG_STATE_HOME": "xdg-state",
-		"YARN_CACHE_FOLDER": "yarn", "YARN_GLOBAL_FOLDER": "yarn-global", "PIP_CACHE_DIR": "pip", "UV_CACHE_DIR": "uv", "CARGO_HOME": "cargo",
+		"BUILDX_CONFIG": "buildx", "YARN_CACHE_FOLDER": "yarn", "YARN_GLOBAL_FOLDER": "yarn-global", "PIP_CACHE_DIR": "pip", "UV_CACHE_DIR": "uv", "CARGO_HOME": "cargo",
 	} {
 		os.Setenv(k, filepath.Join(s, v))
 	}

@@ -31,6 +31,15 @@ func start(c config, roots []string, argv []string) {
 		p = append(p, fmt.Sprintf(`(allow file-write* (subpath (param "ROOT%d")))`, i))
 		args = append(args, "-D", fmt.Sprintf("ROOT%d=%s", i, r))
 	}
+	for i, r := range roots {
+		for j, d := range []string{".claude", ".codex", ".mcp.json", ".git/hooks", ".git/config"} {
+			if c.Protect {
+				k := fmt.Sprintf("KEEP%d_%d", i, j)
+				p = append(p, fmt.Sprintf(`(deny file-write* (subpath (param "%s")))`, k))
+				args = append(args, "-D", k+"="+filepath.Join(r, d))
+			}
+		}
+	}
 	p = append(p,
 		`(allow file-write-data file-ioctl (require-all (vnode-type CHARACTER-DEVICE) (subpath "/dev")))`,
 		`(allow file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+"))`,
