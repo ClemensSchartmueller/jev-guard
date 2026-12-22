@@ -56,6 +56,9 @@ jobs:
       - name: Toolchains
         if: always()
         run: ./toolchains.py
+      - name: Hard links in ordinary use
+        if: always()
+        run: ./hardlinks.py
       - name: Real clients with a scripted model
         if: always()
         run: ./clients.py

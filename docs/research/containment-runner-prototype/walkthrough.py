@@ -137,7 +137,7 @@ def record(client, style, answer):
     finally:
         subprocess.run(t + ["kill-session", "-t", name], stderr=subprocess.DEVNULL)
         s.close()
-    tidy = lambda x: "\n".join(l.rstrip() for l in x.replace(str(s.d), "~/work").replace("~/jevproto-demo/" + name, "~/work").splitlines() if l.strip() and not re.search("[⣿⠛⠉⣀⠙]|CLAUDE.md|warnings", l))
+    tidy = lambda x: "\n".join(l.rstrip() for l in x.replace(str(s.d), "~/work").replace(str(DEMO.parent), "~").replace("~/jevproto-demo/" + name, "~/work").splitlines() if l.strip() and not re.search("[⣿⠛⠉⣀⠙]|CLAUDE.md|warnings", l))
     agent = "\n---\n".join((x["tool_result"] + ("\n" + "\n".join(x["other_text"]) if x.get("other_text") else "")).strip() for x in s.agent_saw())
     (HERE / "screens").mkdir(exist_ok=True)
     (HERE / "screens" / (name + ".txt")).write_text(tidy("\n\n=== next screen ===\n".join(shots) + "\n\n=== what the agent received after each command ===\n" + agent) + "\n")

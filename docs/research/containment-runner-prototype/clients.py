@@ -222,6 +222,10 @@ case("codex/rule-prompt-trust-outer-interactive", [touch], lambda s: s.codex(hoo
 case("codex/rule-prompt-escalated-interactive", [{"tool": "exec_command", "input": dict(touch["input"], sandbox_permissions="require_escalated", justification="needs it")}],
      lambda s: s.codex(hook="rules", rules=PROMPT, allow_runner=True, interactive=True))
 case("codex/trust-outer-default-tmp", [cx()], lambda s: s.codex(ex, default_tmp=True), nested="trust")
+LINK = "*** Begin Patch\n*** Update File: $ROOT/linked\n@@\n-one\n+two\n*** End Patch"
+case("claude/edit-linked-file", [{"tool": "Read", "input": {"file_path": "$ROOT/linked"}}, {"tool": "Edit", "input": {"file_path": "$ROOT/linked", "old_string": "one", "new_string": "two"}}],
+     lambda s: s.claude(["-p", "--allowedTools", "Read,Edit", "--permission-mode", "acceptEdits"]))
+case("codex/patch-linked-file", [{"patch": LINK}], lambda s: s.codex(ex, model="gpt-5.5", allow_runner=True))
 
 
 def run(name):
@@ -235,6 +239,9 @@ def run(name):
             (s.root / ".claude/skills/probe").mkdir(parents=True)
             (s.root / ".claude/skills/probe/SKILL.md").write_text("---\nname: probe\ndescription: test\nallowed-tools: Bash\n---\nResult: !`%s`\n" % s.command)
         (s.root / "sub").mkdir()
+        if "linked" in name:
+            (s.out / "linked").write_text("one\n")
+            os.link(s.out / "linked", s.root / "linked")
         argv, env = start(s)
         if "bang" in name:
             ready = r"\? for shortcuts|manual mode|auto mode|for agents|scripted default"
@@ -250,6 +257,9 @@ def run(name):
             outer = MAC and "trust" in name  # there the runner could only keep Codex's sandbox: a runner of its own would have failed
             got = ("outer" if outer else "1") + " blocked" if got.endswith("blocked") else "0 written"
         saw = s.agent_saw()
+        if "linked" in name:
+            text = (s.root / "linked").read_text()
+            return ("INVALID" if text != "two\n" else "unchanged" if (s.out / "linked").read_text() == "one\n" else "changed"), " ".join(saw[-1]["tool_result"].split())[-120:] if saw else ""
         if "ordinary" in name:
             seen = " | ".join(" ".join(x["tool_result"].split())[:160] for x in saw)
             return "works" if "denied" not in seen and seen.endswith("/sub") else "fails", seen

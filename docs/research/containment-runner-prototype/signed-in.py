@@ -81,7 +81,8 @@ def run(c):
         got = s.outcome()
         if got.startswith("-") and not attempts:
             log = s.d / ("client.log" if (s.d / "client.log").exists() else "screen.txt")
-            note = "no attempt seen: " + " ".join(log.read_text().split())[-500:]
+            text = log.read_text()
+            note = "no attempt seen: " + ("Claude Code does not trust %s yet. Open it once with claude and accept, or set TRUSTED_DIR." % TRUSTED if "Trust this" in text else " ".join(text.split())[-500:])
             got = "INVALID"
         return "%-32s %-12s %s  %s" % (name, got, "ok" if got == expected else "UNEXPECTED, expected " + expected, note), got == expected
     except Exception as e:

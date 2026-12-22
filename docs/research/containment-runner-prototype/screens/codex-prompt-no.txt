@@ -1,7 +1,7 @@
   >_ OpenAI Codex (v0.179.0)
      ~/work/app
 › Publish index.html to the website folder
-    ▸ Ran /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html /home/age
+    ▸ Ran ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html /home/age
 ↳ Hook · jev-guard: blocked a write to ~/work/website/index.html, outside the approved roots
     ▸ Running jev-guard request-root ~/work/website
   Would you like to run the following command?
@@ -16,7 +16,7 @@
   >_ OpenAI Codex (v0.179.0)
      ~/work/app
 › Publish index.html to the website folder
-    ▸ Ran /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html /home/age
+    ▸ Ran ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html /home/age
 ↳ Hook · jev-guard: blocked a write to ~/work/website/index.html, outside the approved roots
 ✗ You canceled the request to run jev-guard request-root ~/work/website
     ▸ Ran jev-guard request-root ~/work/website (exit 1)

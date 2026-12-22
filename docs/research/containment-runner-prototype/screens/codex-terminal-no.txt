@@ -2,7 +2,7 @@ jev-guard approvals. Blocked writes show up here.
 Codex was stopped from writing
   ~/work/website/index.html
 while running
-  /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+  ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
 Let it change everything in ~/work/website for this project? [y/N]
 === next screen ===
   >_ OpenAI Codex (v0.179.0)
@@ -20,7 +20,7 @@ jev-guard approvals. Blocked writes show up here.
 Codex was stopped from writing
   ~/work/website/index.html
 while running
-  /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+  ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
 Let it change everything in ~/work/website for this project? [y/N] n
 Not approved. The agent was told.
 === what the agent received after each command ===
