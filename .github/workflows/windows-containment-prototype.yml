@@ -23,9 +23,12 @@ jobs:
         with: { persist-credentials: false }
       - run: go build -o wc.exe .
       - run: ./ci-setup.ps1
+      # First on a fresh machine: the main battery leaves a Git Bash running, which would spoil this.
+      - name: bash under low integrity with no other bash running
+        run: |
+          "other bash processes: $(@(Get-Process bash, sh -ErrorAction SilentlyContinue).Count)"
+          ./as-probe.ps1 lonely 'C:\probe\wc.exe battery -openbash=false -modes lowil -only bash -base C:\Users\probe\lonely -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
       - run: ./as-probe.ps1 battery 'C:\probe\wc.exe battery -base C:\Users\probe\wc -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
-      - name: bash under low integrity with no other bash running, then a normal bash beside it
-        run: ./as-probe.ps1 lonely 'C:\probe\wc.exe battery -openbash=false -modes lowil -only bash -base C:\Users\probe\lonely -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
       - name: what Microsoft's own tool says about this machine
         if: matrix.os != 'windows-2022'
         run: |

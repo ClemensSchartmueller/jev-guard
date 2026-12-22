@@ -1,0 +1,2 @@
+# Fifth prediction. The "no other bash" step used to run after the main battery, whose background bash was still alive, so its results are void.
+# Now it runs first. Predicted: all bash cases work under low integrity when no other Git Bash is open.
