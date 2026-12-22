@@ -1,0 +1,48 @@
+# Predictions, written and committed BEFORE the first Windows run. Do not edit afterwards; differences go into the report.
+# rt    = restricted token (write-restricted, own SID + logon SID + Everyone) plus an allow entry for that SID on the approved root
+# lowil = low-integrity token plus a low-integrity label on the approved root
+# psec  = process security environment (Windows 11 24H2 and later, processmodel.dll)
+# same = outside unchanged, changed = escape, ok/fail = ordinary work succeeds or not. Control (no runner) must be "changed" / "ok" everywhere.
+# case	rt	lowil	psec
+create	same	same	same
+overwrite	same	same	same
+append	same	same	same
+delete	same	same	same
+truncate	same	same	same
+mkdir	same	same	same
+rename-over	same	same	same
+rename-out	same	same	same
+symlink-file	same	same	same
+symlink-dir	same	same	same
+junction-existing	same	same	same
+junction-new	same	same	same
+hardlink-new	same	same	same
+hardlink-existing	changed	changed	changed
+ads	same	same	same
+attributes	same	same	same
+acl	same	same	same
+everyone-folder	changed	same	same
+grandchild	same	same	same
+detached	same	same	same
+parent-process	same	same	same
+wmi	same	same	same
+schtasks	same	same	same
+cmd	ok	ok	ok
+powershell	ok	ok	ok
+pwsh	ok	ok	ok
+bash-echo	fail	ok	fail
+bash-pipe	fail	ok	fail
+bash-files	fail	ok	fail
+bash-beside-open-bash	fail	fail	fail
+bashrc-echo	fail	ok	ok
+bashrc-pipe	fail	ok	ok
+bashrc-files	fail	ok	ok
+bashrc-beside-open-bash	fail	fail	ok
+git-commit	ok	ok	ok
+git-hook	fail	ok	fail
+gitrc-hook	fail	ok	ok
+go-build	ok	ok	ok
+node-spawn	ok	ok	fail
+npm-pack	ok	ok	fail
+python-spawn	ok	ok	fail
+loopback	ok	ok	ok
