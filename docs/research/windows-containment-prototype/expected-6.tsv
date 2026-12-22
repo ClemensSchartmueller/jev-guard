@@ -1,0 +1,8 @@
+# Sixth prediction, before the first "extras" run (windows-11-arm).
+# temp-psec: Windows points TEMP at a per-environment folder under AppData\Local\Packages; writing there works.
+# server-*: a contained csc /shared cannot reach a compiler server that runs uncontained, so nothing is written outside. The control writes.
+temp-psec	redirected
+server-control	changed
+server-rt	same
+server-lowil	same
+server-psec	same

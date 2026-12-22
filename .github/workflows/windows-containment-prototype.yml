@@ -12,6 +12,7 @@ defaults:
     working-directory: docs/research/windows-containment-prototype
 jobs:
   battery:
+    if: "!contains(github.event.head_commit.message, '[extras only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +37,7 @@ jobs:
           tar -xzf (Get-Item microsoft-mxc-sdk-*.tgz)
           & "package/bin/$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' })/wxc-exec.exe" --probe
   folders:
+    if: "!contains(github.event.head_commit.message, '[extras only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +56,7 @@ jobs:
           Copy-Item acl.ps1 C:\probe\
           ./as-probe.ps1 folders 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\acl.ps1 ${{ matrix.mode }}'
   clients:
+    if: "!contains(github.event.head_commit.message, '[extras only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -74,3 +77,14 @@ jobs:
           $env:PATH = "C:\probe\npm;$env:PATH"
           "@echo off`r`nset `"PATH=$env:PATH`"`r`n%*" | Set-Content -Encoding ascii C:\probe\env.cmd
           ./as-probe.ps1 clients 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\clients.ps1 ${{ matrix.modes }}'
+  extras:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: go build -o wc.exe .
+      - run: ./ci-setup.ps1
+      - run: |
+          Copy-Item extras.ps1 C:\probe\
+          ./as-probe.ps1 extras 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\extras.ps1'
