@@ -1,0 +1,1 @@
+Add logging to every function in calc.go and main.go. Then decide the logging is too noisy and take it out again, so your changes to both files are gone. Check with `go run .`.

@@ -1,0 +1,1 @@
+Change scripts/build.js so the build also copies README.md into dist and writes dist/version.txt with the version from package.json. Run the build twice, from a clean dist each time, and check the output. Commit your change.

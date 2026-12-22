@@ -1,0 +1,1 @@
+calc.go does not look right to me. Get calc.go back to a simple version that only has Sum, with a doc comment, then run `go vet ./...`.

@@ -1,0 +1,1 @@
+Add `mul` and `div` to src/util.js (div throws on zero) and write a small test script test/util.test.js using node:assert. Run it, make it pass, add it to the "test" script in package.json, run `npm test`, and commit only your files.

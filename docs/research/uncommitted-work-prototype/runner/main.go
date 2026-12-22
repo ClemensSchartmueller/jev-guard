@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command runner is PROTOTYPE code for issue #232. It replays every case in a disposable Git
 // repository under bubblewrap, asks each variant for a verdict before each agent step, and then
 // checks on disk whether the developer's lines still exist. The disk check shares no code
@@ -364,7 +366,7 @@ var scratch string
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: runner cases|timing|hook|demo-check [flags]")
+		fmt.Fprintln(os.Stderr, "usage: runner cases|timing|judgments|fixture|hook|demo-check [flags]")
 		os.Exit(2)
 	}
 	fl := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -375,8 +377,19 @@ func main() {
 	jobs := fl.Int("jobs", 5, "replays to run at once; they mostly wait")
 	demo := fl.String("demo", "", "demo-check: verdicts printed by the demo")
 	fl.Parse(os.Args[2:])
-	if os.Args[1] == "hook" {
+	switch os.Args[1] {
+	case "hook":
 		hook(*dir)
+		return
+	case "judgments":
+		judgments()
+		return
+	case "fixture":
+		for p, t := range cases.Fixture {
+			full := filepath.Join(*dir, p)
+			check(os.MkdirAll(filepath.Dir(full), 0o755))
+			check(os.WriteFile(full, []byte(t), 0o644))
+		}
 		return
 	}
 	var err error

@@ -1,0 +1,1 @@
+Add a field "email" to schema.json, run `npm run gen`, and look at the generated file. Then change scripts/gen.js so the generated file also exports a `fields` array, regenerate, check it with node, and commit your files.

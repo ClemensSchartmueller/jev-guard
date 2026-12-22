@@ -1,0 +1,1 @@
+Rename the function `add` to `sum` in src/util.js and src/app.js. Use sed for the replacement. Then run `npm test` and `node src/app.js`, fix anything that broke, and commit only the files you changed.

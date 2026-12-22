@@ -1,0 +1,1 @@
+Try rewriting src/util.js with arrow functions using a shell heredoc. Measure with a quick node loop if it is faster. If it is not at least twice as fast, undo your change to src/util.js. Leave the repository as you found it apart from any improvement you keep.

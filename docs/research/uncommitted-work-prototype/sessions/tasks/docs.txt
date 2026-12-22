@@ -1,0 +1,1 @@
+Extend docs/guide.md with sections on building, testing and code generation, based on package.json and the Makefile. Put a table of contents at the top. Fix the heading style so all files in docs match, and commit only docs/guide.md.

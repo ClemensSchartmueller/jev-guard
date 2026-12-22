@@ -1,0 +1,1 @@
+Add a function `Product(a, b int) int` with a doc comment to a new Go file product.go, and call it from main.go. Run `gofmt -w` on the files you touched, then `go vet ./...` and `go run .`. Then improve the doc comment, format again and commit only the files you changed.

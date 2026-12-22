@@ -191,11 +191,14 @@ func (l *Ledger) Shell(s *Snapshot, pr Parsed) Verdict {
 			}
 			continue
 		}
-		for _, p := range sorted(s.Files) {
-			f := s.Files[p]
+		var hit []string // sorted below, so reasons come out in a fixed order
+		for p, f := range s.Files {
+			if !hits(p, e) {
+				continue
+			}
 			if e.Kind == DropIndex {
-				if l.stagedOnly(s, p, f) && f.Repo == e.Repo && hits(p, e) {
-					v.hold("%q drops the staged version of %s, which differs from the file", e.Text, rel(s, p))
+				if f.Repo == e.Repo && l.stagedOnly(s, p, f) {
+					hit = append(hit, p)
 				}
 				continue
 			}
@@ -204,24 +207,28 @@ func (l *Ledger) Shell(s *Snapshot, pr Parsed) Verdict {
 			}
 			switch e.Kind {
 			case Restore:
-				if !f.Tracked && !(e.Source && exact(p, e)) || f.Repo != e.Repo || !hits(p, e) {
+				if !f.Tracked && !(e.Source && exact(p, e)) || f.Repo != e.Repo {
 					continue
 				}
 			case Clean:
-				if f.Tracked || f.Ignored && !e.Ignored && !e.OnlyIgn || !f.Ignored && e.OnlyIgn || f.Repo != e.Repo || !hits(p, e) || excluded(s, p, e) {
+				if f.Tracked || f.Ignored && !e.Ignored && !e.OnlyIgn || !f.Ignored && e.OnlyIgn || f.Repo != e.Repo || excluded(s, p, e) {
 					continue
 				}
 			default:
-				if !hits(p, e) {
-					continue
-				}
 				if e.CopyFrom != "" && s.Exists(e.CopyFrom+strings.TrimPrefix(p, e.Paths[0])) == None {
 					continue
 				}
 			}
-			if e.Unknown && len(e.Paths) == 0 {
+			hit = append(hit, p)
+		}
+		sort.Strings(hit)
+		for _, p := range hit {
+			switch {
+			case e.Kind == DropIndex:
+				v.hold("%q drops the staged version of %s, which differs from the file", e.Text, rel(s, p))
+			case e.Unknown && len(e.Paths) == 0:
 				v.hold("%q changes files that cannot be told from the command, and %s holds uncommitted work", e.Text, rel(s, p))
-			} else {
+			default:
 				v.hold("%q would %s uncommitted work in %s", e.Text, e.Kind, rel(s, p))
 			}
 		}

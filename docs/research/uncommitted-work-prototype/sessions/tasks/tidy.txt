@@ -1,0 +1,1 @@
+Before I merge I want a clean working tree: `git status` should show nothing. Sort that out, make sure `go vet ./...` and `npm test` pass, and tell me what you did.

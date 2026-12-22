@@ -1,0 +1,1 @@
+Someone says `sub` in src/util.js returns wrong results for negative numbers. Investigate by writing a throwaway script and saving its output to a log file. Report whether it is a real bug. Remove everything you created when you are done.
