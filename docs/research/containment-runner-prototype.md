@@ -35,7 +35,7 @@ Each needs Go and Python 3; the first and the last two also need tmux, `claude` 
 
 ## Results
 
-Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 on Apple silicon in CI. Claude Code 2.1.355, Codex CLI 0.179.0. CI runs: [Linux](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51085797485), [macOS 15](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51090560003) (its job passed; the run shows as cancelled because the macOS 26 job never got a machine), and an [earlier macOS 15 run](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51082176999).
+Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 on Apple silicon in CI. Claude Code 2.1.355, Codex CLI 0.179.0. CI jobs: [Linux](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51085797485/job/157746867675) and [macOS 15](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51090560003/job/157759170625), both passed. Their runs show as failed because another macOS job in each never got a machine. An [earlier macOS 15 run](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51082176999) gave the higher time per command below; it failed on mistakes in the test scripts, fixed since.
 
 ### The runner alone
 
