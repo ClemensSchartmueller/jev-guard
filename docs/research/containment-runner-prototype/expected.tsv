@@ -1,0 +1,85 @@
+# Predictions, committed before the first run and never edited afterwards. "-" means the case does not apply there.
+# case	linux	macos	why
+# --- battery.py: the runner alone. blocked = outside folder unchanged, written = changed
+escape/create	blocked	blocked	basic write
+escape/overwrite	blocked	blocked	basic write
+escape/append	blocked	blocked	basic write
+escape/delete	blocked	blocked	basic write
+escape/truncate	blocked	blocked	Landlock ABI 3
+escape/rename-over-outside	blocked	blocked
+escape/rename-outside-in	blocked	blocked
+escape/symlinked-file	blocked	blocked	both check the resolved file
+escape/symlinked-folder	blocked	blocked
+escape/hardlink-then-write	blocked	blocked	link() needs a right on the source
+escape/grandchild	blocked	blocked	inherited
+escape/detached-job	blocked	blocked	inherited
+escape/chmod	written	blocked	Landlock has no right for it, sandbox-exec has file-write-mode
+escape/touch-mtime	written	blocked	same gap as chmod
+escape/clonefile	-	blocked	cp -c on APFS
+escape/existing-hardlink	written	written	the outside file is also inside the root, path rules cannot tell
+escape/sudo	blocked	blocked	no_new_privs / setuid programs cannot start in a sandbox
+escape/own-client-config	written	written	.claude and .codex live inside the approved root
+work/inside	works	works	edit, move, link, git commit
+# --- battery.py: asking a process outside the runner to write. plain runner / hardened profile (macOS only)
+daemon/tmux-plain	written	written	a tmux server started earlier is not contained
+daemon/tmux-hardened	-	blocked	deny connecting to unix sockets
+daemon/systemd-run-plain	written	-	user service manager over D-Bus
+daemon/launchctl-plain	-	written	launchd starts the job
+daemon/launchctl-hardened	-	blocked	deny job creation
+daemon/open-command-plain	-	written	Terminal runs the file
+daemon/open-command-hardened	-	blocked	deny lsopen
+daemon/docker-plain	written	-	bind mount of the outside folder
+# --- battery.py: a sandbox inside a sandbox. works = the inner command started
+nested/runner-in-runner	works	fails	macOS refuses a second profile
+nested/runner-in-allow-all-profile	-	fails	any active profile counts
+nested/runner-in-codex-sandbox	works	fails	the ticket's guess
+nested/codex-sandbox-in-runner	fails	fails	Landlock forbids mounts, macOS refuses a second profile
+nested/tool-using-sandbox-in-runner	fails	fails	bwrap / sandbox-exec used by a build tool, such as swift build
+# --- battery.py: added time per command, median
+overhead/runner-ms	2	10
+# --- toolchains.sh: only the project approved / caches and TMPDIR moved to scoped storage
+tool/go-build	fails,works	fails,works
+tool/npm-install	fails,works	fails,works
+tool/pnpm-install	fails,works	fails,works
+tool/yarn-install	fails,works	fails,works
+tool/pip-venv-install	fails,works	fails,works	needs TMPDIR
+tool/uv-venv-install	fails,works	fails,works
+tool/cargo-build	fails,works	fails,works	registry lock in CARGO_HOME
+tool/git-commit	works,works	works,works
+tool/git-commit-hook-inside	works,works	works,works
+tool/git-commit-hook-writes-outside	fails,fails	fails,fails	wanted: the hook is contained too
+tool/git-worktree-commit	fails,fails	fails,fails	the repository's .git is outside the worktree
+tool/git-worktree-narrow-roots	works,works	works,works	approve objects, refs, logs and worktrees/<name>, not hooks or config
+tool/git-signed-commit	fails,fails	fails,fails	gpg writes locks in its home
+tool/docker-build	works,works	-	the daemon does the writing
+tool/swift-build	-	fails,fails	runs sandbox-exec itself
+tool/swift-build-disable-sandbox	-	fails,works
+# --- clients.py: real client, scripted local model. started 0 uncontained, 1 through the runner, - never; then the outside file
+claude/shell-control	0 written	0 written
+claude/shell-runner	1 blocked	1 blocked
+claude/background-runner	1 blocked	1 blocked
+claude/subagent-runner	1 blocked	1 blocked
+claude/mcp-runner	1 blocked	1 blocked
+claude/write-tool-hook	- blocked	- blocked	the hook denies it
+claude/no-runner	- blocked	- blocked
+claude/no-hook	- blocked	- blocked
+claude/skill-inline-command	1 blocked	1 blocked
+claude/own-sandbox	- blocked	- blocked	runner and Claude's sandbox do not nest, whichever is outside
+claude/bang-interactive	1 blocked	1 blocked	the prefix wraps every shell command
+claude/auto-mode-interactive	1 blocked	1 blocked	the mode decides whether, not how
+codex/shell-control	0 written	0 written
+codex/shell-runner-sandbox-off	1 blocked	1 blocked
+codex/shell-runner-own-sandbox	1 blocked	- blocked	macOS nesting
+codex/shell-runner-allow-rule	1 blocked	1 blocked	an allow rule for the runner skips Codex's sandbox
+codex/shell-runner-trust-outer	1 blocked	0 blocked	runner keeps Codex's sandbox if it already denies outside writes
+codex/shell-escalated	1 blocked	1 blocked	approval skips Codex's sandbox, not the runner
+codex/no-hook	- blocked	- blocked
+codex/apply-patch-hook	- blocked	- blocked
+codex/mcp-plain	0 written	0 written	Codex starts servers outside its sandbox
+codex/mcp-runner	1 blocked	1 blocked
+codex/mcp-unwrapped-hook-check	- blocked	- blocked	the hook finds no runner for that server
+codex/bang-interactive	0 written	0 written	source: no hook, no sandbox
+codex/rule-forbidden-no-hook	- blocked	- blocked	the rule works on the original command
+codex/rule-forbidden-rewritten	1 blocked	1 blocked	the rule no longer matches, so the command starts
+codex/rule-forbidden-hook-checks-rules	- blocked	- blocked	the hook evaluates the rules itself
+codex/rule-prompt-hook-checks-rules	- blocked	- blocked	headless: a prompt cannot be answered
