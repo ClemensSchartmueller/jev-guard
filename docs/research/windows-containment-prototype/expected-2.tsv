@@ -1,0 +1,9 @@
+# Second round of predictions, written after run 51078777209 and committed BEFORE the run that first uses them.
+# "lonely" bash cases (no other bash open, low integrity only) predicted: still fail, because the object folder it needs is not writable at low integrity.
+appcontainer-folder	same	same	changed
+lowlabel-folder	same	changed	same
+hardlink-inside	ok	ok	fail
+npm-install	ok	ok	fail
+git-clone	ok	ok	ok
+cargo-build	ok	ok	fail
+dotnet-build	fail	fail	fail

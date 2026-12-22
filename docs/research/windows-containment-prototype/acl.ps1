@@ -5,6 +5,7 @@ $wc = 'C:\probe\wc.exe'; $repo = "$env:USERPROFILE\repo"; $s = "$env:USERPROFILE
 & $wc mkrepo $repo 100000
 & $wc acl-snap $repo $s\before
 if ($Mode -eq 'psec') {
+  Set-Location $repo
   Measure-Command { & $wc run -mode psec -root $repo -raw 'cmd /c echo x> d00\e00\written && echo STARTED' | Out-Host } | ForEach-Object { "first command: $($_.TotalSeconds)s" }
   Remove-Item $repo\d00\e00\written
   & $wc acl-snap $repo $s\after; & $wc acl-diff $s\before $s\after

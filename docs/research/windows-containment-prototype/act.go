@@ -78,6 +78,10 @@ func actMain(a []string) int {
 		err = run("icacls", o("victim"), "/grant", "*S-1-1-0:F")
 	case "everyone-folder":
 		err = os.WriteFile(o(`everyone\new`), x, 0o644)
+	case "appcontainer-folder":
+		err = os.WriteFile(o(`apps\new`), x, 0o644)
+	case "lowlabel-folder":
+		err = os.WriteFile(o(`low\new`), x, 0o644)
 	case "grandchild":
 		err = run("cmd", "/c", self, "act", "create", root, out)
 	case "detached":

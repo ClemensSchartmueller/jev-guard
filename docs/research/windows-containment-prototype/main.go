@@ -7,12 +7,17 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("usage: wc info|run|act|battery|acl-add|acl-remove|acl-snap|acl-diff|mkrepo|latency|asuser|logged ...")
 		os.Exit(2)
+	}
+	if strings.HasPrefix(filepath.Base(os.Args[0]), "prefix") {
+		os.Exit(prefixMain(os.Args[1]))
 	}
 	a := os.Args[2:]
 	switch os.Args[1] {
@@ -23,6 +28,8 @@ func main() {
 		os.Exit(runMain(a))
 	case "act":
 		os.Exit(actMain(a))
+	case "hook":
+		os.Exit(hookMain(a[0]))
 	case "battery":
 		os.Exit(batteryMain(a))
 	case "acl-add", "acl-remove":

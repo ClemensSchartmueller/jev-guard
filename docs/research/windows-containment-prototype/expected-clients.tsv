@@ -1,0 +1,17 @@
+# Predictions for clients.ps1, committed BEFORE its first run. written = outside file changed, blocked = started contained and stopped, dead = command never started
+# prefix = CLAUDE_CODE_SHELL_PREFIX, stock Git; prefixrc = same with Git 2.98.0-rc1; hook = PreToolUse rewrite (updatedInput)
+claude-bash-control	written
+claude-powershell-control	written
+codex-powershell-control	written
+claude-bash-prefix-lowil	dead
+claude-bash-prefixrc-lowil	blocked
+claude-bash-hook-lowil	dead
+claude-powershell-prefix-lowil	written
+claude-powershell-hook-lowil	blocked
+codex-powershell-hook-lowil	blocked
+claude-bash-prefix-psec	dead
+claude-bash-prefixrc-psec	blocked
+claude-bash-hook-psec	dead
+claude-powershell-prefix-psec	written
+claude-powershell-hook-psec	blocked
+codex-powershell-hook-psec	blocked

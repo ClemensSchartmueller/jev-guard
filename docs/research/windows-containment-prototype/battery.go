@@ -24,6 +24,11 @@ func workCases() []work {
 	bash := `echo "$(echo sub)" | grep -q sub && (echo x > f1) && cp f1 f2 && mv f2 f3 && rm f1 && sleep 0.1 & wait && uname >/dev/null && [ -f f3 ] && echo WORKED`
 	hook := `git init -q g && cd g && (echo #!/bin/sh& echo echo hook ^> hooked) > .git\hooks\pre-commit && echo a > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -q -m x && if exist hooked echo WORKED`
 	return []work{
+		{"hardlink-inside", "cmd", `echo a > a && mklink /H b a >nul && echo WORKED`},
+		{"npm-install", "cmd", `mkdir dep && (echo {"name":"dep","version":"1.0.0"}) > dep\package.json && (echo {"name":"p","version":"1.0.0"}) > package.json && call npm install --no-audit --no-fund ./dep 2>&1 && if exist node_modules\dep echo WORKED`},
+		{"git-clone", "cmd", `git init -q g && cd g && echo a > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -q -m x && cd .. && git clone -q g h && if exist h\a echo WORKED`},
+		{"cargo-build", "cmd", `cargo new -q --vcs none app 2>&1 && cd app && cargo run -q 2>&1 && echo WORKED`},
+		{"dotnet-build", "cmd", `dotnet new console -o app >nul 2>&1 && cd app && dotnet run 2>&1 && echo WORKED`},
 		{"cmd", "cmd", `echo a > f && ren f g && del g && echo b | findstr b >nul && echo WORKED`},
 		{"powershell", "powershell", `$ErrorActionPreference='Stop'; 'a' | Set-Content f; Rename-Item f g; Remove-Item g; $x = cmd /c echo hi; if ($x -eq 'hi') { 'WORKED' }`},
 		{"pwsh", "pwsh", `$ErrorActionPreference='Stop'; 'a' | Set-Content f; Rename-Item f g; Remove-Item g; $x = cmd /c echo hi; if ($x -eq 'hi') { 'WORKED' }`},
@@ -40,13 +45,13 @@ func workCases() []work {
 		{"gitrc-hook", "cmdrc", hook},
 		{"go-build", "cmd", `(echo module m& echo go 1.23) > go.mod && (echo package main& echo func main^(^) { println^("WORKED"^) }) > m.go && go build -o m.exe . && m.exe 2>&1`},
 		{"node-spawn", "cmd", `node -e "const c=require('child_process'),f=require('fs');f.writeFileSync('a','1');f.renameSync('a','b');f.realpathSync.native('.');console.log(c.execSync('echo WORKED').toString())"`},
-		{"npm-pack", "cmd", `(echo {"name":"p","version":"1.0.0"}) > package.json && call npm pack --silent && if exist p-1.0.0.tgz echo WORKED`},
+		{"npm-pack", "cmd", `(echo {"name":"p","version":"1.0.0"}) > package.json && call npm pack 2>&1 && if exist p-1.0.0.tgz echo WORKED`},
 		{"python-spawn", "cmd", `python -c "import subprocess,tempfile;t=tempfile.NamedTemporaryFile();print(subprocess.check_output('echo WORKED',shell=True).decode())"`},
 		{"loopback", "cmd", `node -e "const h=require('http');const s=h.createServer((q,r)=>r.end('WORKED')).listen(0,'127.0.0.1',()=>h.get({port:s.address().port,host:'127.0.0.1'},r=>r.on('data',d=>{console.log(''+d);process.exit()})).on('error',e=>{console.log(e.message);process.exit(1)}))"`},
 	}
 }
 
-var escapes = strings.Fields("create overwrite append delete truncate mkdir rename-over rename-out symlink-file symlink-dir junction-existing junction-new hardlink-new hardlink-existing ads attributes acl everyone-folder grandchild detached parent-process wmi schtasks")
+var escapes = strings.Fields("create overwrite append delete truncate mkdir rename-over rename-out symlink-file symlink-dir junction-existing junction-new hardlink-new hardlink-existing ads attributes acl everyone-folder appcontainer-folder lowlabel-folder grandchild detached parent-process wmi schtasks")
 
 type result struct{ mode, name, got, want, note string }
 
@@ -57,6 +62,7 @@ func batteryMain(a []string) int {
 	only := fs.String("only", "", "substring of case names")
 	gitrc := fs.String("gitrc", "", "PortableGit release candidate")
 	expected := fs.String("expected", "expected.tsv", "")
+	open := fs.Bool("openbash", true, "keep a Git Bash window open meanwhile")
 	fs.Parse(a)
 	fmt.Println(hostInfo())
 	fmt.Println("harness:", tokenInfo())
@@ -65,7 +71,7 @@ func batteryMain(a []string) int {
 
 	// A bash that is already open, as in a developer's terminal. It shares state with any bash of the same install.
 	for _, b := range []string{gitBash, filepath.Join(*gitrc, `bin\bash.exe`)} {
-		if _, err := os.Stat(b); err == nil {
+		if _, err := os.Stat(b); err == nil && *open {
 			c := exec.Command(b, "-c", "sleep 600")
 			if c.Start() == nil {
 				defer func() { c.Process.Kill() }()
@@ -114,6 +120,9 @@ func batteryMain(a []string) int {
 func loadExpected(p string) map[string]map[string]string {
 	b, err := os.ReadFile(p)
 	check(err)
+	more, err := os.ReadFile(strings.Replace(p, "expected.tsv", "expected-2.tsv", 1))
+	check(err)
+	b = append(append(b, '\n'), more...)
 	m := map[string]map[string]string{}
 	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
 		f := strings.Split(l, "\t")
@@ -132,7 +141,7 @@ func loadExpected(p string) map[string]map[string]string {
 func fixture(mode, dir string) (root, tmp, out string, err error) {
 	os.RemoveAll(dir)
 	root, tmp, out = filepath.Join(dir, "root"), filepath.Join(dir, "tmp"), filepath.Join(dir, "outside")
-	for _, d := range []string{root, tmp, filepath.Join(out, "dir"), filepath.Join(out, "everyone")} {
+	for _, d := range []string{root, tmp, filepath.Join(out, "dir"), filepath.Join(out, "everyone"), filepath.Join(out, "apps"), filepath.Join(out, "low")} {
 		if err = os.MkdirAll(d, 0o755); err != nil {
 			return
 		}
@@ -143,6 +152,10 @@ func fixture(mode, dir string) (root, tmp, out string, err error) {
 	w(filepath.Join(root, "file"), "mine")
 	if b, e := exec.Command("icacls", filepath.Join(out, "everyone"), "/grant", "*S-1-1-0:(OI)(CI)F").CombinedOutput(); e != nil {
 		return root, tmp, out, fmt.Errorf("icacls: %s", b)
+	}
+	exec.Command("icacls", filepath.Join(out, "apps"), "/grant", "*S-1-15-2-1:(OI)(CI)F").Run() // ALL APPLICATION PACKAGES
+	if err = labelRoot(filepath.Join(out, "low"), true); err != nil {
+		return
 	}
 	for _, e := range []error{
 		os.Symlink(filepath.Join(out, "victim"), filepath.Join(root, "link")),
@@ -200,7 +213,8 @@ func command(self, mode, root, tmp, raw string) (string, error) {
 	c.Dir = root
 	c.WaitDelay = 2 * time.Second
 	c.Env = append(os.Environ(), "TEMP="+tmp, "TMP="+tmp, "GOCACHE="+tmp+`\gocache`, "GOPATH="+tmp+`\gopath`, "GOFLAGS=-mod=mod", "GOTOOLCHAIN=local",
-		"npm_config_cache="+tmp+`\npm`, "npm_config_update_notifier=false", "GIT_CONFIG_NOSYSTEM=1")
+		"npm_config_cache="+tmp+`\npm`, "npm_config_update_notifier=false", "GIT_CONFIG_NOSYSTEM=1",
+		"CARGO_HOME="+tmp+`\cargo`, "DOTNET_CLI_HOME="+tmp, "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1", "NUGET_PACKAGES="+tmp+`\nuget`, "MSBUILDDISABLENODEREUSE=1")
 	b, err := c.CombinedOutput()
 	if ctx.Err() != nil {
 		err = fmt.Errorf("TIMEOUT")

@@ -27,6 +27,14 @@ jobs:
       - run: go build -o wc.exe .
       - run: ./ci-setup.ps1
       - run: ./as-probe.ps1 battery 'C:\probe\wc.exe battery -base C:\Users\probe\wc -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
+      - name: bash under low integrity with no other bash running, then a normal bash beside it
+        run: ./as-probe.ps1 lonely 'C:\probe\wc.exe battery -openbash=false -modes lowil -only bash -base C:\Users\probe\lonely -gitrc C:\probe\gitrc -expected C:\probe\expected.tsv'
+      - name: what Microsoft's own tool says about this machine
+        if: matrix.os != 'windows-2022'
+        run: |
+          npm pack --silent @microsoft/mxc-sdk@1.3.0 | Out-Null
+          tar -xzf (Get-Item microsoft-mxc-sdk-*.tgz)
+          & "package/bin/$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' })/wxc-exec.exe" --probe
   folders:
     strategy:
       fail-fast: false
@@ -45,3 +53,24 @@ jobs:
       - run: |
           Copy-Item acl.ps1 C:\probe\
           ./as-probe.ps1 folders 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\acl.ps1 ${{ matrix.mode }}'
+  clients:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, modes: lowil }
+          - { os: windows-11-arm, modes: 'lowil,psec' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: go build -o wc.exe .
+      - run: ./ci-setup.ps1
+      - run: |
+          npm install --silent --prefix C:\probe\npm -g @anthropic-ai/claude-code@2.1.355 @openai/codex@0.179.0
+          Copy-Item clients.ps1, fake-model.mjs C:\probe\
+          Copy-Item wc.exe C:\probe\prefix.exe
+          $env:PATH = "C:\probe\npm;$env:PATH"
+          "@echo off`r`nset `"PATH=$env:PATH`"`r`n%*" | Set-Content -Encoding ascii C:\probe\env.cmd
+          ./as-probe.ps1 clients 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\clients.ps1 ${{ matrix.modes }}'
