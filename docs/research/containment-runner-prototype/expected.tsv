@@ -83,3 +83,9 @@ codex/rule-forbidden-no-hook	- blocked	- blocked	the rule works on the original 
 codex/rule-forbidden-rewritten	1 blocked	1 blocked	the rule no longer matches, so the command starts
 codex/rule-forbidden-hook-checks-rules	- blocked	- blocked	the hook evaluates the rules itself
 codex/rule-prompt-hook-checks-rules	- blocked	- blocked	headless: a prompt cannot be answered
+# --- added after reading the Codex source and before the first run of clients.py
+claude/own-sandbox-control	0 blocked	0 blocked	Claude's sandbox on, no runner
+codex/code-mode-runner	1 blocked	1 blocked	allow rule in place; nested tool calls use the same hooks
+codex/code-mode-patch	- blocked	- blocked
+codex/shell-heredoc-patch	- blocked	- blocked	"apply_patch <<EOF" through the shell tool
+codex/bang-with-own-sandbox	0 written	0 written
