@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: prototype-containment
-  cancel-in-progress: true
+  cancel-in-progress: false # a waiting macOS job must not lose its place
 
 jobs:
   prototype:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-15] # macos-latest was never assigned a machine
     defaults:
       run:
         shell: bash
@@ -56,3 +56,12 @@ jobs:
       - name: Toolchains
         if: always()
         run: ./toolchains.py
+      - name: Real clients with a scripted model
+        if: always()
+        run: ./clients.py
+      - name: Approval styles
+        if: always()
+        run: |
+          ./walkthrough.py --record; r=$?
+          for f in screens/*.txt; do echo "##### $f"; cat "$f"; done
+          exit $r

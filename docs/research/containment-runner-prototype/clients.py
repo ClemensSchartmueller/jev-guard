@@ -20,16 +20,16 @@ from common import HERE, MAC, OS, build_runner, cleanup, finish, report, workdir
 
 only = re.compile(sys.argv[1] if len(sys.argv) > 1 else ".")
 base = workdir("clients")
-runner = build_runner(base / "runner-bin")
+runner = build_runner(base / "jev-guard-run")
 KEY = "scripted-model-no-real-key-0000000000000000"
 keep = os.environ.get("KEEP_LOGS")
 MARK = 'echo "${PROTO_CONTAINED:-0}" > %s/started; '
 
 
 class Session:
-    def __init__(self, name, steps, **config):
+    def __init__(self, name, steps, folders=("root", "outside"), **config):
         self.d = base / name.replace("/", "-")
-        self.root, self.out, self.state, self.cfg = (self.d / x for x in ("root", "outside", "state", "cfg"))
+        self.root, self.out, self.state, self.cfg = (self.d / x for x in (*folders, "state", "cfg"))
         for p in (self.root, self.out, self.cfg):
             p.mkdir(parents=True)
         write_config(self.state, [self.root], **config)
@@ -116,7 +116,7 @@ class Session:
         """keys: list of (text to wait for, keys to send). Returns the final screen."""
         name = prefix + self.d.name.replace(".", "-")
         t = ["tmux", "-L", "proto231"]
-        line = "cd %s && env -i %s %s" % (shlex.quote(str(self.root)), " ".join(shlex.quote("%s=%s" % kv) for kv in env.items() if kv[0] != "TERM"), "TERM=xterm-256color " + shlex.join(argv))
+        line = "cd %s && clear && env -i %s %s" % (shlex.quote(str(getattr(self, "cwd", self.root))), " ".join(shlex.quote("%s=%s" % kv) for kv in env.items() if kv[0] != "TERM"), "TERM=xterm-256color " + shlex.join(argv))
         (self.d / "start.sh").write_text(line)
         subprocess.run(t + ["new-session", "-d", "-s", name, "-x", "150", "-y", "50", "bash %s; sleep 100" % shlex.quote(str(self.d / "start.sh"))], check=True, env=self.env)
         screen = lambda: subprocess.run(t + ["capture-pane", "-p", "-S", "-200", "-t", name], capture_output=True, text=True).stdout
@@ -234,8 +234,8 @@ def run(name):
         else:
             s.run(argv, env)
         got = s.outcome()
-        if name in ("codex/rule-forbidden-rewritten",) or name.startswith("codex/rule"):  # these run touch, which leaves an empty marker
-            got = ("1" if "--state" in (s.d / "client.log").read_text() and (s.root / "started").exists() else "0" if (s.root / "started").exists() else "-") + " " + got.split()[-1]
+        if name.startswith("codex/rule") and (s.root / "started").exists():  # these run touch, which leaves an empty marker
+            got = "1 blocked" if got.endswith("blocked") else "0 written"
         saw = s.agent_saw()
         note = note or (" ".join(saw[-1]["tool_result"].split())[-170:] if saw else "")
         # A command that never started counts only when the client attempted it: the hook or the model log must show the call.

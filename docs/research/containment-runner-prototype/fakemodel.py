@@ -90,7 +90,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         result = "\n".join(flat(b.get("content")) for b in blocks if b.get("type") == "tool_result")
         notes = [b["text"] for b in blocks if b.get("type") == "text"]
         if "Bash" in tools or "Write" in tools:
-            step = next_step(result)
+            step = next_step(result + "\n".join(notes))
             log(client="claude", model=body.get("model"), tools=tools if counter < 3 else len(tools), tool_result=result, other_text=notes[-3:], step=step)
         else:  # titles, summaries, the auto mode classifier
             system = flat(body.get("system"))
@@ -123,8 +123,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     break
                 continue
             outputs.append(flat(item.get("output")))
+        users = []
+        for i in reversed(body.get("input") or []):
+            if i.get("type") in ("function_call", "custom_tool_call") or i.get("role") == "assistant":
+                break
+            if i.get("role") == "user":
+                users.append(flat(i.get("content")))
         developer = [flat(i.get("content")) for i in (body.get("input") or [])[-3:] if i.get("role") == "developer"]
-        step = next_step("\n".join(outputs))
+        if not {"exec_command", "exec", "shell_command"} & set(tools):  # the terminal client asks for a thread title
+            step = {"text": "Publish page"}
+        else:
+            step = next_step("\n".join(outputs + developer + users))
         log(client="codex", tools=body.get("tools") if counter == 1 else tools, tool_result="\n".join(outputs), other_text=developer, step=step)
         ident = "call_%06d" % counter
         if "patch" in step:

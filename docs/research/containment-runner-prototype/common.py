@@ -28,6 +28,10 @@ PREDICTED = predictions()
 
 def workdir(name):
     """A fresh folder in the home directory: not /tmp, which client sandboxes allow by default."""
+    if os.environ.get("PROTO_BASE"):  # a short, readable path for the walkthrough
+        p = pathlib.Path(os.environ["PROTO_BASE"])
+        p.mkdir()
+        return p
     return pathlib.Path(tempfile.mkdtemp(prefix=".jevproto-%s-" % name, dir=os.path.realpath(os.path.expanduser("~"))))
 
 
