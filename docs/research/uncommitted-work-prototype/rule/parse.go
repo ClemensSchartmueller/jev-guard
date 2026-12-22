@@ -177,7 +177,7 @@ func (p *parser) run(text string) {
 	p.depth++
 	defer func() { p.depth-- }()
 	var bodies []string
-	clean := shell.ReadHeredocBodies(text, func(_ string, _ bool, body string) { bodies = append(bodies, body) })
+	clean := shell.ReadHeredocBodies(text, func(body string, _ bool, _ string) { bodies = append(bodies, body) })
 	clean = tempDir.ReplaceAllString(clean, outside) // a fresh temporary path holds nobody's work
 	r := shell.NewReader()
 	for _, sub := range shell.CommandSubstitutions(clean) {

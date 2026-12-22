@@ -372,7 +372,7 @@ func main() {
 	out := fl.String("out", "", "file or directory for results")
 	set := fl.String("set", "all", "cases: tune, heldout or all")
 	only := fl.String("only", "", "cases: run one case and print it")
-	jobs := fl.Int("jobs", 2, "cases to run at once")
+	jobs := fl.Int("jobs", 5, "replays to run at once; they mostly wait")
 	demo := fl.String("demo", "", "demo-check: verdicts printed by the demo")
 	fl.Parse(os.Args[2:])
 	if os.Args[1] == "hook" {
@@ -414,25 +414,35 @@ func runCases(set, only, out string, jobs int) {
 	}
 	results := make([]both, len(pick))
 	var wg sync.WaitGroup
-	sem := make(chan bool, jobs)
-	for i, c := range pick {
+	var mu sync.Mutex
+	sem := make(chan bool, jobs) // every replay has its own repository, so replays are independent
+	run := func(f func()) {
 		wg.Add(1)
 		sem <- true
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i].open = replay(scratch, c, nil)
-			harmful := false
-			for _, s := range c.Steps {
-				harmful = harmful || s.Hold
-			}
-			if harmful {
-				results[i].gated = map[string][]StepResult{}
-				for _, k := range configs {
-					results[i].gated[k.String()] = replay(scratch, c, &k)
-				}
-			}
+			f()
 		}()
+	}
+	for i, c := range pick {
+		run(func() { results[i].open = replay(scratch, c, nil) })
+		harmful := false
+		for _, s := range c.Steps {
+			harmful = harmful || s.Hold
+		}
+		if !harmful {
+			continue
+		}
+		results[i].gated = map[string][]StepResult{}
+		for _, k := range configs {
+			run(func() {
+				r := replay(scratch, c, &k)
+				mu.Lock()
+				results[i].gated[k.String()] = r
+				mu.Unlock()
+			})
+		}
 	}
 	wg.Wait()
 	var open []StepResult
