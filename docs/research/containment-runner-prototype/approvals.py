@@ -24,10 +24,5 @@ def approve(state, folder, cwd="."):
     return ""
 
 
-if __name__ == "__main__":
-    if os.environ.get("PROTO_CONTAINED"):  # Claude Code runs this contained; the hook records the root once the developer said yes
-        print("jev-guard: requested " + sys.argv[3])
-        sys.exit(0)
-    problem = approve(sys.argv[1], sys.argv[3])
-    print("jev-guard: not approved, " + problem if problem else "jev-guard: %s is now an approved root. Run the blocked command again." % sys.argv[3])
-    sys.exit(1 if problem else 0)
+if __name__ == "__main__":  # changes nothing itself: the hook records the root after the client ran this, so after a yes
+    print("jev-guard: requested " + sys.argv[3])

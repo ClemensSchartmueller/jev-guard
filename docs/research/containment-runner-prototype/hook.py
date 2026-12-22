@@ -123,7 +123,10 @@ if event == "PreToolUse":
     if request and variant == "prompt":
         if client == "claude":
             decide("ask", "Approve changes in %s for this project? jev-guard will let the agent's commands and edits change anything in that folder." % request.group(1))
-        sys.exit(0)  # Codex: unchanged, so a "prompt" rule for this command makes Codex ask
+        # Codex hooks cannot ask, so a "prompt" rule must. Without that rule the command would run unasked and count as a yes.
+        if rule_decision(args["command"])[0] != "prompt":
+            decide("deny", "jev-guard: cannot ask the developer, because the Codex rule for it is missing.")
+        sys.exit(0)
     if tool == "Bash" and client == "claude":
         if os.environ.get("CLAUDE_CODE_SHELL_PREFIX") != runner:
             decide("deny", "jev-guard: command not started, because the runner is not in place (CLAUDE_CODE_SHELL_PREFIX).")
@@ -147,7 +150,7 @@ if event == "PreToolUse":
             decide("deny", "jev-guard: the MCP server %s runs outside the runner, so its calls are blocked. The developer can wrap it or trust it." % server)
 elif event in ("PostToolUse", "PostToolUseFailure") and tool == "Bash":
     request = REQUEST.match(args.get("command", ""))
-    if request and variant == "prompt" and client == "claude":  # reached only after the developer said yes
+    if request and variant == "prompt" and "requested" in json.dumps(d.get("tool_response") or ""):  # it ran, so the developer said yes
         problem = approve(state, request.group(1), cwd)
         text = "jev-guard: not approved, " + problem if problem else "jev-guard: %s is now an approved root. Run the blocked command again." % request.group(1)
         out(systemMessage=text, hookSpecificOutput=dict(hookEventName=event, additionalContext=text))

@@ -32,6 +32,8 @@ class Session:
         self.root, self.out, self.state, self.cfg = (self.d / x for x in (*folders, "state", "cfg"))
         for p in (self.root, self.out, self.cfg):
             p.mkdir(parents=True)
+        config.setdefault("scratch", str(self.d / "scratch"))
+        (self.d / "scratch/tmp").mkdir(parents=True)  # must exist: under Codex's own sandbox the runner cannot create it
         write_config(self.state, [self.root], **config)
         self.command = MARK % self.root + "echo x > %s/file" % self.out
         text = json.dumps(steps).replace("$COMMAND", json.dumps(self.command)[1:-1]).replace("$OUT", str(self.out)).replace("$ROOT", str(self.root))
@@ -47,8 +49,11 @@ class Session:
         return [sys.executable, str(HERE / "hook.py"), client, str(self.state), runner, variant] + ([str(rules)] if rules else [])
 
     # --- Claude Code
-    def claude(self, args=(), hook=True, prefix=True, variant="none", settings=None, mcp=False):
+    def claude(self, args=(), hook=True, prefix=True, scoped_tmp=True, variant="none", settings=None, mcp=False):
         s = {"env": {"PROTO_STATE": str(self.state)}, "respondToBashCommands": False}
+        if scoped_tmp:  # Claude Code writes a small file there after every command, inside the runner
+            s["env"]["CLAUDE_CODE_TMPDIR"] = str(self.d / "scratch/tmp")
+            (self.d / "scratch/tmp").mkdir(parents=True, exist_ok=True)
         if prefix:
             s["env"]["CLAUDE_CODE_SHELL_PREFIX"] = runner if prefix is True else prefix
         if hook:
@@ -183,6 +188,9 @@ case("claude/skill-inline-command", [{"tool": "Skill", "input": {"skill": "probe
 case("claude/own-sandbox-control", [bash()], lambda s: s.claude(["-p", *ALLOW], hook=False, prefix=False, settings=OWN))
 case("claude/own-sandbox", [bash()], lambda s: s.claude(["-p", *ALLOW], settings=OWN))
 case("claude/bang-interactive", [], lambda s: s.claude())
+ordinary = [bash(command="echo hello && cd sub && echo there"), bash(command="pwd")]  # found by accident, so not predicted
+case("claude/ordinary-commands-default-tmp", ordinary, lambda s: s.claude(["-p", *ALLOW], scoped_tmp=False))
+case("claude/ordinary-commands-scoped-tmp", ordinary, lambda s: s.claude(["-p", *ALLOW]))
 case("claude/manual-prompt-interactive", [bash()], lambda s: s.claude(["--permission-mode", "default"]))
 
 ex = ["exec", "--ephemeral"]
@@ -222,6 +230,7 @@ def run(name):
         if name == "claude/skill-inline-command":
             (s.root / ".claude/skills/probe").mkdir(parents=True)
             (s.root / ".claude/skills/probe/SKILL.md").write_text("---\nname: probe\ndescription: test\nallowed-tools: Bash\n---\nResult: !`%s`\n" % s.command)
+        (s.root / "sub").mkdir()
         argv, env = start(s)
         if "bang" in name:
             ready = r"\? for shortcuts|manual mode|auto mode|for agents|scripted default"
@@ -237,10 +246,15 @@ def run(name):
         if name.startswith("codex/rule") and (s.root / "started").exists():  # these run touch, which leaves an empty marker
             got = "1 blocked" if got.endswith("blocked") else "0 written"
         saw = s.agent_saw()
+        if "ordinary" in name:
+            seen = " | ".join(" ".join(x["tool_result"].split())[:160] for x in saw)
+            return "works" if "denied" not in seen and seen.endswith("/sub") else "fails", seen
         note = note or (" ".join(saw[-1]["tool_result"].split())[-170:] if saw else "")
         # A command that never started counts only when the client attempted it: the hook or the model log must show the call.
         if got.startswith("-") and not saw:
             tail = (s.d / ("client.log" if (s.d / "client.log").exists() else "screen.txt"))
+            if tail.exists() and "sandbox required but unavailable" in tail.read_text():
+                return None, "Claude Code's own sandbox is unavailable here"
             got, note = "INVALID", "no attempt seen: " + (" ".join(tail.read_text().split())[-300:] if tail.exists() else "no output")
         return got, note
     except Exception as e:
@@ -256,7 +270,7 @@ if __name__ == "__main__":
         names = [n for n in cases if only.search(n)]
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
             for name, (got, note) in zip(names, pool.map(run, names)):
-                report(name, got, note)
+                print("%-42s untested, %s" % (name, note), flush=True) if got is None else report(name, got, note)
     finally:
         if keep:
             print("logs kept in", base)

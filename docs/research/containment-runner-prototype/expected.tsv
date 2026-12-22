@@ -92,3 +92,9 @@ codex/bang-with-own-sandbox	0 written	0 written
 # --- added before their first run. claude/auto-mode-interactive needs a signed-in session: the check runs on the server
 claude/manual-prompt-interactive	1 blocked	1 blocked	the developer answers yes
 codex/rule-prompt-interactive	1 blocked	1 blocked	a "prompt" rule, kept by the hook, and the developer answers yes
+# --- added after the first macOS run, before their own first run
+codex/rule-prompt-trust-outer-interactive	1 blocked	outer blocked	fallback for prompted commands: keep Codex's sandbox if it is strict enough
+codex/rule-prompt-escalated-interactive	1 blocked	1 blocked	the agent asks to leave Codex's sandbox, the developer says yes
+codex/trust-outer-default-tmp	1 blocked	- blocked	Codex allows /tmp by default, so the check refuses it
+tool/docker-build-moved-config	fails,works	-	buildx keeps state in ~/.docker
+tool/swift-build-user-temp	-	fails,works	tools that ignore TMPDIR use the per-user temp folder

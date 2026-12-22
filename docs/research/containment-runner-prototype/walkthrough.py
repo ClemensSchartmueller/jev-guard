@@ -71,7 +71,7 @@ def make(client, style, name):
                              # asks its own question about the outside folder, and a yes there does not approve the root.
                              settings={"permissions": {"additionalDirectories": [str(s.out)]}})
     else:
-        argv, env = s.codex(variant=style, allow_runner=True, interactive=True, extra=["shell_environment_policy.set={PATH=%s}" % json.dumps(s.env["PATH"])],
+        argv, env = s.codex(hook="rules", variant=style, allow_runner=True, interactive=True, extra=["shell_environment_policy.set={PATH=%s}" % json.dumps(s.env["PATH"])],
                             rules='prefix_rule(pattern=["jev-guard", "request-root"], decision="prompt", justification="Lets the agent change everything in this folder.")\n')
     return s, argv + (["--"] if client == "claude" else []) + ["Publish index.html to the website folder"], env
 

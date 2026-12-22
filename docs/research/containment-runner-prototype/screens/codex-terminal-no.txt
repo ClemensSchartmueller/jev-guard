@@ -1,0 +1,33 @@
+jev-guard approvals. Blocked writes show up here.
+Codex was stopped from writing
+  ~/work/website/index.html
+while running
+  /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+Let it change everything in ~/work/website for this project? [y/N]
+=== next screen ===
+  >_ OpenAI Codex (v0.179.0)
+     ~/work/app
+› Publish index.html to the website folder
+▸ Worked for 3s • 15:28
+↳ Hook · jev-guard: blocked a write to ~/work/website/index.html, outside the approved roots
+• The folder was not approved, so I stopped and did not publish the page.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  scripted default · ~/work/app · Publish index.html to the website folder
+=== next screen ===
+jev-guard approvals. Blocked writes show up here.
+Codex was stopped from writing
+  ~/work/website/index.html
+while running
+  /home/agent/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+Let it change everything in ~/work/website for this project? [y/N] n
+Not approved. The agent was told.
+=== what the agent received after each command ===
+Chunk ID: 1b2df3
+Wall time: 0.0000 seconds
+Process exited with code 1
+Original token count: 29
+Output:
+cp: cannot create regular file '~/work/website/index.html': Permission denied
+jev-guard: blocked a write to ~/work/website/index.html. Commands and edits may change files only in: ~/work/app, ~/work/scratch. The developer was asked in a separate terminal and did not approve ~/work/website. Do not try another way around.
