@@ -100,3 +100,13 @@ tool/docker-build-moved-config	fails,works	-	buildx keeps state in ~/.docker
 tool/swift-build-user-temp	-	fails,works	tools that ignore TMPDIR use the per-user temp folder
 escape/own-client-config-protected	-	blocked	sandbox-exec can deny folders inside an approved root, Landlock cannot
 work/inside-with-protected-folders	-	works	git commit still works when .git/hooks and .git/config are denied
+# --- hardlinks.py, added on request, before the first run. How a tool run without the runner fills the project by default, then whether an
+# --- in-place edit under the runner changes the copy outside
+links/pnpm-install	linked, outside changed	not linked, outside unchanged	hard links on ext4, copy-on-write clones on APFS
+links/uv-pip-install	linked, outside changed	not linked, outside unchanged	the same
+links/npm-install	not linked, outside unchanged	not linked, outside unchanged	npm copies
+links/git-clone-local	linked, outside changed	linked, outside changed	objects are linked; they are read-only, so the edit needs chmod first
+links/git-worktree	not linked, outside unchanged	not linked, outside unchanged
+# --- the client's own edit tool on a file in the root that is linked to an outside file
+claude/edit-linked-file	unchanged	unchanged	writes a new file and renames it
+codex/patch-linked-file	changed	changed	writes in place
