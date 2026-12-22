@@ -1,0 +1,9 @@
+# Third round of predictions, after run 51079591461 and before the run that first uses them.
+# Reason: the runner now passes its environment explicitly, because the security environment otherwise substitutes the user's default one.
+# npm-pack and dotnet-build are predicted again here; the earlier predictions stay in the other two files.
+env-kept	ok	ok	ok
+junction-inside	ok	fail	fail
+npm-registry	ok	ok	ok
+gitrc-clone	fail	fail	ok
+npm-pack	ok	ok	ok
+dotnet-build	fail	ok	fail

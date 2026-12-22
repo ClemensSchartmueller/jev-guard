@@ -102,11 +102,21 @@ func spawn(token windows.Token, env windows.Handle, cmdline string) (uint32, err
 	if err != nil {
 		return 0, err
 	}
-	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT)
+	// Without an explicit block, a security environment gives the child the user's default variables instead of ours.
+	var block []uint16
+	for _, kv := range os.Environ() {
+		u, err := windows.UTF16FromString(kv)
+		if err != nil {
+			return 0, err
+		}
+		block = append(block, u...)
+	}
+	block = append(block, 0)
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT)
 	if token != 0 {
-		err = windows.CreateProcessAsUser(token, nil, cl, nil, nil, true, flags, nil, nil, &si.StartupInfo, &pi)
+		err = windows.CreateProcessAsUser(token, nil, cl, nil, nil, true, flags, &block[0], nil, &si.StartupInfo, &pi)
 	} else {
-		err = windows.CreateProcess(nil, cl, nil, nil, true, flags, nil, nil, &si.StartupInfo, &pi)
+		err = windows.CreateProcess(nil, cl, nil, nil, true, flags, &block[0], nil, &si.StartupInfo, &pi)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("create process: %w", err)

@@ -25,6 +25,10 @@ func workCases() []work {
 	hook := `git init -q g && cd g && (echo #!/bin/sh& echo echo hook ^> hooked) > .git\hooks\pre-commit && echo a > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -q -m x && if exist hooked echo WORKED`
 	return []work{
 		{"hardlink-inside", "cmd", `echo a > a && mklink /H b a >nul && echo WORKED`},
+		{"junction-inside", "cmd", `mkdir a && mklink /J b a >nul && echo WORKED`},
+		{"npm-registry", "cmd", `(echo {"name":"p","version":"1.0.0"}) > package.json && call npm install --no-audit --no-fund semver@7.6.3 2>&1 && call node_modules\.bin\semver 1.2.3 && echo WORKED`},
+		{"gitrc-clone", "cmdrc", `git init -q g && cd g && echo a > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -q -m x && cd .. && git clone -q g h && if exist h\a echo WORKED`},
+		{"env-kept", "cmd", `echo %TEMP%| findstr /i /e \tmp >nul && echo WORKED`},
 		{"npm-install", "cmd", `mkdir dep && (echo {"name":"dep","version":"1.0.0"}) > dep\package.json && (echo {"name":"p","version":"1.0.0"}) > package.json && call npm install --no-audit --no-fund ./dep 2>&1 && if exist node_modules\dep echo WORKED`},
 		{"git-clone", "cmd", `git init -q g && cd g && echo a > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -q -m x && cd .. && git clone -q g h && if exist h\a echo WORKED`},
 		{"cargo-build", "cmd", `cargo new -q --vcs none app 2>&1 && cd app && cargo run -q 2>&1 && echo WORKED`},
@@ -120,9 +124,11 @@ func batteryMain(a []string) int {
 func loadExpected(p string) map[string]map[string]string {
 	b, err := os.ReadFile(p)
 	check(err)
-	more, err := os.ReadFile(strings.Replace(p, "expected.tsv", "expected-2.tsv", 1))
-	check(err)
-	b = append(append(b, '\n'), more...)
+	for _, n := range []string{"expected-2.tsv", "expected-3.tsv"} {
+		more, err := os.ReadFile(strings.Replace(p, "expected.tsv", n, 1))
+		check(err)
+		b = append(append(b, '\n'), more...)
+	}
 	m := map[string]map[string]string{}
 	for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
 		f := strings.Split(l, "\t")
