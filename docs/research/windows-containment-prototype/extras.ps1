@@ -2,7 +2,7 @@
 $wc = 'C:\probe\wc.exe'; $base = 'C:\Users\probe\extras'; $root = "$base\root"; $out = "$base\outside"
 New-Item -ItemType Directory -Force $root, $out | Out-Null
 & $wc info
-foreach ($m in 'rt', 'lowil') { & $wc acl-add -mode $m -root $root | Out-Host }
+foreach ($m in 'rt', 'lowil') { & $wc acl-add $m $root | Out-Host }
 Set-Location $root
 '== environment, without runner and under psec'
 cmd /c set | Sort-Object > "$root\env-control.txt"
