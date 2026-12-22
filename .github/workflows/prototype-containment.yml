@@ -1,0 +1,58 @@
+# Throwaway prototype for issue 231. Lives only on the branch prototype/containment-runner and is never merged.
+name: Prototype containment runner
+
+on:
+  push:
+    branches: [prototype/containment-runner]
+    paths:
+      - .github/workflows/prototype-containment.yml
+      - docs/research/containment-runner-prototype/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prototype-containment
+  cancel-in-progress: true
+
+jobs:
+  prototype:
+    name: Prototype (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: docs/research/containment-runner-prototype
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install clients and tools
+        run: |
+          npm install -g --no-fund --no-audit @openai/codex@0.179.0 @anthropic-ai/claude-code@2.1.355 pnpm@11 yarn@1 &
+          if [ "$RUNNER_OS" = macOS ]; then brew install -q tmux uv; else pipx install uv; sudo apt-get install -yq bubblewrap socat tmux >/dev/null; fi
+          wait
+          uname -a; sw_vers 2>/dev/null || true
+          for t in codex claude go node npm pnpm yarn uv python3 cargo git docker tmux bwrap swift gpg; do printf '%-8s %s\n' $t "$(command -v $t >/dev/null && ($t --version 2>&1 || $t version || $t -V) 2>/dev/null | head -1 || echo -)"; done
+      # Ubuntu 24.04 blocks the user namespaces that Codex's and Claude Code's own sandboxes need. This is Codex's documented fix.
+      - name: Allow bubblewrap
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Runner alone
+        if: always()
+        run: ./battery.py
+      - name: Toolchains
+        if: always()
+        run: ./toolchains.py
