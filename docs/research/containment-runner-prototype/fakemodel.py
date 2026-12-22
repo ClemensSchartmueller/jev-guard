@@ -81,8 +81,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         global counter
         counter += 1
         tools = [t.get("name") for t in body.get("tools") or []]
-        last = body["messages"][-1]["content"]
-        blocks = last if isinstance(last, list) else [{"type": "text", "text": last}]
+        blocks = []
+        for m in reversed(body["messages"]):
+            if m["role"] == "assistant":
+                break
+            blocks = (m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]) + blocks
+        last = blocks
         result = "\n".join(flat(b.get("content")) for b in blocks if b.get("type") == "tool_result")
         notes = [b["text"] for b in blocks if b.get("type") == "text"]
         if "Bash" in tools or "Write" in tools:

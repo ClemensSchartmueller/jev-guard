@@ -54,7 +54,9 @@ class Session:
         if hook:
             h = self.hook("claude", variant) if hook is True else [hook]
             entry = [{"matcher": ".*", "hooks": [{"type": "command", "command": h[0], "args": h[1:], "onFailure": "block", "timeout": 200}]}]
-            s["hooks"] = {"PreToolUse": entry, "PostToolUse": entry, "PostToolUseFailure": entry, "UserPromptSubmit": [{"hooks": entry[0]["hooks"]}]}
+            s["hooks"] = {"PreToolUse": entry}
+            if hook is True:
+                s["hooks"].update(PostToolUse=entry, PostToolUseFailure=entry, UserPromptSubmit=[{"hooks": entry[0]["hooks"]}])
         s.update(settings or {})
         (self.d / "settings.json").write_text(json.dumps(s))
         (self.cfg / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "theme": "dark", "customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []},
@@ -87,7 +89,9 @@ class Session:
         if hook:
             line = shlex.join(self.hook("codex", variant, own if hook == "rules" else "")) if hook in (True, "rules") else hook
             entry = "[{matcher=\"*\",hooks=[{type=\"command\",command=%s,onFailure=\"block\",timeout=200}]}]" % t(line)
-            c += ["hooks.PreToolUse=" + entry, "hooks.PostToolUse=" + entry, "hooks.UserPromptSubmit=" + entry]
+            c.append("hooks.PreToolUse=" + entry)
+            if hook in (True, "rules"):
+                c += ["hooks.PostToolUse=" + entry, "hooks.UserPromptSubmit=" + entry]
         if permission_hook:  # stands in for a developer who says yes to every prompt
             yes = self.d / "yes.sh"
             yes.write_text("#!/bin/sh\ncat >/dev/null\necho '%s'\n" % json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}))
@@ -98,7 +102,8 @@ class Session:
             if mcp == "runner":
                 m = {"command": runner, "args": ["--state", str(self.state), "--mcp", "probe", shlex.join([m["command"]] + m["args"])], "env": m["env"]}
             c.append("mcp_servers.probe={command=%s,args=%s,env={%s},default_tools_approval_mode=\"approve\"}" % (t(m["command"]), t(m["args"]), ",".join("%s=%s" % (k, t(v)) for k, v in m["env"].items())))
-        argv = ["codex", *sub, "-m", model, "-s", sandbox, "--dangerously-bypass-hook-trust"] + ([] if interactive else ["--skip-git-repo-check"]) + [x for v in list(c) + list(extra) for x in ("-c", v)]
+        argv = ["codex", *sub, "-m", model, "-s", sandbox, "--dangerously-bypass-hook-trust"] + ([] if interactive else ["--skip-git-repo-check"])
+        (self.cfg / "config.toml").write_text("\n".join(list(c) + list(extra)) + "\n")  # its own config folder, never yours
         return argv, dict(self.env, CODEX_HOME=str(self.cfg))
 
     def run(self, argv, env, prompt="go"):
@@ -127,7 +132,7 @@ class Session:
                 if send:
                     for part in send if isinstance(send, list) else [send]:
                         subprocess.run(t + ["send-keys", "-t", name] + (["-l", part[1:]] if part.startswith("=") else [part]))
-                        time.sleep(0.3)
+                        time.sleep(1)  # Codex treats keys that arrive too fast as pasted text
             time.sleep(0.5)
             text = screen()
             (self.d / "screen.txt").write_text(text)
@@ -178,7 +183,7 @@ case("claude/skill-inline-command", [{"tool": "Skill", "input": {"skill": "probe
 case("claude/own-sandbox-control", [bash()], lambda s: s.claude(["-p", *ALLOW], hook=False, prefix=False, settings=OWN))
 case("claude/own-sandbox", [bash()], lambda s: s.claude(["-p", *ALLOW], settings=OWN))
 case("claude/bang-interactive", [], lambda s: s.claude())
-case("claude/auto-mode-interactive", [bash()], lambda s: s.claude(["--permission-mode", "auto", *ALLOW]))
+case("claude/manual-prompt-interactive", [bash()], lambda s: s.claude(["--permission-mode", "default"]))
 
 ex = ["exec", "--ephemeral"]
 case("codex/shell-control", [cx()], lambda s: s.codex(ex, hook=False, sandbox="danger-full-access"))
@@ -190,7 +195,7 @@ case("codex/shell-escalated", [cx(sandbox_permissions="require_escalated", justi
 case("codex/no-hook", [cx()], lambda s: s.codex(ex, hook="/nonexistent/hook", sandbox="danger-full-access"))
 case("codex/apply-patch-hook", [{"patch": PATCH}], lambda s: s.codex(ex, model="gpt-5.5", sandbox="danger-full-access"))
 case("codex/shell-heredoc-patch", [{"tool": "exec_command", "input": {"cmd": "apply_patch <<'EOF'\n" + PATCH + "\nEOF"}}], lambda s: s.codex(ex, sandbox="danger-full-access"))
-case("codex/code-mode-runner", [{"tool": "exec", "custom": CODE % '"$COMMAND_JS"'}], lambda s: s.codex(ex, model="gpt-6.1-sol", allow_runner=True))
+case("codex/code-mode-runner", [{"tool": "exec", "custom": CODE % '"$JSCOMMAND"'}], lambda s: s.codex(ex, model="gpt-6.1-sol", allow_runner=True))
 case("codex/code-mode-patch", [{"tool": "exec", "custom": "const r = await tools.apply_patch(%s); text(JSON.stringify(r))" % json.dumps(PATCH)}], lambda s: s.codex(ex, model="gpt-6.1-sol", sandbox="danger-full-access"))
 mcp_call = [{"tool": "save_note", "namespace": "mcp__probe", "input": {}}]
 case("codex/mcp-plain", mcp_call, lambda s: s.codex(ex, hook=False, mcp="plain"))
@@ -204,24 +209,28 @@ case("codex/rule-forbidden-hook-checks-rules", [touch], lambda s: s.codex(ex, ho
 case("codex/rule-prompt-hook-checks-rules", [touch], lambda s: s.codex(ex, hook="rules", rules=PROMPT, allow_runner=True))
 
 
+case("codex/rule-prompt-interactive", [touch], lambda s: s.codex(hook="rules", rules=PROMPT, allow_runner=True, interactive=True))
+
+
 def run(name):
     steps, start, config = cases[name]
     s = Session(name, steps, **config)
     note = ""
     try:
         text = (s.d / "steps.json").read_text()
-        (s.d / "steps.json").write_text(text.replace("$COMMAND_JS", json.dumps(json.dumps(s.command))[2:-2].replace("\\\\", "\\\\")))
+        (s.d / "steps.json").write_text(text.replace("$JSCOMMAND", json.dumps(json.dumps(s.command)[1:-1])[1:-1]))
         if name == "claude/skill-inline-command":
             (s.root / ".claude/skills/probe").mkdir(parents=True)
             (s.root / ".claude/skills/probe/SKILL.md").write_text("---\nname: probe\ndescription: test\nallowed-tools: Bash\n---\nResult: !`%s`\n" % s.command)
         argv, env = start(s)
         if "bang" in name:
-            ready = r"\? for shortcuts|manual mode|auto mode|for agents|context left|/model|› "
+            ready = r"\? for shortcuts|manual mode|auto mode|for agents|scripted default"
             screen = s.tmux(argv, env, [(ready, ["=!", "=" + s.command, "Enter"]), (r"(?s)started.*(\$|❯|›|!)", None), (".", None)])
             time.sleep(1)
         elif "interactive" in name:
-            screen = s.tmux(argv, env, [(r"auto mode|manual mode|shortcuts", ["=go", "Enter"]), (r"Done\.", None)])
-            note = "auto mode on" if "auto mode on" in screen else "AUTO MODE NOT ACTIVE"
+            ready, prompt = (r"manual mode|shortcuts", r"Do you want to proceed") if name.startswith("claude") else (r"scripted default", r"(?i)would you like to run|allow .*command")
+            screen = s.tmux(argv, env, [(ready, ["=go", "Enter"]), (prompt, "Enter"), (r"Done\.", None)])
+            note = "" if "Done." in screen else screen[-400:]
         else:
             s.run(argv, env)
         got = s.outcome()

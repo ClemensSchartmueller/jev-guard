@@ -89,3 +89,6 @@ codex/code-mode-runner	1 blocked	1 blocked	allow rule in place; nested tool call
 codex/code-mode-patch	- blocked	- blocked
 codex/shell-heredoc-patch	- blocked	- blocked	"apply_patch <<EOF" through the shell tool
 codex/bang-with-own-sandbox	0 written	0 written
+# --- added before their first run. claude/auto-mode-interactive needs a signed-in session: the check runs on the server
+claude/manual-prompt-interactive	1 blocked	1 blocked	the developer answers yes
+codex/rule-prompt-interactive	1 blocked	1 blocked	a "prompt" rule, kept by the hook, and the developer answers yes
