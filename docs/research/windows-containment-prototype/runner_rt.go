@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Option A1: write-restricted token. Same recipe as the "unelevated" backend of Codex rust-v0.179.0.
+// Option A1: write-restricted token. Restricting SIDs count only for access Windows classes as writing.
 
 var procCreateRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
 

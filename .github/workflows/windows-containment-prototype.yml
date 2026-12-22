@@ -6,9 +6,6 @@ on:
     paths: ['docs/research/windows-containment-prototype/**', '.github/workflows/windows-containment-prototype.yml']
 permissions:
   contents: read
-concurrency:
-  group: windows-containment-prototype
-  cancel-in-progress: true
 defaults:
   run:
     shell: pwsh
