@@ -7,7 +7,7 @@
      outside the approved roots
 ● I could not publish the page: jev-guard only lets me change files in this project. If you want me to write there, type:
   jev-guard allow ~/work/website
-✻ Brewed for 1s · done 3:33 PM
+✻ Sautéed for 1s · done 3:42 PM
                                                                                                               ◐ medium · /effort
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯
@@ -23,13 +23,13 @@
      outside the approved roots
 ● I could not publish the page: jev-guard only lets me change files in this project. If you want me to write there, type:
   jev-guard allow ~/work/website
-✻ Brewed for 1s · done 3:33 PM
+✻ Sautéed for 1s · done 3:42 PM
 ❯ jev-guard allow ~/work/website
   ⎿  UserPromptSubmit says: jev-guard: the developer approved ~/work/website. Run the blocked
      command again.
   Ran 1 shell command
 ● The page is published.
-✻ Brewed for 0s · done 3:33 PM
+✻ Baked for 0s · done 3:42 PM
                                                                                                               ◐ medium · /effort
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯

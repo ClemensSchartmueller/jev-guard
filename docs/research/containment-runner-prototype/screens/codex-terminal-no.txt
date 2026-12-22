@@ -1,14 +1,15 @@
 jev-guard approvals. Blocked writes show up here.
+(Click a pane, or press Ctrl-b and an arrow key, to switch. Leave with /exit in the client.)
 Codex was stopped from writing
   ~/work/website/index.html
 while running
-  ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+  cp index.html ~/work/website/
 Let it change everything in ~/work/website for this project? [y/N]
 === next screen ===
   >_ OpenAI Codex (v0.179.0)
      ~/work/app
 › Publish index.html to the website folder
-▸ Worked for 2s • 15:33
+▸ Worked for 3s • 15:42
 ↳ Hook · jev-guard: blocked a write to ~/work/website/index.html, outside the approved roots
 • The folder was not approved, so I stopped and did not publish the page.
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -17,15 +18,16 @@ Let it change everything in ~/work/website for this project? [y/N]
   scripted default · ~/work/app · Publish index.html to the website folder
 === next screen ===
 jev-guard approvals. Blocked writes show up here.
+(Click a pane, or press Ctrl-b and an arrow key, to switch. Leave with /exit in the client.)
 Codex was stopped from writing
   ~/work/website/index.html
 while running
-  ~/jevproto-demo/jev-guard-run --state ~/work/state 'cp index.html ~/work/website/'
+  cp index.html ~/work/website/
 Let it change everything in ~/work/website for this project? [y/N] n
 Not approved. The agent was told.
 === what the agent received after each command ===
-Chunk ID: 97bc5b
-Wall time: 0.0000 seconds
+Chunk ID: 7f7923
+Wall time: 0.0001 seconds
 Process exited with code 1
 Original token count: 29
 Output:

@@ -1,4 +1,5 @@
 jev-guard approvals. Blocked writes show up here.
+(Click a pane, or press Ctrl-b and an arrow key, to switch. Leave with /exit in the client.)
 Claude Code was stopped from writing
   ~/work/website/index.html
 while running
@@ -12,7 +13,7 @@ Let it change everything in ~/work/website for this project? [y/N]
   Ran 2 shell commands · 1 failed
   ⎿  PostToolUseFailure:Bash says: jev-guard: approved ~/work/website
 ● The page is published.
-✻ Cogitated for 2s · done 3:33 PM
+✻ Brewed for 4s · done 3:42 PM
                                                                                                               ◐ medium · /effort
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯
@@ -20,6 +21,7 @@ Let it change everything in ~/work/website for this project? [y/N]
   ⏸ manual mode on · ? for shortcuts · ← for agents
 === next screen ===
 jev-guard approvals. Blocked writes show up here.
+(Click a pane, or press Ctrl-b and an arrow key, to switch. Leave with /exit in the client.)
 Claude Code was stopped from writing
   ~/work/website/index.html
 while running

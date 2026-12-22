@@ -31,7 +31,7 @@ STYLES = {"a": "prompt", "b": "chat", "c": "terminal"}
 def approver(state):
     """The second terminal of style C."""
     from approvals import approve
-    print("jev-guard approvals. Blocked writes show up here.\n", flush=True)
+    print("jev-guard approvals. Blocked writes show up here.\n(Click a pane, or press Ctrl-b and an arrow key, to switch. Leave with /exit in the client.)\n", flush=True)
     seen = set()
     while True:
         for f in sorted((pathlib.Path(state) / "requests").glob("*.json")) if (pathlib.Path(state) / "requests").exists() else []:
@@ -39,6 +39,8 @@ def approver(state):
                 continue
             seen.add(f)
             r = json.loads(f.read_text())
+            if r["client"] == "codex":
+                r["command"] = shlex.split(r["command"])[-1]  # without the runner in front
             print("%s was stopped from writing\n  %s\nwhile running\n  %s\n" % ("Claude Code" if r["client"] == "claude" else "Codex", r["path"], r["command"]))
             yes = input("Let it change everything in %s for this project? [y/N] " % r["folder"]).strip().lower() == "y"
             problem = approve(state, r["folder"]) if yes else ""
@@ -93,6 +95,8 @@ def launch(client, style, name, tmux):
     below = shlex.join([sys.executable, str(HERE / "walkthrough.py"), "--approver", str(s.state)]) if style == "terminal" else \
         "clear; echo %s; echo; echo %s; exec sleep 100000" % (shlex.quote(GUIDE[style].format(client="Claude Code" if client == "claude" else "Codex", out=s.out)), shlex.quote("Leave with: /exit in the client. Try yes, then run this again and try no."))
     subprocess.run(t + ["split-window", "-d", "-v", "-l", "11", "-t", name, below], check=True)
+    if style == "terminal":
+        subprocess.run(t + ["select-pane", "-t", name + ".1"])
     subprocess.run(t + ["set-option", "-g", "mouse", "on"], stderr=subprocess.DEVNULL)
     subprocess.run(t + ["set-hook", "-t", name, "pane-exited", "kill-session -t " + name], stderr=subprocess.DEVNULL)
     return s, t

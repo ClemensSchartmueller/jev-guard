@@ -2,7 +2,7 @@
 
 [Prototype the containment runner on Linux and macOS](https://github.com/ClemensSchartmueller/jev-guard/issues/231) · 2026-12-22 · Throwaway prototype. No client or OS is certified.
 
-**The runner itself works on both systems. The setup around it needs five changes before Contained can be claimed.** One small unprivileged program blocked every tested way for a shell command to write outside the approved roots on Linux (Landlock) and macOS (`sandbox-exec`), apart from the gaps listed below. The real Claude Code and Codex clients start their commands through it on both.
+**The runner itself works on both systems. The setup around it needs five changes, and the promise needs an exception for hard links, before Contained can be claimed.** One small unprivileged program blocked every tested way for a shell command to write outside the approved roots on Linux (Landlock) and macOS (`sandbox-exec`), apart from the gaps listed below. The real Claude Code and Codex clients start their commands through it on both.
 
 | | Linux | macOS |
 | --- | --- | --- |
@@ -26,11 +26,12 @@ cd docs/research/containment-runner-prototype
 ./walkthrough.py     # try the three approval styles in the real clients, no sign-in or plan needed
 ./battery.py         # the runner alone, about 5 seconds
 ./toolchains.py      # package managers, Git, Docker, about 30 seconds
+./hardlinks.py       # hard links left by pnpm, uv and Git, about 20 seconds
 ./clients.py         # real clients with a scripted local model, about 30 seconds
 ./signed-in.py       # real sessions with your own sign-in, about 1 minute, uses a little of each plan
 ```
 
-Each needs Go and Python 3; the last three also need tmux, `claude` and `codex`. Predictions are in [`expected.tsv`](containment-runner-prototype/expected.tsv), committed before each case first ran. The scripts mark every difference.
+Each needs Go and Python 3; the first and the last two also need tmux, `claude` and `codex`. Predictions are in [`expected.tsv`](containment-runner-prototype/expected.tsv), committed before each case first ran. The scripts mark every difference.
 
 ## Results
 
@@ -49,7 +50,28 @@ Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 o
 | The same through `launchctl submit` or `open` | Does not apply | Blocked |
 | Added time per command (median of 100) | 1.4 to 2 ms | about 18 ms |
 
-Existing hard links are not exotic: pnpm and uv can link project files to a shared store. Newer kernels can close the socket route on Linux ([Landlock ABI 9](https://docs.kernel.org/userspace-api/landlock.html) restricts connecting to local sockets), but that also cuts off Docker.
+Newer kernels can close the socket route on Linux ([Landlock ABI 9](https://docs.kernel.org/userspace-api/landlock.html) restricts connecting to local sockets), but that also cuts off Docker.
+
+### Hard links that already exist
+
+A hard link is a second name for the same file. If a file in the project has another name outside, changing it in place changes both, and a rule based on folders cannot tell. Everyday tools create such links by default, tested with the tool run before the agent starts:
+
+| | Linux (ext4) | macOS (APFS) | In-place edit under the runner |
+| --- | --- | --- | --- |
+| pnpm install | 8 of 11 files linked to the shared store | LINK_PNPM | Changed the store, which other projects use |
+| uv pip install | 5 of 8 files linked to the cache | LINK_UV | Changed the cache |
+| `git clone` of a local folder | Git's object files linked | LINK_GIT | Changed the source repository, but only after `chmod`: Git makes these files read-only |
+| npm install, `git worktree` | Not linked | LINK_NPM | Outside unchanged |
+
+`>`, `>>` and Codex's patch tool edit in place. Claude Code's edit tool writes a new file, so the outside copy stayed as it was. Installing under the runner avoids the problem, because the store is then in scoped storage.
+
+| What jev-guard could do | Cost |
+| --- | --- |
+| Look for such files when a session starts and tell the developer | 0.35 s for 100,000 files with a warm disk cache. Too slow for every command, and misses links made later |
+| Give those files their own copy before the agent starts | Disk space, 66 MB in a small pnpm project of 4,900 files, and it changes files the developer owns |
+| Say it in the promise | Honest, but the shared store stays exposed |
+
+Suggested wording: *Contained stops commands from changing files outside the approved roots, except files that also have a name inside one (hard links).*
 
 ### Codex's own sandbox on macOS
 
