@@ -98,3 +98,5 @@ codex/rule-prompt-escalated-interactive	1 blocked	1 blocked	the agent asks to le
 codex/trust-outer-default-tmp	1 blocked	- blocked	Codex allows /tmp by default, so the check refuses it
 tool/docker-build-moved-config	fails,works	-	buildx keeps state in ~/.docker
 tool/swift-build-user-temp	-	fails,works	tools that ignore TMPDIR use the per-user temp folder
+escape/own-client-config-protected	-	blocked	sandbox-exec can deny folders inside an approved root, Landlock cannot
+work/inside-with-protected-folders	-	works	git commit still works when .git/hooks and .git/config are denied
