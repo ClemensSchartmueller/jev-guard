@@ -150,7 +150,7 @@ func tokenInfo() string {
 	var sess, elev, app, n uint32
 	windows.GetTokenInformation(t, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sess)), 4, &n)
 	windows.GetTokenInformation(t, windows.TokenElevation, (*byte)(unsafe.Pointer(&elev)), 4, &n)
-	windows.GetTokenInformation(t, windows.TokenIsAppContainer, (*byte)(unsafe.Pointer(&app)), 4, &n)
+	windows.GetTokenInformation(t, 29 /* TokenIsAppContainer */, (*byte)(unsafe.Pointer(&app)), 4, &n)
 	restr, _ := t.IsRestricted()
 	admin, _ := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
 	isAdmin, _ := windows.Token(0).IsMember(admin)

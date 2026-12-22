@@ -1,0 +1,20 @@
+# Elevated part: a standard (non-administrator) user, the tools, and nothing else.
+param([string]$RcArch, [string]$RcSha)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force C:\probe\logs | Out-Null
+Copy-Item wc.exe, expected.tsv C:\probe\
+$pw = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 20)
+New-LocalUser -Name probe -Password (ConvertTo-SecureString $pw -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+Add-LocalGroupMember -SID S-1-5-32-545 -Member probe -ErrorAction SilentlyContinue
+Set-Content C:\probe-pw.txt $pw
+icacls C:\probe /grant 'probe:(OI)(CI)M' | Out-Null
+# Lets a standard user create symbolic links, which several cases need.
+reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1 | Out-Null
+$url = "https://github.com/git-for-windows/git/releases/download/v2.98.0-rc1.windows.1/PortableGit-2.98.0-rc1-$RcArch.7z.exe"
+curl.exe -sSfL -o C:\gitrc.exe $url
+if ((Get-FileHash C:\gitrc.exe).Hash -ne $RcSha) { throw 'checksum mismatch' }
+7z x -y -oC:\probe\gitrc C:\gitrc.exe | Out-Null
+"@echo off`r`nset `"PATH=$env:PATH`"`r`n%*" | Set-Content -Encoding ascii C:\probe\env.cmd
+git --version; C:\probe\gitrc\cmd\git.exe --version; go version; node --version; python --version
+whoami /groups | findstr /i "S-1-16"
+.\wc.exe info
