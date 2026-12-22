@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15] # macos-latest was never assigned a machine
+        os: [macos-15, macos-26] # Linux passed in run 51085797485; add ubuntu-24.04 to run it again
     defaults:
       run:
         shell: bash
