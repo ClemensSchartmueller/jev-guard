@@ -42,6 +42,8 @@ func main() {
 		os.Exit(mkrepoMain(a))
 	case "latency":
 		os.Exit(latencyMain(a))
+	case "leak":
+		os.Exit(leakMain(a))
 	case "asuser":
 		os.Exit(asUserMain(a))
 	case "logged": // logged <file> <cmd...>

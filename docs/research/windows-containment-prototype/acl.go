@@ -173,3 +173,42 @@ func asUserMain(a []string) int {
 	windows.GetExitCodeProcess(pi.Process, &c)
 	return int(c)
 }
+
+// leak <base> <count>: kernel paged pool before and after many contained commands (microsoft/mxc issues 1487 and 1912)
+func leakMain(a []string) int {
+	proc := windows.NewLazySystemDLL("psapi.dll").NewProc("GetPerformanceInfo")
+	pool := func() float64 {
+		var p struct {
+			cb                                                                                                                       uint32
+			commitTotal, commitLimit, commitPeak, physTotal, physAvail, sysCache, kernelTotal, kernelPaged, kernelNonpaged, pageSize uintptr
+			handles, processes, threads                                                                                              uint32
+		}
+		p.cb = uint32(unsafe.Sizeof(p))
+		proc.Call(uintptr(unsafe.Pointer(&p)), uintptr(p.cb))
+		return float64(p.kernelPaged*p.pageSize) / 1024
+	}
+	self, _ := os.Executable()
+	var n int
+	fmt.Sscan(a[1], &n)
+	for _, m := range []string{"control", "psec", "control", "psec"} {
+		root, tmp, _, err := fixture(m, filepath.Join(a[0], "leak-"+m))
+		check(err)
+		raw := `"` + os.Getenv("SystemRoot") + `\System32\cmd.exe" /d /c echo x> f& type f & del f`
+		before := pool()
+		var wg sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := w; i < n; i += 4 {
+					command(self, m, root, tmp, raw)
+				}
+			}()
+		}
+		wg.Wait()
+		time.Sleep(3 * time.Second)
+		after := pool()
+		fmt.Printf("paged pool %-8s %d commands: %.0f KB -> %.0f KB, %.1f KB per command\n", m, n, before, after, (after-before)/float64(n))
+	}
+	return 0
+}

@@ -10,6 +10,7 @@ if ($Mode -eq 'psec') {
   Remove-Item $repo\d00\e00\written
   & $wc acl-snap $repo $s\after; & $wc acl-diff $s\before $s\after
   & $wc latency "$env:USERPROFILE\lat"
+  & $wc leak "$env:USERPROFILE\leak" 400
   exit
 }
 # The entry's own SID is random-looking but fixed per root; find it as whatever the root gained.

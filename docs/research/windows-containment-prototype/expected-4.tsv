@@ -1,0 +1,1 @@
+# Fourth prediction, before the first "leak" run: kernel paged pool grows by 10 to 100 KB per command under psec (three grants) and by about nothing in the control.
