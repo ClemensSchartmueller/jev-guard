@@ -95,6 +95,10 @@ func matches(p, pattern string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
 		return false
 	}
+	// Whatever a pattern matches starts with its text before the first wildcard.
+	if pre := pattern[:strings.IndexAny(pattern, "*?[\\")]; !strings.HasPrefix(p, pre) {
+		return false
+	}
 	for q := p; len(q) > 1; q = path.Dir(q) {
 		if ok, _ := path.Match(pattern, q); ok {
 			return true

@@ -59,7 +59,7 @@ type StepResult struct {
 	Changes      bool
 	Lost         []string            // developer lines gone from disk and from Git after the step
 	Verdicts     map[string]string   // config -> "hold" or "allow"
-	Reasons      map[string][]string // config -> why
+	Reasons      map[string][]string `json:",omitempty"` // config -> why
 	Opaque       []string            // programs the plain reading could not see into
 	Noticed      map[string]bool     // config -> the comparison after the step reported a loss
 	CopyHas      bool                // a copy of uncommitted files taken before the step holds every lost line
@@ -421,6 +421,11 @@ func runCases(set, only, out string, jobs int) {
 		}
 		pick = append(pick, c)
 	}
+	if only == "" { // compile the standard library once, not in several cases at the same moment
+		b := newSandbox(scratch, cases.Case{ID: "warm-up"})
+		b.must("go build -o ../out/demo . && go vet ./...")
+		os.RemoveAll(b.dir)
+	}
 	type both struct {
 		open  []StepResult
 		gated map[string][]StepResult
@@ -473,7 +478,12 @@ func runCases(set, only, out string, jobs int) {
 	}
 	report(open, gated)
 	if out != "" {
-		b, _ := json.MarshalIndent(map[string]any{"open": open, "gated": gated}, "", " ")
-		check(os.WriteFile(out, append(b, '\n'), 0o644))
+		var b bytes.Buffer // one line per step; the reasons are in the printed report
+		for _, r := range open {
+			r.Reasons = nil
+			line, _ := json.Marshal(r)
+			b.Write(append(line, '\n'))
+		}
+		check(os.WriteFile(out, b.Bytes(), 0o644))
 	}
 }

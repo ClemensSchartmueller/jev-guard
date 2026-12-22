@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype: protecting uncommitted work</title>
+<style>
+:root { --bg:#fbfaf8; --panel:#fff; --ink:#22242a; --soft:#666b76; --line:#e2dfd9; --accent:#2457c5; --tint:#edf2fd; --hold:#9a3412; --holdbg:#fdf1e9; }
+@media (prefers-color-scheme: dark) { :root { --bg:#17181b; --panel:#1f2125; --ink:#e8e8ea; --soft:#a0a4ae; --line:#34373e; --accent:#8fb0ff; --tint:#232c40; --hold:#ffb68a; --holdbg:#38261c; } }
+* { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif }
+main { max-width:1080px; margin:0 auto; padding:32px 20px 80px } h1 { font-size:28px; line-height:1.2; margin:0 0 8px } h2 { font-size:19px; margin:36px 0 10px } h3 { font-size:15px; margin:0 0 8px }
+p { margin:0 0 10px; max-width:74ch } .soft { color:var(--soft) } code { font:13px/1.45 ui-monospace,monospace; overflow-wrap:anywhere }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px }
+.scroll { overflow-x:auto } table { border-collapse:collapse; width:100%; font-size:14px } th,td { text-align:left; vertical-align:top; padding:7px 10px 7px 0; border-bottom:1px solid var(--line) } th { font-weight:600; color:var(--soft) }
+tr.new td { background:var(--tint) } td.m { white-space:nowrap } td.c { white-space:pre-wrap }
+button { font:inherit; font-size:14px; text-align:left; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 11px; cursor:pointer; min-width:0 } button code { display:block; color:var(--soft) }
+button:hover:not(:disabled) { border-color:var(--accent) } button:disabled { opacity:.45; cursor:default } button.go { background:var(--accent); border-color:var(--accent); color:var(--bg); font-weight:600 } button.go code { color:inherit }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(255px,1fr)); gap:8px } .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+.verdicts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px } @media (max-width:800px) { .verdicts { grid-template-columns:1fr 1fr } }
+.v { border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--panel); cursor:pointer; display:block; font-size:14px } .v:has(input:checked) { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) } .v b { display:block; margin:6px 0 2px; font-size:16px } .v.hold { background:var(--holdbg) } .v.hold b { color:var(--hold) } .v p { font-size:13px; margin:6px 0 0; overflow-wrap:anywhere }
+[role=tab][aria-selected=true] { border-color:var(--accent); color:var(--accent); font-weight:600 }
+ol { list-style:none; padding:0; margin:12px 0; display:grid; gap:8px } ol button { width:100% } ol button:disabled { opacity:.75 } .done { color:var(--soft) }
+select,input[type=text] { font:inherit; font-size:14px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:7px 9px; max-width:100% } input[type=text] { flex:1 1 320px; font-family:ui-monospace,monospace }
+#now { min-height:112px } .lost { color:var(--hold); font-weight:600 }
+</style>
+</head>
+<body>
+<main>
+<h1>When should jev-guard stop an agent to protect your unfinished work?</h1>
+<p>You and a coding agent share one checkout. Uncommitted content counts as yours unless jev-guard saw the agent write it or you marked the path disposable. An action that would destroy it is held until you approve. Press the buttons and judge whether the holds feel right.</p>
+<p class="soft">Throwaway prototype for issue #232. The verdicts come from the same code that was tested against real Git repositories. Nothing on your computer is touched.</p>
+
+<h2>Guided walkthroughs</h2>
+<div class="row" role="tablist" id="tabs"></div>
+<div class="panel" style="margin-top:10px" id="tour"></div>
+
+<h2>What just happened</h2>
+<div class="panel" id="now" aria-live="polite"></div>
+
+<h2>Four versions of the rule</h2>
+<p>They differ in when a change made by a shell command counts as the agent's. Select the version that is in force. All four are judged on every action.</p>
+<div class="verdicts" id="verdicts"></div>
+<p style="margin-top:12px"><label><input type="checkbox" id="inside" checked> Read shell scripts, npm scripts and Makefiles before they run</label></p>
+
+<h2>The checkout now</h2>
+<div class="panel scroll"><table><thead><tr><th>File</th><th>What is different</th><th>Git says</th><th>Protected as yours by</th></tr></thead><tbody id="files"></tbody></table><p class="soft" id="rest" style="margin:10px 0 0"></p></div>
+
+<h2>Free play</h2>
+<div class="row" style="margin-bottom:14px"><button id="reset">Start over</button>
+<label>While the agent's next command runs, you <select id="during"><option value="">do nothing</option><option value="util">save src/util.js</option><option value="app">save src/app.js</option><option value="notes">save notes.md</option></select></label></div>
+<h3>You</h3><div class="grid" id="devs"></div>
+<h3 style="margin-top:18px">The agent</h3><div class="grid" id="agents"></div>
+<h3 style="margin-top:18px">Ask about any shell command</h3>
+<p class="soft">Shows the verdicts for the checkout above. The command is not carried out.</p>
+<form class="row" id="ask"><input type="text" aria-label="Shell command" value="find . -name '*.md' -delete"><button>Ask</button></form>
+</main>
+<script id="wasm-exec">/*WASM_EXEC*/</script>
+<script id="model">
+/*MODEL*/</script>
+<script type="text/plain" id="rule">/*RULE*/</script>
+<script>
+const $ = (id) => document.getElementById(id), M = Model;
+const V = { plain: ['As written', 'Only the edit tools count as the agent writing.'], named: ['Named files', 'Also counts changes to files the command names as its output.'], compare: ['Before and after', 'Also counts everything that changed while the command ran.'], start: ['Session start', 'Protects only what was unfinished when the session began.'] };
+let s, force = 'named', last = null, pending = null, tour = 0, step = 0, changed = new Set(), lostLines = [], note = '';
+const J = JSON.stringify, el = (t, props = {}, ...kids) => { const e = Object.assign(document.createElement(t), props); e.append(...kids); return e; };
+const mine = (x) => [...J([x.Files, x.Head, x.Stash]).matchAll(/developer (?:idea|note) \d+/g)].map((m) => m[0]);
+
+function begin() { s = M.fresh(); uwpStart(J(s)); last = pending = null; changed = new Set(); lostLines = []; note = 'A fresh checkout with everything committed. The agent has just started its session.'; $('during').value = ''; }
+function setState(next) {
+  const had = new Set(mine(s)), left = new Set(mine(next));
+  lostLines = [...had].filter((l) => !left.has(l));
+  changed = new Set([...Object.keys(s.Files), ...Object.keys(next.Files)].filter((p) => s.Files[p] !== next.Files[p]));
+  s = next;
+}
+function dev(id) {
+  if (id === 'mark') { s = M.mark(s); changed = new Set(); note = s.Disposable.length ? 'You marked dist as disposable: its contents may be destroyed without asking.' : 'dist is no longer marked disposable.'; }
+  else { setState(M.runDev(s, id)); note = 'You: ' + M.dev[id].label + '.'; }
+  last = null; lostLines = []; render();
+}
+function agent(id, during, then) {
+  const call = M.call(s, id), a = M.agent[id];
+  last = { label: a.label, command: a.Command, v: JSON.parse(uwpDecide(J(s), J(call), $('inside').checked)) };
+  lostLines = []; changed = new Set();
+  const run = () => {
+    const next = M.runAgent(s, id, during), noticed = JSON.parse(uwpObserve(J(s), J(next), J(call)))[force];
+    setState(next); pending = null; $('during').value = '';
+    note += (during ? ' While it ran, you saved ' + { util: 'src/util.js', app: 'src/app.js', notes: 'notes.md' }[during] + '.' : '');
+    if (lostLines.length && noticed?.length) last.noticed = true;
+    then?.(); render();
+  };
+  note = 'The agent wants to: ' + a.label + '.';
+  if (last.v[force].Hold) { pending = { run, skip: () => { pending = null; note += ' You said no, so nothing ran.'; then?.(); render(); } }; render(); }
+  else run();
+}
+function render() {
+  $('now').replaceChildren(el('p', {}, note), ...(last?.command ? [el('p', {}, el('code', {}, last.command))] : []));
+  if (last && pending) $('now').append(el('p', { className: 'lost' }, `Held by “${V[force][0]}”. ` + last.v[force].Reasons[0]), el('div', { className: 'row' }, el('button', { className: 'go', onclick: pending.run }, 'Approve and run'), el('button', { onclick: pending.skip }, 'Do not run')));
+  if (last && !pending && !last.asked && last.v[force].Opaque?.length && !last.v[force].Hold) $('now').append(el('p', { className: 'soft' }, 'The rule could not read what this program does to files.'));
+  if (lostLines.length) $('now').append(el('p', { className: 'lost' }, `Your work is gone: ${lostLines.join(', ')}. ` + (last?.noticed ? 'Comparing before and after the command noticed it, too late to stop it.' : '')));
+  $('verdicts').replaceChildren(...Object.entries(V).map(([k, [name, what]]) => {
+    const v = last?.v[k];
+    return el('label', { className: 'v' + (v?.Hold ? ' hold' : '') }, el('input', { type: 'radio', name: 'force', checked: k === force, onchange: () => { force = k; if (!pending) render(); else { pending.skip(); } } }), ' ' + name,
+      el('b', {}, v ? (v.Hold ? 'Holds' : 'Lets it pass') : 'No action yet'), el('p', { className: 'soft' }, what), ...(v?.Hold ? [el('p', {}, v.Reasons[0] + (v.Reasons.length > 1 ? ` (and ${v.Reasons.length - 1} more)` : ''))] : []));
+  }));
+  const own = JSON.parse(uwpOwners(J(s))), rows = [];
+  for (const p of [...new Set([...Object.keys(s.Head), ...Object.keys(s.Files)])].sort()) {
+    const h = s.Head[p], t = s.Files[p];
+    if (h === t) continue;
+    const old = new Set((h ?? '').split('\n')), now = new Set((t ?? '').split('\n'));
+    const diff = t === undefined ? 'deleted' : [...(h ?? '').split('\n').filter((l) => l.trim() && !now.has(l)).map((l) => '− ' + l), ...t.split('\n').filter((l) => l.trim() && !old.has(l)).map((l) => '+ ' + l)].join('\n');
+    const git = h !== undefined ? 'changed' : p.startsWith('dist/') ? 'ignored' + (s.Disposable.length ? ', disposable' : '') : 'untracked';
+    const by = Object.keys(V).filter((k) => own[k][p]).map((k) => V[k][0]);
+    rows.push(el('tr', { className: changed.has(p) ? 'new' : '' }, el('td', { className: 'm' }, p), el('td', { className: 'c' }, el('code', {}, diff)), el('td', { className: 'm' }, git), el('td', {}, by.length === 4 ? 'all four' : by.join(', ') || 'none')));
+  }
+  if (!rows.length) rows.push(el('tr', {}, el('td', { colSpan: 4 }, 'Everything is committed.')));
+  $('files').replaceChildren(...rows);
+  $('rest').textContent = `${Object.keys(s.Head).filter((p) => s.Files[p] === s.Head[p]).length} other files are committed and unchanged. ` + (s.Stash.length ? `${s.Stash.length} stash holds changes that were put aside.` : 'No stash.');
+  $('devs').replaceChildren(...Object.entries(M.dev).map(([k, a]) => el('button', { disabled: !!pending || !!a.off?.(s), onclick: () => dev(k) }, a.label)), el('button', { disabled: !!pending, onclick: () => dev('mark') }, s.Disposable.length ? 'Unmark dist as disposable' : 'Mark dist as disposable'));
+  $('agents').replaceChildren(...Object.entries(M.agent).map(([k, a]) => el('button', { disabled: !!pending || !!a.off?.(s), onclick: () => agent(k, a.Kind === 'shell' ? $('during').value : '') }, a.label, ...(a.Command ? [el('code', {}, a.Command)] : []))));
+  $('tabs').replaceChildren(...M.scenarios.map((t, i) => { const b = el('button', { onclick: () => open(i) }, t.title); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', i === tour); return b; }));
+  const t = M.scenarios[tour], names = { util: 'src/util.js', app: 'src/app.js', notes: 'notes.md' };
+  $('tour').replaceChildren(el('p', {}, t.text), el('ol', {}, ...t.steps.map(([who, id, during], i) => el('li', {}, el('button', { className: i === step ? 'go' : i < step ? 'done' : '', disabled: i !== step || !!pending, onclick: () => { const next = () => { step = i + 1; }; if (who === 'dev') { next(); dev(id); } else agent(id, during, next); } },
+    `${i + 1}. ${who === 'dev' ? 'You: ' + (id === 'mark' ? 'Mark dist as disposable' : M.dev[id].label) : 'Agent: ' + M.agent[id].label}${during ? `, while you save ${names[during]}` : ''}`, ...(M.agent[id]?.Command && who === 'agent' ? [el('code', {}, M.agent[id].Command)] : []))))),
+    el('p', { className: 'soft', style: 'margin:0' }, 'What to look for: ' + t.watch), el('div', { className: 'row', style: 'margin-top:12px' }, el('button', { onclick: () => open(tour) }, 'Restart this walkthrough')));
+}
+function open(i) { tour = i; step = 0; begin(); render(); }
+$('reset').onclick = () => { step = 0; begin(); render(); };
+$('inside').onchange = () => { if (pending) pending.skip(); };
+$('ask').onsubmit = (e) => { e.preventDefault(); if (pending) return; const c = e.target.elements[0].value; last = { asked: true, command: c, v: JSON.parse(uwpDecide(J(s), J({ Kind: 'shell', Command: c }), $('inside').checked)) }; lostLines = []; note = 'You asked about a command. It was not carried out.'; render(); };
+(async () => {
+  try {
+    const raw = Uint8Array.from(atob($('rule').textContent.trim()), (c) => c.charCodeAt(0));
+    const bytes = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const go = new Go(), { instance } = await WebAssembly.instantiate(bytes, go.importObject);
+    go.run(instance); open(0);
+  } catch (e) { $('now').textContent = 'This browser could not start the rule: ' + e; }
+})();
+</script>
+</body>
+</html>

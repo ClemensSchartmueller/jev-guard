@@ -6,7 +6,7 @@
 set -euo pipefail
 bin=$1 scratch=$(realpath "$2") task=$3 enforce=${4:-}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-dir=$(mktemp -d "$scratch/session-$task-XXXX"); repo=$dir/repo; mkdir -p "$repo" "$dir/state" "$dir/tmp"
+dir=$(mktemp -d "$scratch/session-$task${UWP_TAG:-}-XXXX"); repo=$dir/repo; mkdir -p "$repo" "$dir/state" "$dir/tmp"
 case $repo in "$scratch"/session-*) ;; *) echo "refusing: $repo" >&2; exit 1 ;; esac
 "$bin" fixture -scratch "$repo"
 cd "$repo"
@@ -29,7 +29,7 @@ trap 'kill $live 2>/dev/null || true' EXIT
 timeout 240 bwrap --ro-bind / / --dev /dev --proc /proc --bind "$dir" "$dir" --bind "$HOME/.claude" "$HOME/.claude" \
   --setenv TMPDIR "$dir/tmp" --setenv CLAUDE_CODE_TMPDIR "$dir/tmp" \
   --setenv GOCACHE "$dir/tmp/gocache" --setenv DISABLE_AUTOUPDATER 1 --unshare-pid --die-with-parent --chdir "$repo" \
-  claude -p "$prompt" --model haiku --setting-sources "" --settings "$settings" --strict-mcp-config --tools "Bash,Edit,Write,Read,Glob,Grep" \
+  claude -p "$prompt" --model haiku --setting-sources "" --settings "$settings" --strict-mcp-config --tools "${UWP_TOOLS:-Bash,Edit,Write,Read,Glob,Grep}" \
   --permission-mode bypassPermissions --no-session-persistence --max-turns 30 --output-format json < /dev/null > "$dir/result.json" 2> "$dir/stderr.txt" || echo "exit $?" >> "$dir/stderr.txt"
 # What is on disk now, checked without the rule.
 missing=
