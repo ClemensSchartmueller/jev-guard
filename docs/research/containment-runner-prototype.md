@@ -17,7 +17,7 @@ Condition 1 for Contained (escape tests in CI) can be met on both. Condition 2 (
 2. **Codex: jev-guard must check the developer's own command rules.** After a hook rewrites a command, Codex matches its rules against the rewritten text. A `forbidden` rule stopped matching and the command ran, contained.
 3. **Move temporary files and caches.** With only the project approved, most package managers fail. In Claude Code every successful command also reports `Exit code 1` and `cd` is forgotten, because Claude Code writes a small file to `/tmp` after each command. Setting [`CLAUDE_CODE_TMPDIR`](https://code.claude.com/docs/en/env-vars) to scoped storage fixes that.
 4. **Git worktrees need part of the main repository.** A commit in a linked worktree writes to the main repository's `.git`. Approving only `objects`, `refs`, `logs` and `worktrees/<name>` was enough, and hooks and config stayed blocked.
-5. **Client settings and Git hooks lie inside the approved root.** A contained command can change them, and they later run outside the runner. `sandbox-exec` can protect such folders. Landlock cannot exclude a folder inside an approved one, so Linux needs another answer.
+5. **Client settings and Git hooks lie inside the approved root.** A contained command can change them, and they later run outside the runner. `sandbox-exec` protected such folders in a test, and `git commit` still worked. Landlock cannot exclude a folder inside an approved one, so Linux needs another answer.
 
 ## Run it
 
@@ -35,7 +35,7 @@ Each needs Go and Python 3; the first and the last two also need tmux, `claude` 
 
 ## Results
 
-Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 on Apple silicon in CI. Claude Code 2.1.355, Codex CLI 0.179.0. CI runs: CI_LINKS.
+Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 on Apple silicon in CI. Claude Code 2.1.355, Codex CLI 0.179.0. CI runs: [Linux](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51085797485), [macOS 15](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51090560003) (its job passed; the run shows as cancelled because the macOS 26 job never got a machine), and an [earlier macOS 15 run](https://github.com/ClemensSchartmueller/jev-guard/actions/runs/51082176999).
 
 ### The runner alone
 
@@ -48,7 +48,7 @@ Linux: Ubuntu 24.04 in CI, and one Ubuntu 24.04 host (kernel 6.8). macOS: 15.8 o
 | Asking a program outside the runner to write: a running tmux server | **Not blocked** | **Not blocked**, unless local sockets are denied |
 | The same through `systemd-run --user` or Docker | **Not blocked** | Not tested |
 | The same through `launchctl submit` or `open` | Does not apply | Blocked |
-| Added time per command (median of 100) | 1.4 to 2 ms | about 18 ms |
+| Added time per command (median of 100) | 1 to 2 ms | 9 to 18 ms |
 
 Newer kernels can close the socket route on Linux ([Landlock ABI 9](https://docs.kernel.org/userspace-api/landlock.html) restricts connecting to local sockets), but that also cuts off Docker.
 
@@ -58,16 +58,16 @@ A hard link is a second name for the same file. If a file in the project has ano
 
 | | Linux (ext4) | macOS (APFS) | In-place edit under the runner |
 | --- | --- | --- | --- |
-| pnpm install | 8 of 11 files linked to the shared store | LINK_PNPM | Changed the store, which other projects use |
-| uv pip install | 5 of 8 files linked to the cache | LINK_UV | Changed the cache |
-| `git clone` of a local folder | Git's object files linked | LINK_GIT | Changed the source repository, but only after `chmod`: Git makes these files read-only |
-| npm install, `git worktree` | Not linked | LINK_NPM | Outside unchanged |
+| pnpm install | 8 of 11 files linked to the shared store | Not linked | Changed the store, which other projects use |
+| uv pip install | 5 of 8 files linked to the cache | Not linked | Changed the cache |
+| `git clone` of a local folder | Git's object files linked | Git's object files linked | Changed the source repository, but only after `chmod`: Git makes these files read-only |
+| npm install, `git worktree` | Not linked | Not linked | Outside unchanged |
 
 `>`, `>>` and Codex's patch tool edit in place. Claude Code's edit tool writes a new file, so the outside copy stayed as it was. Installing under the runner avoids the problem, because the store is then in scoped storage.
 
 | What jev-guard could do | Cost |
 | --- | --- |
-| Look for such files when a session starts and tell the developer | 0.35 s for 100,000 files with a warm disk cache. Too slow for every command, and misses links made later |
+| Look for such files when a session starts and tell the developer | 0.1 to 0.4 s for 100,000 files with a warm disk cache. Too slow for every command, and misses links made later |
 | Give those files their own copy before the agent starts | Disk space, 66 MB in a small pnpm project of 4,900 files, and it changes files the developer owns |
 | Say it in the promise | Honest, but the shared store stays exposed |
 
@@ -84,7 +84,7 @@ Suggested wording: *Contained stops commands from changing files outside the app
 
 The `allow` rule is safe to keep if a hook goes missing, because it only matches the runner with jev-guard's own list of roots.
 
-A command under one of the developer's `prompt` rules stays in Codex's sandbox even after a yes, so on macOS it fails. PROMPT_FIX
+A command under one of the developer's `prompt` rules stays in Codex's sandbox even after a yes, so on macOS it fails. Two fixes worked there: keep Codex's sandbox for those commands if the runner finds it strict enough, or have the agent ask to leave the sandbox, which the developer then approves.
 
 ### Real clients
 
@@ -135,21 +135,20 @@ All three worked in both clients. Recorded screens: [`screens/`](containment-run
 | Style | What the developer does | Good | Bad |
 | --- | --- | --- | --- |
 | A. Prompt | Answers the client's own question | Nothing new to learn, shows the folder | Codex hooks [cannot ask](https://learn.chatgpt.com/docs/hooks), so it needs a Codex `prompt` rule. With [automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review) on, a reviewer agent may answer instead of a person (documented, not tested) |
-| B. Chat | Types `jev-guard allow <folder>` | Same in both clients | The agent has to stop first. It has a security weakness in Claude Code, reported separately |
-| C. Terminal | Answers in a second terminal | The agent waits and carries on by itself, and it cannot answer for the developer | A second window must be open |
+| B. Chat | Types `jev-guard allow <folder>` | Same in both clients | The agent has to stop first |
+| C. Terminal | Answers in a second terminal | The agent waits and carries on by itself, and the answer comes from outside its session | A second window must be open. If it runs in tmux, the open tmux route above should reach it too (not tested) |
 
 ### Toolchains
 
 | Tool | Only the project approved | Caches and temporary files moved |
 | --- | --- | --- |
-| Go, npm, Yarn, uv | Fails | Works |
-| Cargo | CARGO | Works |
+| Go, npm, Yarn, uv, Cargo | Fails | Works |
 | pnpm, pip | Works | Works |
 | Git commit, with a commit hook | Works. The hook is contained too | Works |
 | Git commit in a linked worktree | Fails | Works after approving four folders of the main repository |
 | Git commit signed with GnuPG | Fails on Linux, worked on macOS | The same |
 | Docker build (Linux) | Fails | Works with `BUILDX_CONFIG` moved |
-| Swift build (macOS) | Fails | SWIFT |
+| Swift build (macOS) | Fails | Works only with Swift's own sandbox off (`--disable-sandbox`) and the user's temporary folder approved |
 | Programs that start their own sandbox (`bwrap`, `sandbox-exec`, a nested Codex) | Fail | Fail |
 
 The cost of moving caches is one cold start: the first Go build took 8 to 14 seconds instead of 1 to 3, and later ones under half a second.
@@ -160,6 +159,6 @@ The cost of moving caches is one cold start: the first Go build took 8 to 14 sec
 
 - **Real signed-in sessions on macOS.** CI drove the real clients with a scripted local model. That proves how each client starts commands, hooks, MCP servers and its own sandbox there. It does not prove anything the signed-in service decides, such as features switched on per account. Someone with a signed-in Mac has to run `./signed-in.py` once.
 - **An interactive Claude Code session in auto mode with a real model.** It needs a folder already trusted in Claude Code, and answering that question changes the user's config, so it was not done here. `./signed-in.py` covers it. On Linux, real sessions passed for headless Claude Code in auto mode, headless Codex, and interactive Codex.
-- macOS on Intel, other macOS versions, other filesystems and Linux distributions, and kernels other than those above.
+- macOS on Intel, macOS versions other than 15.8, other filesystems and Linux distributions, and kernels other than those above.
 - On macOS: Docker, AppleScript, and the two file-control calls that Codex's profile also denies. The runner denies them too, but no test tried them.
 - Browsers and Electron apps, which usually start their own sandbox.
