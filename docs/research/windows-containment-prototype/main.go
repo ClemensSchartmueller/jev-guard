@@ -44,6 +44,8 @@ func main() {
 		os.Exit(latencyMain(a))
 	case "leak":
 		os.Exit(leakMain(a))
+	case "starts":
+		os.Exit(startsMain(a))
 	case "asuser":
 		os.Exit(asUserMain(a))
 	case "logged": // logged <file> <cmd...>

@@ -212,3 +212,40 @@ func leakMain(a []string) int {
 	}
 	return 0
 }
+
+// starts <base> <count> <parallel>: how often a contained command fails to start, and whether trying again at once helps
+func startsMain(a []string) int {
+	var n, par int
+	fmt.Sscan(a[1], &n)
+	fmt.Sscan(a[2], &par)
+	root := filepath.Join(a[0], "root")
+	check(os.MkdirAll(root, 0o755))
+	self, _ := os.Executable()
+	var mu sync.Mutex
+	failed, kinds := make([]int, 4), map[string]int{} // failed[k]: commands that failed k+1 times in a row
+	var wg sync.WaitGroup
+	begin := time.Now()
+	for w := 0; w < par; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < n; i += par {
+				for try := 0; try < 4; try++ {
+					c := exec.Command(self, "run", "-mode", "psec", "-root", root, "-raw", "cmd /d /c echo STARTED")
+					c.Dir = root
+					b, err := c.CombinedOutput()
+					if err == nil && strings.Contains(string(b), "STARTED") {
+						break
+					}
+					mu.Lock()
+					failed[try]++
+					kinds[strings.TrimSpace(string(b))]++
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	fmt.Printf("starts: user=%s count=%d at-once=%d failed-first=%d failed-twice=%d failed-3=%d failed-4=%d in %.1fs %v\n", os.Getenv("USERNAME"), n, par, failed[0], failed[1], failed[2], failed[3], time.Since(begin).Seconds(), kinds)
+	return 0
+}

@@ -12,7 +12,7 @@ defaults:
     working-directory: docs/research/windows-containment-prototype
 jobs:
   battery:
-    if: "!contains(github.event.head_commit.message, '[extras only]')"
+    if: "!contains(github.event.head_commit.message, ' only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +37,7 @@ jobs:
           tar -xzf (Get-Item microsoft-mxc-sdk-*.tgz)
           & "package/bin/$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' })/wxc-exec.exe" --probe
   folders:
-    if: "!contains(github.event.head_commit.message, '[extras only]')"
+    if: "!contains(github.event.head_commit.message, ' only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +56,7 @@ jobs:
           Copy-Item acl.ps1 C:\probe\
           ./as-probe.ps1 folders 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\acl.ps1 ${{ matrix.mode }}'
   clients:
-    if: "!contains(github.event.head_commit.message, '[extras only]')"
+    if: "!contains(github.event.head_commit.message, ' only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +78,7 @@ jobs:
           "@echo off`r`nset `"PATH=$env:PATH`"`r`n%*" | Set-Content -Encoding ascii C:\probe\env.cmd
           ./as-probe.ps1 clients 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\clients.ps1 ${{ matrix.modes }}'
   extras:
+    if: "!contains(github.event.head_commit.message, '[starts only]')"
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
@@ -88,3 +89,31 @@ jobs:
       - run: |
           Copy-Item extras.ps1 C:\probe\
           ./as-probe.ps1 extras 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\probe\extras.ps1'
+  starts:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [first-use, steady]
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: go build -o wc.exe .
+      - run: ./ci-setup.ps1
+      - if: matrix.part == 'first-use'
+        run: |
+          icacls C:\probe /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+          $pw = Get-Content C:\probe-pw.txt
+          1..16 | ForEach-Object {
+            New-LocalUser -Name "u$_" -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member "u$_" -ErrorAction SilentlyContinue
+            $atOnce = if ($_ % 2) { 4 } else { 1 }
+            .\wc.exe asuser "u$_" $pw C:\probe "C:\probe\wc.exe logged C:\probe\logs\u$_.txt C:\probe\wc.exe starts C:\Users\u$_\s 8 $atOnce"
+            Get-Content C:\probe\logs\u$_.txt
+          }
+      - if: matrix.part == 'steady'
+        run: |
+          ./as-probe.ps1 warm 'C:\probe\wc.exe starts C:\Users\probe\s 1 1'
+          ./as-probe.ps1 one 'C:\probe\wc.exe starts C:\Users\probe\s 1000 1'
+          ./as-probe.ps1 four 'C:\probe\wc.exe starts C:\Users\probe\s 2000 4'

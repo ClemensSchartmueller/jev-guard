@@ -1,0 +1,7 @@
+# Eighth prediction, before the first "starts" run (windows-11-arm).
+# Seen once in run 51080614160: CreateProcessSecurityEnvironment failed with 0x8007000A on the first command of a new user, with three others starting at the same time.
+first-use-parallel	some of 8 new users see a failed start
+first-use-one-at-a-time	none
+steady-1000-one-at-a-time	none
+steady-2000-four-at-once	none
+retry	an immediate second try works
